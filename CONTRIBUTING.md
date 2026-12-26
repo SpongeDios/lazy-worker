@@ -5,6 +5,7 @@ Thanks for helping with Lazy Worker. It is a toolbox: each tool removes one limi
 ## Before you start
 
 - **Report a bug.** [Open an issue](https://github.com/rendis/lazy-worker/issues) with your Mac's architecture (Apple silicon or Intel), your macOS version, the Lazy Worker version from **Settings**, and the steps that show the problem. Issues are public: never attach a real transcript, a summary, audio or a screenshot of a meeting. Describe the case with invented people and words.
+- **Report a vulnerability.** Never in an issue: follow [SECURITY.md](SECURITY.md).
 - **Propose a tool or a larger change.** Open an issue first. Describe the limit it removes and who meets it. Agree on the scope before you write code.
 - **Fix something small.** A typo or a clear bug can go straight to a pull request.
 

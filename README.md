@@ -391,6 +391,7 @@ Leave every password and permission to me. Tell me when Lazy Worker is open.
 - [User guide](docs/user-guide.md) — Walkthroughs with Miga clips for every feature, permissions, and updates.
 - [System design](docs/design/README.md) — Device boundaries, meeting pipeline, voice matching, and vault design.
 - [Development guide](docs/development.md) — Repo layout, local runs, builds, and releases.
+- [Security](SECURITY.md) — How to report a vulnerability in private.
 - [Contributing](CONTRIBUTING.md) — Workflow, verification checks, and the checklist for adding a new tool.
 - [Issues](https://github.com/rendis/lazy-worker/issues) — Report a bug or suggest a capability.
 
