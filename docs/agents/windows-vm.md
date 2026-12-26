@@ -104,6 +104,7 @@ The x64 installer also runs here, because Windows on ARM emulates it.
 - **Put a script in a file.** A long command through `ssh` loses its quotes on the way. `desk` also keeps accents and the exit code.
 - **Never test `ssh.exe` from `ssh`.** It inherits a variable of the server (`…_POSIX_FD_STATE`) and stalls after 64 KB. From `desk` it works.
 - **Wait for a sign, not for a time:** a file, a process or a text in the page.
+- **Start it with `vm.sh start`, not from UTM.** macOS lowers an idle UTM, and a machine that starts then stays at the lowest priority until it is off, about three times slower. The script opens UTM again when no other machine is on, and warns if the priority is still low.
 - **Turn it off with `vm.sh stop`.** Windows may install updates first and start again in the middle, for several minutes. The command waits. Forcing it can break the machine.
 - **Look at `utmctl list` after you turn it off** when another machine is on in UTM.
 - **Watch the disk.** `C:\lw\src-tauri\target` grows by gigabytes, and it can go at any time.

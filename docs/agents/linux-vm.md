@@ -54,6 +54,7 @@ $vm stop
 - Run only the tests of the part you change, then all of them once at the end. The first build takes minutes and the next ones are short, because `sync` keeps `target`.
 - **Run Clippy there too, with the version of the Mac.** The one of the Mac does not read `platform/linux/`, and a newer one has rules that the rest of the code does not follow yet. `rustup toolchain install <version> --profile minimal -c clippy` adds it.
 - To look at a view only, the browser preview is faster: open it with `?system=linux`.
+- Start the machine with `vm.sh start`, not from UTM. macOS lowers an idle UTM, and a machine that starts then stays slow until it is off. The script opens UTM again when no other machine is on.
 - `app` closes the copy that is open. The data is in `~/.config/com.rendis.lazyworker`.
 
 ## Choose the right way in

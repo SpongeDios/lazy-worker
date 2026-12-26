@@ -9,6 +9,7 @@ key=${LW_VM_KEY:-$HOME/.ssh/lazy-worker-winvm}
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 utmctl=/Applications/UTM.app/Contents/MacOS/utmctl
+. "$here/../utm-start.sh"
 options=(-i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5
   -o ServerAliveInterval=15 -o "UserKnownHostsFile=\"$home/known_hosts\"" -o "HostKeyAlias=${name// /-}")
 
@@ -16,8 +17,6 @@ fail() { echo "vm.sh: $*" >&2; exit 1; }
 utm() { osascript -e "tell application \"UTM\" to $1"; }
 machine() { echo "virtual machine named \"$name\""; }
 state() { "$utmctl" status "$name"; }
-# UTM starts the machine and still answers -10004 to `--hide` when it has no window to hide.
-turn_on() { "$utmctl" start "$name" --hide 2> >(grep -v 'OSStatus error -10004' >&2); }
 
 # The address changes between starts, so the guest agent gives it each time.
 address() { "$utmctl" ip-address "$name" 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$' | grep -v '^169\.254' | head -1; }
@@ -63,7 +62,7 @@ on run {vmName, iso, setupIso, megabytes, cores}
   end timeout
 end run
 A
-  turn_on
+  start_awake
   # The disc starts only when a key is pressed in its first seconds.
   for _ in $(seq 1 14); do utm "input keystroke ($(machine)) text \" \"" >/dev/null 2>&1 || true; sleep 1; done
   echo "Windows is installing by itself."
@@ -85,7 +84,7 @@ on run {vmName}
   end tell
 end run
 A
-  turn_on
+  start_awake
   ready 300
 }
 
@@ -144,7 +143,7 @@ page() {
 command=${1:-help}; [ $# -eq 0 ] || shift
 case $command in
   create) create "$@" ;;
-  start) [ "$(state)" = started ] || turn_on; ready 300 ;;
+  start) [ "$(state)" = started ] || start_awake; ready 300 ;;
   stop) stop ;;
   status) "$utmctl" list; address || true ;;
   ssh) remote "$@" ;;

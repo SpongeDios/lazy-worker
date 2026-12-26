@@ -9,6 +9,7 @@ key=${LW_VM_KEY:-$HOME/.ssh/lazy-worker-linuxvm}
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 utmctl=/Applications/UTM.app/Contents/MacOS/utmctl
+. "$here/../utm-start.sh"
 options=(-i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5
   -o ServerAliveInterval=15 -o "UserKnownHostsFile=\"$home/known_hosts\"" -o "HostKeyAlias=${name// /-}")
 # Rust, and the libraries of the system, which .cargo/config.toml hides from the build of macOS.
@@ -20,8 +21,6 @@ fail() { echo "vm.sh: $*" >&2; exit 1; }
 utm() { osascript -e "tell application \"UTM\" to $1"; }
 machine() { echo "virtual machine named \"$name\""; }
 state() { "$utmctl" status "$name"; }
-# UTM starts the machine and still answers -10004 to `--hide` when it has no window to hide.
-turn_on() { "$utmctl" start "$name" --hide 2> >(grep -v 'OSStatus error -10004' >&2); }
 codes() { local all=$*; utm "input scan code ($(machine)) codes {${all// /, }}"; }
 shot() { utm "capture screen ($(machine)) to (POSIX file \"$1\")"; }
 
@@ -74,7 +73,7 @@ on run {vmName, iso, seedIso, megabytes, cores}
   end timeout
 end run
 A
-  turn_on
+  start_awake
   wait_for 90 at_menu || fail "the menu of the installer did not appear. See the screen with: vm.sh shot screen.png"
   # Without this word at the end of its start line, the installer stops to ask before it erases the disk: `e` to edit,
   # three lines down, to the end of the line, the word, and F10 to start.
@@ -101,7 +100,7 @@ on run {vmName}
 end run
 A
   rm -f "$home/seed.iso"
-  turn_on
+  start_awake
   ready 300
 }
 
@@ -141,7 +140,7 @@ mouse() { remote "cat > /tmp/mouse.py && sudo python3 -I /tmp/mouse.py $*" < "$h
 command=${1:-help}; [ $# -eq 0 ] || shift
 case $command in
   create) create "$@" ;;
-  start) [ "$(state)" = started ] || turn_on; ready 300 ;;
+  start) [ "$(state)" = started ] || start_awake; ready 300 ;;
   stop) stop ;;
   status) "$utmctl" list; address || true ;;
   ssh) remote "$@" ;;
