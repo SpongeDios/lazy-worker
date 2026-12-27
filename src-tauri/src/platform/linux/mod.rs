@@ -86,7 +86,7 @@ pub fn system() -> System {
         meeting_support,
         meeting_screen: meeting_screen::adapter(),
         meeting_audio: meeting_audio::adapter(),
-        transcriber: unix::transcriber::adapter(),
+        transcriber: super::speech_helper::adapter(),
         speakers: unix::speakers::adapter(),
         language_model: unix::language_model::adapter(),
         floating_window: meeting_window::adapter(),

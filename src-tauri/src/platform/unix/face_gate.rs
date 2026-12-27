@@ -1,7 +1,7 @@
 //! The face detector of shared screens on a thread of its own. It loads the model (YuNet, in a helper of its own) when the
 //! first picture comes, keeps it while pictures come, and lets it go after `IDLE` without one and when the gate drops.
 
-use super::transcriber::{open_faces, Faces};
+use crate::platform::speech_helper::{open_faces, Faces};
 use crate::platform::meeting_screen::{Event, Message, Picture, ScreenModels};
 use meetings_wire::Face;
 use std::{

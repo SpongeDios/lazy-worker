@@ -21,6 +21,9 @@
     "targets": [
       "nsis"
     ],
+    "resources": {
+      "binaries/windows/meetings-models.exe": "meetings-models.exe"
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper"

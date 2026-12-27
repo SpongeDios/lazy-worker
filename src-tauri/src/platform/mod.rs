@@ -55,6 +55,8 @@ mod language_model;
 mod model_servers;
 mod speakers;
 mod transcriber;
+mod helper_link;
+mod speech_helper;
 mod user_session;
 mod verification;
 mod whiteboard_host;
@@ -95,6 +97,10 @@ use unix::secure as channel_secure;
 use windows::secure as channel_secure;
 #[cfg(unix)]
 use unix::files;
+#[cfg(unix)]
+use unix::helper_process;
+#[cfg(windows)]
+use windows::helper_process;
 #[cfg(windows)]
 use windows::files;
 /// Where the OpenSSH programs are and how they are called.

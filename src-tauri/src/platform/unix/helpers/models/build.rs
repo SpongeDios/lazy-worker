@@ -1,4 +1,4 @@
-//! What the linker needs on macOS; a helper for Linux needs nothing here.
+//! What the linker needs on macOS and on Windows; a helper for Linux needs nothing here.
 //! - ggml-metal asks `@available(macOS ...)` at run time. clang answers with `___isPlatformVersionAtLeast`, which lives in
 //!   the clang runtime library, and rustc does not link it by itself.
 //! - The App Sandbox refuses a program that has no `Info.plist`. A plain executable gets one in its `__TEXT,__info_plist`
@@ -6,6 +6,14 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
+    // sherpa-onnx opens some files with the C library, which reads a name in the code page of the program. This makes it
+    // UTF-8, the one of the names that the app gives, so a person with an accent in their name has models too.
+    println!("cargo:rerun-if-changed=windows.manifest");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir")).join("windows.manifest");
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }

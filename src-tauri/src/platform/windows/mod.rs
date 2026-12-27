@@ -12,6 +12,7 @@ mod echo;
 pub mod files;
 mod frames;
 mod global_shortcut;
+pub mod helper_process;
 pub mod identity;
 pub mod jobs;
 mod launcher_window;
@@ -58,7 +59,8 @@ use std::sync::Arc;
 pub const IDENTIFIER: &str = env!("LAZY_WORKER_IDENTIFIER");
 
 pub const NAME: &str = "windows";
-pub const SPEECH_MODELS: &[super::TranscriptionEngine] = &[super::TranscriptionEngine::Whisper, super::TranscriptionEngine::CohereNano];
+/// Parakeet keeps up with a meeting on the processor alone, so it works on every device.
+pub const SPEECH_MODELS: &[super::TranscriptionEngine] = &[super::TranscriptionEngine::Parakeet];
 pub const SPEAKER_ENGINE: super::SpeakerEngine = super::SpeakerEngine::FluidAudio;
 /// Secrets are files that the sign-in of the person already opens (DPAPI), also in a session without a desktop.
 pub const UNLOCK_LINE: Option<&str> = None;
@@ -85,6 +87,7 @@ pub fn system() -> System {
         global_shortcut: global_shortcut::adapter(),
         launcher_window: launcher_window::adapter(),
         meeting_audio: meeting_audio::adapter(),
+        transcriber: super::speech_helper::adapter(),
         floating_window: meeting_window::adapter(),
         verification: verification::adapter(),
         whiteboard_host: whiteboard_host::adapter(),

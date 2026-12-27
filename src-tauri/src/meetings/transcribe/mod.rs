@@ -1731,10 +1731,10 @@ fn read(signals: &Receiver<Signal>, work: &SyncSender<Job>, meeting: &str, event
 
 #[cfg(test)]
 mod tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod real_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod speech_bench;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "cohere_tests.rs"]
 mod cohere_real_tests;

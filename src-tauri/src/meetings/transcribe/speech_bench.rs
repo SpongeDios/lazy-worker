@@ -30,11 +30,10 @@ use super::{
 use crate::{
     meetings::models::{ModelStore, COHERE_ALIGNMENT, COHERE_TOKENIZER, COHERE_WEIGHTS, PARAKEET_DECODER, PARAKEET_ENCODER, PARAKEET_JOINER, PARAKEET_TOKENS, SPEECH, VOICE_ACTIVITY, VOICE_EMBEDDING, VOICE_SEGMENTATION},
     meetings::settings::TranscriptionEngine,
-    platform::{Language, Listening, Tuning, SAMPLE_RATE},
+    platform::{symlink, Language, Listening, Tuning, SAMPLE_RATE},
 };
 use std::{
     collections::{HashMap, HashSet},
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     time::Instant,
 };

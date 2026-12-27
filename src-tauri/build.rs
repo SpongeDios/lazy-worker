@@ -36,6 +36,7 @@ fn main() {
         "src/platform/unix/helpers/models/build.rs",
         "src/platform/unix/helpers/models/cohere-fds.patch",
         "src/platform/unix/helpers/models/Info.plist",
+        "src/platform/unix/helpers/models/windows.manifest",
         "src/platform/unix/helpers/models/sandbox.entitlements",
         "src/platform/unix/helpers/llm/src",
         "src/platform/unix/helpers/llm/Cargo.toml",
@@ -202,6 +203,33 @@ fn main() {
         }
     }
 
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let target = env::var("TARGET").expect("Cargo target not set");
+        let sherpa = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+            Ok("x86_64") => &SHERPA_WINDOWS_X64,
+            Ok("aarch64") => &SHERPA_WINDOWS_ARM64,
+            _ => panic!("Unsupported Windows architecture"),
+        };
+        // The installer takes it from here (`tauri.windows.conf.json`). The app starts it in an app container
+        // (`src/platform/windows/helper_process.rs`).
+        let binaries = PathBuf::from("binaries/windows");
+        fs::create_dir_all(&binaries).expect("Could not create the helper folder");
+        let folder = "src/platform/unix/helpers/models";
+        let mut cargo = helper_build(folder);
+        // One device builds the installers of both architectures.
+        cargo.args(["--target", &target]);
+        // The static libraries of sherpa-onnx carry the C runtime, so the helper does too, and needs no DLL.
+        cargo.env("RUSTFLAGS", "-C target-feature=+crt-static");
+        cargo.env("SHERPA_ONNX_ARCHIVE_DIR", pinned_sherpa(folder, sherpa));
+        assert!(cargo.status().expect("Could not run cargo").success(), "Could not build a Meetings helper");
+        let (built, helper) = (PathBuf::from(format!("{folder}/target/{target}/release/meetings-models.exe")), binaries.join("meetings-models.exe"));
+        // A helper that runs keeps its file, so one that did not change stays.
+        if fs::read(&built).ok() != fs::read(&helper).ok() {
+            fs::copy(&built, &helper).expect("Could not copy a Meetings helper");
+        }
+        println!("cargo:rustc-env=MEETINGS_MODELS_HELPER={}", fs::canonicalize(&helper).expect("A Meetings helper is not there").display());
+    }
+
     // App commands are allowed per window through capabilities, not for every window.
     tauri_build::try_build(
         tauri_build::Attributes::new()
@@ -264,6 +292,20 @@ const SHERPA_LINUX_ARM64: Archive = Archive {
     sha256: "11f9860fd4dc18af397a493ee9bcb88d18c6ba1b235fb3041ec1a3ef6522364b",
 };
 
+const SHERPA_WINDOWS_X64: Archive = Archive {
+    name: "sherpa-onnx-v2.0.3-win-x64-static-MT-Release-lib.tar.bz2",
+    url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-static-MT-Release-lib.tar.bz2",
+    size: 127_590_743,
+    sha256: "2dfaeacf899e8d21584caab54a55933b481b5dccbb3615e92daecc6f0618e781",
+};
+
+const SHERPA_WINDOWS_ARM64: Archive = Archive {
+    name: "sherpa-onnx-v2.0.3-win-arm64-static-MT-Release-lib.tar.bz2",
+    url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-arm64-static-MT-Release-lib.tar.bz2",
+    size: 151_255_089,
+    sha256: "5496543fcb89da9cfadb7115669d55677adc35e5e823e0858de2af826e74768c",
+};
+
 // MIT-licensed Metal implementation of Cohere Transcribe 2, linked only into the sandboxed transcriber.
 const COHERE_SOURCE: Archive = Archive {
     name: "cohere-asr-41d2e04e.tar.gz",
@@ -302,9 +344,16 @@ fn vendor_speakrs() {
 
 /// The SHA-256 of a file, from the system tool.
 fn sha256(path: &Path) -> Option<String> {
-    let (tool, arguments): (_, &[&str]) = if cfg!(target_os = "linux") { ("sha256sum", &[]) } else { ("shasum", &["-a", "256"]) };
-    let output = Command::new(tool).args(arguments).arg(path).output().ok().filter(|output| output.status.success())?;
-    String::from_utf8(output.stdout).ok()?.split_whitespace().next().map(str::to_owned)
+    let (tool, before, after): (_, &[&str], &[&str]) = if cfg!(windows) {
+        ("certutil", &["-hashfile"], &["SHA256"])
+    } else if cfg!(target_os = "linux") {
+        ("sha256sum", &[], &[])
+    } else {
+        ("shasum", &["-a", "256"], &[])
+    };
+    let output = Command::new(tool).args(before).arg(path).args(after).output().ok().filter(|output| output.status.success())?;
+    // The words around the hash are in the language of the system.
+    String::from_utf8_lossy(&output.stdout).split_whitespace().find(|word| word.len() == 64 && word.bytes().all(|byte| byte.is_ascii_hexdigit())).map(str::to_owned)
 }
 
 /// A file that matches stays. A new HTTPS download must match before anything can use it.

@@ -906,8 +906,8 @@ mod tests {
         use crate::meetings::settings::TranscriptionEngine;
         let directory = crate::remote::testing::scratch("preferences-meeting-engine");
         let path = directory.join("preferences.json");
-        // The model of this system that is not the one it starts with.
-        let chosen: TranscriptionEngine = crate::platform::SPEECH_MODELS[1];
+        // The model of this system that is not the one it starts with, when it has more than one.
+        let chosen: TranscriptionEngine = *crate::platform::SPEECH_MODELS.last().unwrap();
         fs::write(&path, serde_json::json!({ "meetings": { "transcriptionEngine": chosen, "sharedScreens": false, "proposeNames": false } }).to_string()).unwrap();
         let preview = load(&path).unwrap();
         assert_eq!(preview.meetings.transcription_engine, chosen);

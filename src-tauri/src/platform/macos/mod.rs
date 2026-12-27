@@ -86,7 +86,7 @@ pub fn system() -> System {
         launcher_window: launcher_window::adapter(),
         global_shortcut: global_shortcut::adapter(),
         screen_cover: screen_cover::adapter(),
-        transcriber: unix::transcriber::adapter(),
+        transcriber: super::speech_helper::adapter(),
         speakers: unix::speakers::adapter(),
         language_model: unix::language_model::adapter(),
         model_servers: unix::model_servers::adapter(),

@@ -5,8 +5,10 @@
 //! - Linux: the helper does it to itself with the first thing it runs, and nothing undoes it. Landlock leaves it the
 //!   system's own files to read (libraries, drivers), the graphics card, and the model files that it was handed. A seccomp
 //!   filter refuses every new socket, every new program and the memory of others.
+//! - Windows: the app starts it in an app container with no capability (`platform/windows/helper_process.rs`), so `enter`
+//!   only checks that it is in one.
 
-use std::{fs::File, os::fd::FromRawFd};
+use std::{fs::File, io};
 
 /// Confines this program for good and says whether it holds: the app uses no helper that answers false. Call it before the
 /// first thread starts and before anything is read. `first_model` is the first descriptor that holds a model file.
@@ -15,18 +17,50 @@ pub fn enter(first_model: i32) -> bool {
     linux::files(first_model).is_ok_and(|held| held) && linux::calls().is_ok() && network_refused()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub fn enter(_: i32) -> bool {
     network_refused()
 }
 
+#[cfg(windows)]
+pub fn enter(_: i32) -> bool {
+    windows::contained()
+}
+
+/// The name that opens model `index`, for a library that reads files by name. `first_model` is the descriptor of the first.
+#[cfg(unix)]
+pub fn model_name(first_model: i32, index: i32) -> Option<String> {
+    Some(format!("/dev/fd/{}", first_model + index))
+}
+
+/// The name that opens model `index`. The app gives the names after `--`, in the order of the descriptors elsewhere.
+#[cfg(windows)]
+pub fn model_name(_: i32, index: i32) -> Option<String> {
+    std::env::args().skip_while(|argument| argument != "--").nth(index as usize + 1)
+}
+
+/// Model `index`, open for reading. Call it once for each, because it takes the descriptor over.
+#[cfg(unix)]
+pub fn open_model(first_model: i32, index: i32) -> io::Result<File> {
+    // SAFETY: the app opened this descriptor for this program, and the caller takes it once.
+    Ok(unsafe { std::os::fd::FromRawFd::from_raw_fd(first_model + index) })
+}
+
+/// Model `index`, open for reading.
+#[cfg(windows)]
+pub fn open_model(first_model: i32, index: i32) -> io::Result<File> {
+    File::open(model_name(first_model, index).ok_or(io::ErrorKind::NotFound)?)
+}
+
 /// Whether the system refuses this program a network socket.
+#[cfg(unix)]
 fn network_refused() -> bool {
     std::net::UdpSocket::bind(("127.0.0.1", 0)).is_err()
 }
 
 /// Gives the protocol a private copy of standard output and points descriptor 1 at nowhere, so nothing that a library
 /// prints can break a frame.
+#[cfg(unix)]
 pub fn take_output() -> File {
     // SAFETY: dup makes a new descriptor that this function owns; the others are plain calls on the standard ones.
     unsafe {
@@ -36,7 +70,49 @@ pub fn take_output() -> File {
             libc::dup2(null, 1);
             libc::close(null);
         }
-        File::from_raw_fd(own)
+        std::os::fd::FromRawFd::from_raw_fd(own)
+    }
+}
+
+/// The same on Windows, where the app gives nowhere as standard error: a container may not open it by its name.
+#[cfg(windows)]
+pub fn take_output() -> File {
+    use std::os::windows::io::AsHandle;
+    let own = io::stdout().as_handle().try_clone_to_owned();
+    // SAFETY: both are standard descriptors of this program. The C library also moves the standard handle.
+    unsafe { libc::dup2(2, 1) };
+    own.expect("the app gave a standard output").into()
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::{mem::size_of, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        Security::{GetTokenInformation, TokenCapabilities, TokenIsAppContainer, TOKEN_GROUPS, TOKEN_QUERY},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+
+    /// Whether this program runs in an app container that was given nothing: no network, no file of the person, no other
+    /// program. Only the one that starts a program can put it there.
+    pub fn contained() -> bool {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: the process handle is a constant, and `token` is a valid out pointer.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return false;
+        }
+        let (mut inside, mut size) = (0u32, 0u32);
+        // The list has a length that varies. With no capability it is only its count, and more than this buffer is an error.
+        let mut capabilities = [0u64; 32];
+        // SAFETY: each buffer is as long as the call is told, and the token is open until it is closed here, once.
+        let read = unsafe {
+            let read = GetTokenInformation(token, TokenIsAppContainer, (&raw mut inside).cast(), size_of::<u32>() as u32, &mut size) != 0
+                && GetTokenInformation(token, TokenCapabilities, capabilities.as_mut_ptr().cast(), size_of_val(&capabilities) as u32, &mut size) != 0;
+            CloseHandle(token);
+            read
+        };
+        // SAFETY: the call filled the buffer, which is aligned for the struct and longer than its count.
+        read && inside != 0 && unsafe { (*capabilities.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount } == 0
     }
 }
 

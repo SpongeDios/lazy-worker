@@ -15,6 +15,8 @@
     DeleteRegKey HKCU "Software\Classes\AppUserModelId\${BUNDLEID}"
     Delete "$LOCALAPPDATA\${BUNDLEID}\notification.png"
     RMDir "$LOCALAPPDATA\${BUNDLEID}"
+    ; The container of the programs that run its models (`helper_process.rs`).
+    System::Call 'userenv::DeleteAppContainerProfile(w "${BUNDLEID}.models")'
     ; Where it was installed, and the language above.
     DeleteRegKey HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"

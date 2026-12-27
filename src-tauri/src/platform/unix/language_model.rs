@@ -5,7 +5,7 @@ use crate::platform::{
     language_model::{Embedding, LanguageModel},
     Code,
 };
-use super::helper_link::{Link, Program, Protocol};
+use crate::platform::helper_link::{Link, Program, Protocol};
 use meetings_wire::llm::{read_answer, write_request, LlmAnswer, LlmRequest, MAX_EMBED_TEXTS};
 use std::{fs::File, sync::Arc, time::Duration};
 

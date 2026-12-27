@@ -1,11 +1,11 @@
-//! The Unix adapter of `Transcriber`: the model helper (`src/platform/unix/helpers/models`), a program of its own that runs confined, with no
+//! The adapter of `Transcriber` on every system: the model helper (`src/platform/unix/helpers/models`), a program of its own that runs confined, with no
 //! network, and talks in the bounded frames of `meetings-wire` (`helper_link`).
 
-use crate::platform::{
+use super::{
+    helper_link::{Link, Program, Protocol, LOAD_FAILED},
     transcriber::{Heard, Language, Listening, ModelFiles, SpeechFiles, Transcriber, Tuning, Voice},
     Code,
 };
-use super::helper_link::{Link, Program, Protocol, LOAD_FAILED};
 use meetings_wire::{encode_request, read_answer, write_frame, Answer, Face, Request, COHERE_MODE, COHERE_WHISPER_MODE, PARAKEET_MODE, REQUEST};
 use std::{fs::File, sync::Arc, time::Duration};
 

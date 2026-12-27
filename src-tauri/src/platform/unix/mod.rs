@@ -5,7 +5,7 @@ pub mod echo;
 pub mod face_gate;
 pub mod files;
 pub mod handwriting;
-mod helper_link;
+pub mod helper_process;
 pub mod interfaces;
 pub mod jobs;
 pub mod language_model;
@@ -22,7 +22,6 @@ pub mod signals;
 pub mod speakers;
 pub mod ssh_tools;
 pub mod sshd;
-pub mod transcriber;
 pub mod user_session;
 
 #[cfg(test)]

@@ -13,9 +13,9 @@ use crate::{
         models::{Item, ModelStore, PARAKEET_DECODER, PARAKEET_ENCODER, PARAKEET_JOINER, PARAKEET_TOKENS, SPEECH, VOICE_ACTIVITY, VOICE_EMBEDDING, VOICE_SEGMENTATION},
         settings::SpokenLanguage,
     },
-    platform::{fake, SAMPLE_RATE},
+    platform::{fake, symlink, SAMPLE_RATE},
 };
-use std::{os::unix::fs::symlink, path::Path, path::PathBuf, time::Duration, time::Instant};
+use std::{path::Path, path::PathBuf, time::Duration, time::Instant};
 
 pub(super) const CACHE: [(&Item, &str); 8] = [
     (&SPEECH, "whisper-large-v3-turbo/ggml-large-v3-turbo.bin"),
@@ -337,6 +337,8 @@ fn the_real_helper_shows_provisional_text_within_a_few_seconds_and_stays_inside_
 /// Run the video fixture as a call with the two real voice clips. The clock is in the
 /// injected timestamps. Throttle delivery in short bursts so a replay cannot flood capture.
 /// LW_MEETING_TEST_HOUR=1 extends the same call to an hour of audio, accelerated.
+// Its one caller tests the face gate, which Windows does not have yet.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn record_video(script: Vec<crate::platform::meeting_screen::Message>, answers: crate::meetings::screens::tests::Answers, expected: crate::platform::meeting_screen::Picture) {
     use crate::meetings::{screens::tests::{check_video, wait_for}, settings::{Retention, TranscriptionEngine}};
     use crate::platform::Route;

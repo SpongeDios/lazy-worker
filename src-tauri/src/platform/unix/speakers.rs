@@ -2,7 +2,7 @@
 //! `platform/linux/speakers/helper` with speakrs), a program of its own that runs confined, with no network. It gets the
 //! model files in the order that `meetings_wire::speakers` gives for that library, and talks in the bounded frames of `meetings-wire` (`helper_link`).
 
-use super::helper_link::{Link, Program, Protocol, LOAD_FAILED};
+use crate::platform::helper_link::{Link, Program, Protocol, LOAD_FAILED};
 use crate::platform::{
     speakers::{Diarizing, Match, SpeakerEngine, SpeakerModels, Speakers, Turn},
     Code,
