@@ -31,11 +31,11 @@ Every feature of Lazy Worker, and where you can use it today. The Mac goes first
 | Tell the voices apart and remember them | ✅ | ⏳<br><sub>With voice to text</sub> | ✅ |
 | Suggest names from the call window<br><sub>Ubuntu asks which window to look at each time you record.</sub> | ✅ | ⏳<br><sub>Medium effort</sub> | 🟡 |
 | Keep the shared slides<br><sub>Ubuntu asks which window to look at each time you record.</sub> | ✅ | ⏳<br><sub>With the names</sub> | 🟡 |
-| Floating window during the meeting | ✅ | ⏳<br><sub>Low effort</sub> | ✅ |
+| Floating window during the meeting | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
 | Summary and tasks with your AI account | ✅ | ⏳<br><sub>With voice to text</sub> | ✅ |
 | Summary written on the device | ✅ | ⏳<br><sub>With voice to text</sub> | ✅ |
 | Encrypted library, with folders, tags and search by meaning | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
-| Fingerprint or password to open Meetings | ✅ | ⏳<br><sub>Low effort</sub> | ✅ |
+| Fingerprint or password to open Meetings | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
 
 ## Boards
 
@@ -144,8 +144,6 @@ The Mac and Ubuntu have nothing pending: what Ubuntu does in part is a limit of 
 | Turn handwriting into text | Low | Read it with the text recognizer of Windows. |
 | Stay awake with the lid closed | Low | Change your power plan with your permission, and put it back at the end. |
 | Glass window | Low | Windows 11 already gives this material to apps. |
-| Floating window during the meeting | Low | Open on Windows the window that already exists, above the others and out of what you share. |
-| Fingerprint or password to open Meetings | Low | Ask with Windows Hello. |
 | Files of another device | Low | Set which names and folders of Windows are never shared. The Mailbox already sends files over the same connection. |
 | Record a call and notice that it started | Medium | Take the sound of one app and your microphone with the audio of Windows. The encrypted library comes with it. |
 | Names and slides from the call window | Medium | Capture that window and read its text with what Windows offers. |

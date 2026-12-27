@@ -51,7 +51,11 @@ fn user_of(process: HANDLE) -> io::Result<String> {
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let token = Handle(token);
+    user_of_token(&Handle(token))
+}
+
+/// The security identifier of the user that a token stands for.
+pub fn user_of_token(token: &Handle) -> io::Result<String> {
     // `u64` keeps the buffer aligned for `TOKEN_USER`. A security identifier has 68 bytes at most.
     let mut buffer = [0u64; 32];
     let mut length = 0;

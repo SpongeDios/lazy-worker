@@ -241,8 +241,6 @@ One device controls and the other is controlled. This is how much of what two de
 | Turn handwriting into text | Low | Read it with the text recognizer of Windows. |
 | Stay awake with the lid closed | Low | Change your power plan with your permission, and put it back at the end. |
 | Glass window | Low | Windows 11 already gives this material to apps. |
-| Floating window during the meeting | Low | Open on Windows the window that already exists, above the others and out of what you share. |
-| Fingerprint or password to open Meetings | Low | Ask with Windows Hello. |
 | Files of another device | Low | Set which names and folders of Windows are never shared. The Mailbox already sends files over the same connection. |
 | Record a call and notice that it started | Medium | Take the sound of one app and your microphone with the audio of Windows. The encrypted library comes with it. |
 | Names and slides from the call window | Medium | Capture that window and read its text with what Windows offers. |

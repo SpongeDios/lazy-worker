@@ -22,6 +22,7 @@ pub mod panel_window;
 pub mod power;
 pub mod presence;
 pub mod processes;
+mod quiet_windows;
 pub mod registry;
 pub mod screen_cover;
 mod secrets;
@@ -35,6 +36,7 @@ pub mod stream;
 pub mod terminal;
 pub mod tray_icon;
 pub mod user_session;
+mod verification;
 mod web_page;
 mod web_process;
 mod whiteboard_host;
@@ -80,6 +82,8 @@ pub fn system() -> System {
         login_item: login_item::adapter(),
         global_shortcut: global_shortcut::adapter(),
         launcher_window: launcher_window::adapter(),
+        floating_window: meeting_window::adapter(),
+        verification: verification::adapter(),
         whiteboard_host: whiteboard_host::adapter(),
         secrets: secrets(),
         clipboard: clipboard(),

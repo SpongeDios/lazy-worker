@@ -2596,6 +2596,7 @@ dependencies = [
  "webrtc-audio-processing-config",
  "webview2-com",
  "windows",
+ "windows-future",
  "windows-sys 0.61.2",
  "yamux",
  "zeroize",
