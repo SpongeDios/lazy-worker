@@ -244,4 +244,11 @@ mod tests {
         println!("Windows Hello is set up: {}", offered());
         println!("{:?}", adapter().verify("Open your meetings"));
     }
+
+    /// The same for the dialog that asks where Windows Hello cannot: `cargo test password_asks -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn password_asks_the_person() {
+        println!("{:?}", password(own_window(), "Open your meetings"));
+    }
 }
