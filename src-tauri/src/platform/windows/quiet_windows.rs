@@ -49,6 +49,11 @@ impl Quiet {
         self.0.retain(|(known, _)| *known != window as usize);
     }
 
+    /// Another window has the keyboard, so nobody writes in these any more, also when a page did not notice.
+    fn stop_writing(&mut self) {
+        self.0.iter_mut().for_each(|(_, writes)| *writes = false);
+    }
+
     fn meaning(&self, window: HWND) -> Front {
         match self.0.iter().find(|(known, _)| *known == window as usize) {
             None => Front::Owner,
@@ -62,12 +67,13 @@ fn windows() -> MutexGuard<'static, Quiet> {
     WINDOWS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Gives the keyboard back when `window` has it.
+/// Gives the keyboard back when `window` has it, or when no window does: it is on its way from one to another.
 fn give_back(window: HWND) {
     let owner = OWNER.load(Ordering::Relaxed);
     // SAFETY: the calls take plain values. An owner that is gone only makes its call fail.
     unsafe {
-        if !owner.is_null() && GetForegroundWindow() == window {
+        let front = GetForegroundWindow();
+        if !owner.is_null() && (front == window || front.is_null()) {
             SetForegroundWindow(owner);
         }
     }
@@ -77,7 +83,14 @@ unsafe extern "system" fn on_front(_: HWINEVENTHOOK, _: u32, window: HWND, _: i3
     // The answer comes first, so no lock is held while Windows moves the keyboard.
     let meaning = windows().meaning(window);
     match meaning {
-        Front::Owner => OWNER.store(window, Ordering::Relaxed),
+        Front::Owner => {
+            OWNER.store(window, Ordering::Relaxed);
+            // An event that waited says nothing of who writes now.
+            // SAFETY: the call takes nothing.
+            if unsafe { GetForegroundWindow() } == window {
+                windows().stop_writing();
+            }
+        }
         // The event waits in a queue, so another window may be in front by now, which `give_back` looks at.
         Front::GivesBack => give_back(window),
         Front::Writes => {}
@@ -140,6 +153,8 @@ mod tests {
         quiet.set(panel, true);
         quiet.set(menu, false);
         assert_eq!([call, panel, menu].map(|window| quiet.meaning(window)), [Front::Owner, Front::Writes, Front::GivesBack]);
+        quiet.stop_writing();
+        assert_eq!([panel, menu].map(|window| quiet.meaning(window)), [Front::GivesBack, Front::GivesBack]);
         quiet.remove(menu);
         assert_eq!(quiet.meaning(menu), Front::Owner);
         assert_eq!(quiet.0.len(), 1, "a window that is set twice is one window");

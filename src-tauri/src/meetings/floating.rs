@@ -699,6 +699,8 @@ fn bare<'a>(app: &'a AppHandle, label: &str, page: String, dims: Dims, (x, y): (
         .focused(false)
         .accept_first_mouse(true)
         .content_protected(protected)
+        // The one of Windows is square and has a line around it, and the page has round corners. macOS gets its own in the adapter.
+        .shadow(false)
         .visible(false)
         // The glass material is the canvas, so the first frame is clear.
         .background_color(Color(0, 0, 0, 0));
