@@ -1,6 +1,6 @@
-//! The speakers helper of Meetings on Linux: who speaks when in the meeting channel, with speakrs (pyannote segmentation,
-//! WeSpeaker embeddings, PLDA and VBx clustering), on the processor alone. It confines itself before it reads anything
-//! (`src/platform/unix/helpers/confined`), gets the files of the models as descriptors 3 and up, and talks in the frames of
+//! The speakers helper of Meetings on Linux and Windows: who speaks when in the meeting channel, with speakrs (pyannote segmentation,
+//! WeSpeaker embeddings, PLDA and VBx clustering), on the processor alone. It is confined before it reads anything
+//! (`src/platform/unix/helpers/confined`), gets the files of the models as descriptors 3 and up (on Windows by name), and talks in the frames of
 //! `meetings_wire::speakers`, as the helper of macOS does (`src/platform/macos/speakers/helper`).
 //!
 //! The slow part looks at the audio in windows of 10 s, and a window depends on nothing else. So a thread of its own
@@ -23,7 +23,19 @@ use voices::{Models, Voices};
 use worker::Worker;
 
 /// Meetings runs next to the program of the call, which goes first.
-const PATIENCE: i32 = 10;
+#[cfg(unix)]
+fn give_way() {
+    const PATIENCE: i32 = 10;
+    // SAFETY: a plain call that changes only the priority of this program.
+    unsafe { libc::nice(PATIENCE) };
+}
+
+#[cfg(windows)]
+fn give_way() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS};
+    // SAFETY: the process handle is a constant, and the call changes only the priority of this program.
+    unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) };
+}
 
 fn failed(code: &str) -> SpeakersAnswer {
     SpeakersAnswer::Failed { code: code.to_owned() }
@@ -32,8 +44,7 @@ fn failed(code: &str) -> SpeakersAnswer {
 fn main() -> ExitCode {
     let sandboxed = enter(FIRST_MODEL_FD);
     let mut output = take_output();
-    // SAFETY: a plain call that changes only the priority of this program.
-    unsafe { libc::nice(PATIENCE) };
+    give_way();
     match serve(&mut output, sandboxed) {
         Some(()) => ExitCode::SUCCESS,
         None => ExitCode::FAILURE,

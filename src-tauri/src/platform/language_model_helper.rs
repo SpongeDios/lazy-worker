@@ -1,4 +1,4 @@
-//! The Unix adapter of `LanguageModel`: the search helper (`src/platform/unix/helpers/llm`), a program of its own that runs confined, with no
+//! The adapter of `LanguageModel` on every system: the search helper (`src/platform/unix/helpers/llm`), a program of its own that runs confined, with no
 //! network, and talks in the bounded frames of `meetings-wire` (`llm`, `helper_link`).
 
 use crate::platform::{

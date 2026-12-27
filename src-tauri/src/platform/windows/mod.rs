@@ -61,7 +61,7 @@ pub const IDENTIFIER: &str = env!("LAZY_WORKER_IDENTIFIER");
 pub const NAME: &str = "windows";
 /// Parakeet keeps up with a meeting on the processor alone, so it works on every device.
 pub const SPEECH_MODELS: &[super::TranscriptionEngine] = &[super::TranscriptionEngine::Parakeet];
-pub const SPEAKER_ENGINE: super::SpeakerEngine = super::SpeakerEngine::FluidAudio;
+pub const SPEAKER_ENGINE: super::SpeakerEngine = super::SpeakerEngine::Speakrs;
 /// Secrets are files that the sign-in of the person already opens (DPAPI), also in a session without a desktop.
 pub const UNLOCK_LINE: Option<&str> = None;
 
@@ -88,6 +88,9 @@ pub fn system() -> System {
         launcher_window: launcher_window::adapter(),
         meeting_audio: meeting_audio::adapter(),
         transcriber: super::speech_helper::adapter(),
+        speakers: super::speakers_helper::adapter(),
+        language_model: super::language_model_helper::adapter(),
+        model_servers: super::model_server_programs::adapter(),
         floating_window: meeting_window::adapter(),
         verification: verification::adapter(),
         whiteboard_host: whiteboard_host::adapter(),

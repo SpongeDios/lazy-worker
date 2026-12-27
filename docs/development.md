@@ -221,7 +221,7 @@ To run and test on Ubuntu from a Mac, follow [Testing on Ubuntu from a Mac](agen
 
 What it does and what it leaves out is in [Lazy Worker on Windows](user-guide.md#lazy-worker-on-windows). Its adapters are in `src-tauri/src/platform/windows/`, one file per intent. An intent without an adapter answers `unsupported`, and its flag in `capabilities` stays off, so the interface says so instead of offering it.
 
-You need Windows 11 with the [prerequisites of Tauri](https://v2.tauri.app/start/prerequisites/#windows), Rust and Node. On an ARM device, also add the Clang component of the Visual Studio build tools.
+You need Windows 11 with the [prerequisites of Tauri](https://v2.tauri.app/start/prerequisites/#windows), Rust and Node. The search helper of Meetings (llama.cpp) also needs [CMake](https://cmake.org/download/) in `Path` and the Clang component of the Visual Studio build tools; if the build does not find `libclang.dll`, set `LIBCLANG_PATH` to its folder. Keep the clone in a short path: those tools stop at 260 characters.
 
 - Run it: `npm run tauri dev`.
 - Test it: `cargo test --manifest-path src-tauri/Cargo.toml`. The tests of what only a controlled device does need macOS.

@@ -1,5 +1,5 @@
-//! The Unix adapter of `Speakers`: the speakers helper of each system (`platform/macos/speakers/helper` with FluidAudio,
-//! `platform/linux/speakers/helper` with speakrs), a program of its own that runs confined, with no network. It gets the
+//! The adapter of `Speakers` on every system: the speakers helper of each system (`platform/macos/speakers/helper` with FluidAudio,
+//! `platform/linux/speakers/helper` with speakrs, on Windows too), a program of its own that runs confined, with no network. It gets the
 //! model files in the order that `meetings_wire::speakers` gives for that library, and talks in the bounded frames of `meetings-wire` (`helper_link`).
 
 use crate::platform::helper_link::{Link, Program, Protocol, LOAD_FAILED};
@@ -99,5 +99,51 @@ impl Diarizing for Session {
             }
             _ => Err(FAILED),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        meetings::models::SPEAKERS,
+        platform::{fake::wav_samples, SAMPLE_RATE},
+    };
+    use std::path::{Path, PathBuf};
+
+    /// `LW_SPEECH_MODELS` is a folder with the app's models, and `LW_SPEECH_DIR` one with the wav files of two people, each
+    /// alone and at least 12 s long. The model joins two voices that are much alike, so take two that differ.
+    #[test]
+    #[ignore = "runs the real models on your audio, alone"]
+    fn two_people_who_take_turns_are_told_apart() {
+        const TURN: usize = 6 * SAMPLE_RATE as usize;
+        let (Some(models), Some(audio)) = (std::env::var_os("LW_SPEECH_MODELS"), std::env::var_os("LW_SPEECH_DIR")) else {
+            eprintln!("skipped: LW_SPEECH_MODELS or LW_SPEECH_DIR is not set");
+            return;
+        };
+        let files = SPEAKERS.iter().map(|item| File::open(Path::new(&models).join(item.file)).unwrap()).collect();
+        let mut wavs: Vec<PathBuf> = std::fs::read_dir(audio).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|kind| kind == "wav")).collect();
+        wavs.sort();
+        let people: Vec<Vec<f32>> = wavs.iter().take(2).map(|wav| wav_samples(&std::fs::read(wav).unwrap())).collect();
+        let rounds = people.iter().map(|person| person.len() / TURN).min().unwrap();
+        assert!(people.len() == 2 && rounds >= 2, "two people, 12 s of each");
+        let call: Vec<f32> = (0..rounds).flat_map(|turn| people.iter().flat_map(move |person| person[turn * TURN..(turn + 1) * TURN].iter().copied())).collect();
+        let started = std::time::Instant::now();
+        let mut session = adapter().open(SpeakerModels { files }).unwrap();
+        let loaded = started.elapsed();
+        session.listen(&call).unwrap();
+        let turns = session.diarize().unwrap();
+        eprintln!("loaded in {loaded:.1?}, heard {} s in {:.1?}: {turns:?}", call.len() / SAMPLE_RATE as usize, started.elapsed() - loaded);
+        // Who speaks most in the middle of each turn of 6 s.
+        let speaker = |turn: u64| {
+            let (from, to) = (turn * 6000 + 1000, turn * 6000 + 5000);
+            let shared = |said: &Turn| said.end_ms.min(to).saturating_sub(said.start_ms.max(from));
+            turns.iter().max_by_key(|said| shared(said)).filter(|said| shared(said) > 0).unwrap().speaker
+        };
+        let heard: Vec<u32> = (0..rounds as u64 * 2).map(speaker).collect();
+        assert!(heard[0] != heard[1] && heard.iter().enumerate().all(|(turn, speaker)| *speaker == heard[turn % 2]), "{heard:?}");
+        let who = session.who(&[(13_000, 17_000), (19_000, 23_000)]).unwrap();
+        eprintln!("who: {who:?}");
+        assert_eq!(who.iter().map(|found| found.map(|found| found.speaker)).collect::<Vec<_>>(), vec![Some(heard[0]), Some(heard[1])]);
     }
 }

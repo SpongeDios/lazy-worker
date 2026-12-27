@@ -2,7 +2,7 @@
 name = "meetings-speakers"
 version = "0.1.0"
 edition = "2021"
-description = "The speakers helper of Meetings on Linux: who speaks when, on the processor alone, in a sandbox with no network"
+description = "The speakers helper of Meetings on Linux and Windows: who speaks when, on the processor alone, in a sandbox with no network"
 license = "MIT"
 
 # The helper builds on its own: the app's build script runs cargo here.
@@ -11,11 +11,16 @@ license = "MIT"
 [dependencies]
 meetings-wire = { path = "../../../../../helpers/wire" }
 confined = { path = "../../../unix/helpers/confined" }
-libc = "0.2"
 ndarray = "0.17"
 # speakrs 0.8.1 (Apache-2.0) with `stretches.patch`, which lets the results of several stretches of audio be joined. The
 # app's build script (`build.rs`, `SPEAKRS`) downloads the crate, checks it and puts the patched source here.
 speakrs = { path = "target/vendor/speakrs-0.8.1", default-features = false, features = ["cpu"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [profile.release]
 opt-level = 3

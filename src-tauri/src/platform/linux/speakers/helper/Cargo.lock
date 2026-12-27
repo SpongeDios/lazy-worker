@@ -166,6 +166,7 @@ dependencies = [
  "landlock",
  "libc",
  "seccompiler",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -663,6 +664,7 @@ dependencies = [
  "meetings-wire",
  "ndarray",
  "speakrs",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

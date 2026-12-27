@@ -210,24 +210,42 @@ fn main() {
             Ok("aarch64") => &SHERPA_WINDOWS_ARM64,
             _ => panic!("Unsupported Windows architecture"),
         };
-        // The installer takes it from here (`tauri.windows.conf.json`). The app starts it in an app container
+        // The installer takes them from here (`tauri.windows.conf.json`). The app starts each in an app container
         // (`src/platform/windows/helper_process.rs`).
         let binaries = PathBuf::from("binaries/windows");
         fs::create_dir_all(&binaries).expect("Could not create the helper folder");
-        let folder = "src/platform/unix/helpers/models";
-        let mut cargo = helper_build(folder);
-        // One device builds the installers of both architectures.
-        cargo.args(["--target", &target]);
-        // The static libraries of sherpa-onnx carry the C runtime, so the helper does too, and needs no DLL.
-        cargo.env("RUSTFLAGS", "-C target-feature=+crt-static");
-        cargo.env("SHERPA_ONNX_ARCHIVE_DIR", pinned_sherpa(folder, sherpa));
-        assert!(cargo.status().expect("Could not run cargo").success(), "Could not build a Meetings helper");
-        let (built, helper) = (PathBuf::from(format!("{folder}/target/{target}/release/meetings-models.exe")), binaries.join("meetings-models.exe"));
-        // A helper that runs keeps its file, so one that did not change stays.
-        if fs::read(&built).ok() != fs::read(&helper).ok() {
-            fs::copy(&built, &helper).expect("Could not copy a Meetings helper");
+        vendor_speakrs();
+        for (folder, program, variable, archive) in [
+            ("src/platform/unix/helpers/models", "meetings-models", "MEETINGS_MODELS_HELPER", Some(sherpa)),
+            ("src/platform/unix/helpers/llm", "meetings-llm", "MEETINGS_LLM_HELPER", None),
+            (SPEAKRS_HELPER, "meetings-speakers", "MEETINGS_SPEAKERS_HELPER", None),
+        ] {
+            let mut cargo = helper_build(folder);
+            // The build tools of llama.cpp stop at paths of 260 characters and go twelve folders deep, so its folder is short.
+            let mut output = if program == "meetings-llm" { env::current_dir().expect("No current folder").join("target/l") } else { PathBuf::from(folder).join("target") };
+            cargo.env("CARGO_TARGET_DIR", env::current_dir().expect("No current folder").join(&output));
+            // One device builds the installers of both architectures.
+            if env::var("HOST").as_deref() != Ok(target.as_str()) || program != "meetings-llm" {
+                cargo.args(["--target", &target]);
+                output.push(&target);
+            }
+            // As on Linux, nothing that only this processor has. The other two give llama.cpp the C runtime of the helper.
+            cargo.env("GGML_NATIVE", "OFF").env("LLAMA_STATIC_CRT", "1").env("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreaded");
+            // The static libraries of sherpa-onnx carry the C runtime, so a helper does too, and needs no DLL. On x86 a
+            // helper uses AVX2, which `MeetingSupport` asks for, as on Linux.
+            let processor = if target.starts_with("x86_64") { " -C target-cpu=x86-64-v3" } else { "" };
+            cargo.env("RUSTFLAGS", format!("-C target-feature=+crt-static{processor}"));
+            if let Some(archive) = archive {
+                cargo.env("SHERPA_ONNX_ARCHIVE_DIR", pinned_sherpa(folder, archive));
+            }
+            assert!(cargo.status().expect("Could not run cargo").success(), "Could not build a Meetings helper");
+            let (built, helper) = (output.join(format!("release/{program}.exe")), binaries.join(format!("{program}.exe")));
+            // A helper that runs keeps its file, so one that did not change stays.
+            if fs::read(&built).ok() != fs::read(&helper).ok() {
+                fs::copy(&built, &helper).expect("Could not copy a Meetings helper");
+            }
+            println!("cargo:rustc-env={variable}={}", fs::canonicalize(&helper).expect("A Meetings helper is not there").display());
         }
-        println!("cargo:rustc-env=MEETINGS_MODELS_HELPER={}", fs::canonicalize(&helper).expect("A Meetings helper is not there").display());
     }
 
     // App commands are allowed per window through capabilities, not for every window.
@@ -337,9 +355,26 @@ fn vendor_speakrs() {
     fs::create_dir_all(&vendor).expect("Could not create the vendor folder");
     let status = Command::new("tar").arg("-xzf").arg(archive).arg("-C").arg(&vendor).status().expect("Could not run tar");
     assert!(status.success(), "Could not unpack speakrs");
-    let status = Command::new("patch").current_dir(vendor.join("speakrs-0.8.1")).args(["-p1", "-i"]).arg(patch).status().expect("Could not run patch");
-    assert!(status.success(), "Could not patch speakrs");
+    apply(&fs::read_to_string(patch).expect("Could not read the patch of speakrs"), &vendor.join("speakrs-0.8.1"));
     fs::write(marker, wanted).expect("Could not write the marker");
+}
+
+/// Applies a unified patch to the files under `folder`, because Windows has no `patch`. What a hunk expects must be there word
+/// for word, and once.
+fn apply(patch: &str, folder: &Path) {
+    for file in patch.split("\n--- ").skip(1) {
+        let name = file.lines().find_map(|line| line.strip_prefix("+++ b/")).expect("A patch names its file");
+        let path = folder.join(name);
+        let mut text = fs::read_to_string(&path).expect("The patched file is not there").replace("\r\n", "\n");
+        for hunk in file.split("\n@@ ").skip(1) {
+            let lines: Vec<&str> = hunk.lines().skip(1).collect();
+            let side = |without: char| -> String { lines.iter().filter(|line| !line.starts_with(without)).map(|line| format!("{}\n", line.get(1..).unwrap_or_default())).collect() };
+            let (before, after) = (side('+'), side('-'));
+            assert_eq!(text.matches(&before).count(), 1, "A patch does not fit {name}");
+            text = text.replacen(&before, &after, 1);
+        }
+        fs::write(&path, text).expect("Could not write the patched file");
+    }
 }
 
 /// The SHA-256 of a file, from the system tool.

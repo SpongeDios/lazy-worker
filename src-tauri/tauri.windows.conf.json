@@ -22,7 +22,9 @@
       "nsis"
     ],
     "resources": {
-      "binaries/windows/meetings-models.exe": "meetings-models.exe"
+      "binaries/windows/meetings-models.exe": "meetings-models.exe",
+      "binaries/windows/meetings-llm.exe": "meetings-llm.exe",
+      "binaries/windows/meetings-speakers.exe": "meetings-speakers.exe"
     },
     "windows": {
       "webviewInstallMode": {

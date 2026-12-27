@@ -4,16 +4,27 @@ use crate::stream::{Stream, RATE};
 use meetings_wire::{speakers::SPEAKRS_FILES, FIRST_MODEL_FD};
 use ndarray::Array2;
 use speakrs::inference::EmbeddingModel;
-use std::{error::Error, fs, io, os::unix::fs::DirBuilderExt, path::PathBuf};
+use std::{error::Error, path::PathBuf};
 
 pub type Failure = Box<dyn Error + Send + Sync>;
 
-/// speakrs opens its models by name. Each is copied from its descriptor into a folder in memory that only this person can
-/// read, and the folder goes as soon as the libraries have loaded them.
+/// speakrs opens its models by name, in one folder. On Linux each is copied from its descriptor into a folder in memory that
+/// only this person can read, and the folder goes as soon as the libraries have loaded them. On Windows the app gives the
+/// names, and they are in one folder already.
 pub struct Models(PathBuf);
 
 impl Models {
+    #[cfg(windows)]
     pub fn stage() -> Result<Self, Failure> {
+        let first = PathBuf::from(confined::model_name(FIRST_MODEL_FD, 0).ok_or("no models")?);
+        let folder = first.parent().ok_or("a model without a folder")?.to_owned();
+        let same = |(index, name): (usize, &&str)| confined::model_name(FIRST_MODEL_FD, index as i32).is_some_and(|given| folder.join(name) == PathBuf::from(given));
+        if SPEAKRS_FILES.iter().enumerate().all(same) { Ok(Self(folder)) } else { Err("the models are not in one folder".into()) }
+    }
+
+    #[cfg(unix)]
+    pub fn stage() -> Result<Self, Failure> {
+        use std::{fs, io, os::unix::fs::DirBuilderExt};
         let folder = PathBuf::from(format!("/dev/shm/lazy-worker-speakers-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&folder)?;
         let models = Self(folder);
@@ -34,9 +45,10 @@ impl Models {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Models {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

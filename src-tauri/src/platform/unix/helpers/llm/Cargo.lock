@@ -91,6 +91,7 @@ dependencies = [
  "landlock",
  "libc",
  "seccompiler",
+ "windows-sys",
 ]
 
 [[package]]

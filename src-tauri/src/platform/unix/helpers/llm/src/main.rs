@@ -2,7 +2,7 @@
 //! `sandbox.entitlements`). It writes no summaries: the engine the person chose does.
 //!
 //! - The model arrives as the open descriptor 3. The helper opens no file by name: `/dev/fd/3` is how llama.cpp reads a
-//!   descriptor.
+//!   descriptor. On Windows the app gives the name of the file, the only one that the helper can read.
 //! - Requests come on the standard input and answers go on the standard output, in the frames of `meetings-wire`
 //!   (`llm`). Standard output is moved to a private descriptor first, so nothing a library prints can break a frame.
 //! - The helper keeps nothing between requests but the loaded model, and writes nothing to the disk.
@@ -99,7 +99,7 @@ fn main() {
         }
     };
     backend.void_logs();
-    let path = format!("/dev/fd/{FIRST_MODEL_FD}");
+    let path = confined::model_name(FIRST_MODEL_FD, 0).unwrap_or_default();
     let model = match LlamaModel::load_from_file(&backend, &path, &LlamaModelParams::default().with_n_gpu_layers(999)) {
         Ok(model) => model,
         Err(_) => {
