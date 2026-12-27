@@ -2,7 +2,6 @@
 
 pub mod console;
 pub mod echo;
-pub mod face_gate;
 pub mod files;
 pub mod handwriting;
 pub mod helper_process;

@@ -1,15 +1,11 @@
 //! Which call a window shows, from the words of its top: the desktop gives a program the picture of a window and not its
 //! title, so the address and the tabs of a browser are read. What is not clearly a call is none.
 
-use crate::platform::meeting_screen::Layout;
+use crate::platform::{
+    call_titles::{plain, TEAMS_SECTIONS},
+    meeting_screen::Layout,
+};
 
-/// The first word of the title of Teams (`Chat | Ana | Microsoft Teams`) when it shows its chats, teams or calendar. A
-/// call has the name of the meeting there.
-const TEAMS_SECTIONS: &[&str] = &[
-    "chat", "activity", "actividad", "calendar", "calendario", "teams", "equipos", "calls", "llamadas", "files", "archivos", "apps", "aplicaciones", "onedrive", "viva engage",
-    "viva insights", "communities", "comunidades", "notifications", "notificaciones", "settings", "configuracion", "ajustes", "search", "buscar", "welcome", "bienvenido", "bienvenida",
-    "sign in", "iniciar sesion", "assignments", "tareas", "approvals", "aprobaciones", "workflows", "loading", "cargando",
-];
 const TEAMS_ADDRESSES: &[&str] = &["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft"];
 
 /// What a window has to show for its pictures to count.
@@ -21,19 +17,6 @@ pub enum Expected {
     Teams,
     /// A program whose window says nothing to read. The person chose it.
     Any(Layout),
-}
-
-fn plain(text: &str) -> String {
-    let same = |c: char| match c {
-        'á' => 'a',
-        'é' => 'e',
-        'í' => 'i',
-        'ó' => 'o',
-        'ú' => 'u',
-        '–' | '—' => '-',
-        other => other,
-    };
-    text.to_lowercase().chars().map(same).collect()
 }
 
 /// A call that a window shows, and the room in the address of its page, as the reader gave it.

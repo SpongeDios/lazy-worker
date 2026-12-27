@@ -8,7 +8,7 @@ mod ears;
 mod mixer;
 mod programs;
 
-use super::registry;
+use super::{com::Com, registry};
 use crate::platform::{echo::EchoCanceller, AudioSession, Channel, Code, Command, Event, MeetingAudio, Message, MicrophoneAccess, Source};
 use ears::{now_ns, Ear};
 use mixer::Mixer;
@@ -23,10 +23,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows::Win32::{
-    Foundation::E_ACCESSDENIED,
-    System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED},
-};
+use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
 const FAILED: Code = "meetingAudioFailed";
@@ -85,25 +82,6 @@ impl MeetingAudio for Desktop {
 
     fn echo_canceller(&self) -> Result<Box<dyn EchoCanceller>, Code> {
         Ok(Box::new(super::echo::Aec3::new()))
-    }
-}
-
-/// COM in this thread, for as long as the value lives.
-struct Com(bool);
-
-impl Com {
-    fn start() -> Self {
-        // SAFETY: the thread is new, and what it starts here ends with the value.
-        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: it pairs with the call that answered yes.
-            unsafe { CoUninitialize() };
-        }
     }
 }
 

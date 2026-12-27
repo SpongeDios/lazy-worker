@@ -57,6 +57,7 @@ mod model_server_programs;
 mod speakers;
 mod transcriber;
 mod helper_link;
+mod face_gate;
 mod speech_helper;
 mod speakers_helper;
 mod language_model_helper;
@@ -67,6 +68,10 @@ mod whiteboard_host;
 mod tray_glyph;
 #[cfg(not(target_os = "macos"))]
 mod zip;
+#[cfg(not(target_os = "macos"))]
+mod call_titles;
+#[cfg(not(target_os = "macos"))]
+mod window_pictures;
 
 mod local;
 

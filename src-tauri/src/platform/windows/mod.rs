@@ -4,6 +4,7 @@
 pub mod applications;
 pub mod child;
 mod clipboard;
+mod com;
 pub mod console;
 pub mod device_info;
 mod documents;
@@ -18,6 +19,7 @@ pub mod jobs;
 mod launcher_window;
 pub mod login_item;
 pub mod meeting_audio;
+pub mod meeting_screen;
 pub mod meeting_window;
 pub mod memory_stream;
 mod notifier;
@@ -87,6 +89,7 @@ pub fn system() -> System {
         global_shortcut: global_shortcut::adapter(),
         launcher_window: launcher_window::adapter(),
         meeting_audio: meeting_audio::adapter(),
+        meeting_screen: meeting_screen::adapter(),
         transcriber: super::speech_helper::adapter(),
         speakers: super::speakers_helper::adapter(),
         language_model: super::language_model_helper::adapter(),
