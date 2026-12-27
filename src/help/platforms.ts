@@ -27,20 +27,15 @@ export const missing = {
   lid: { effort: "low", name: "platformLidRow", takes: "platformLidTakes" },
   glass: { effort: "low", name: "platformGlassRow", takes: "platformGlassTakes" },
   files: { effort: "low", name: "platformFilesRow", takes: "platformFilesTakes" },
-  recording: { effort: "medium", name: "platformRecordingName", takes: "platformRecordingTakes" },
-  callWindow: { effort: "medium", name: "platformCallWindowName", takes: "platformCallWindowTakes" },
   applications: { effort: "medium", name: "platformOfferAppsName", takes: "platformOfferAppsTakes" },
   link: { effort: "medium", name: "platformLinkName", takes: "platformLinkTakes" },
-  speech: { effort: "high", name: "platformSpeechName", takes: "platformSpeechTakes" },
   display: { effort: "high", name: "platformDisplayName", takes: "platformDisplayTakes" },
 } as const satisfies Record<string, { effort: Effort; name: Message; takes: Message }>;
 export type Missing = keyof typeof missing;
 
 /** What a pending feature waits for: its own work, or only another part that brings it along. */
-export type Wait = Effort | Extract<Missing, "link" | "recording" | "speech" | "callWindow">;
-export const waits: Record<Wait, Message> = {
-  ...efforts, link: "platformWithLink", recording: "platformWithRecording", speech: "platformWithSpeech", callWindow: "platformWithCallWindow",
-};
+export type Wait = Effort | Extract<Missing, "link">;
+export const waits: Record<Wait, Message> = { ...efforts, link: "platformWithLink" };
 
 type Everywhere = Record<PlatformName, Support>;
 /** What two devices do together, by the side that each one takes: `controls` uses it on the other, `controlled` offers it. */
@@ -78,19 +73,19 @@ export const features: readonly Feature[] = [
   { topic: "start", name: "platformUpdatesRow", macos: "yes", windows: "yes", linux: "yes" },
   { topic: "start", name: "platformGlassRow", macos: "yes", windows: "todo", linux: "no", needs: "glass", note: "platformGlassNote", pending: "glass" },
   { topic: "start", name: "platformSharingRow", macos: "yes", windows: "part", linux: "part", note: "platformSharingNote" },
-  { topic: "meetings", name: "platformRecordRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", note: "platformRecordNote", pending: "recording" },
-  { topic: "meetings", name: "platformDetectRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "recording" },
-  { topic: "meetings", name: "platformAutoRecordRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "recording" },
-  { topic: "meetings", name: "platformCallsRow", macos: "yes", windows: "todo", linux: "part", needs: "meetings", note: "platformCallsNote", follows: "recording" },
-  { topic: "meetings", name: "platformTranscriptRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", pending: "speech" },
-  { topic: "meetings", name: "platformVoicesRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "speech" },
-  { topic: "meetings", name: "platformNamesRow", macos: "yes", windows: "todo", linux: "part", needs: "meetings", note: "platformNamesNote", pending: "callWindow" },
-  { topic: "meetings", name: "platformSlidesRow", macos: "yes", windows: "todo", linux: "part", needs: "meetings", note: "platformSlidesNote", follows: "callWindow" },
-  { topic: "meetings", name: "platformFloatingRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "recording" },
-  { topic: "meetings", name: "platformSummaryRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "speech" },
-  { topic: "meetings", name: "platformLocalSummaryRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "speech" },
-  { topic: "meetings", name: "platformLibraryRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "recording" },
-  { topic: "meetings", name: "platformUnlockRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "recording" },
+  { topic: "meetings", name: "platformRecordRow", macos: "yes", windows: "yes", linux: "yes", needs: "meetings", note: "platformRecordNote" },
+  { topic: "meetings", name: "platformDetectRow", macos: "yes", windows: "yes", linux: "yes", needs: "meetings" },
+  { topic: "meetings", name: "platformAutoRecordRow", macos: "yes", windows: "yes", linux: "yes", needs: "meetings" },
+  { topic: "meetings", name: "platformCallsRow", macos: "yes", windows: "yes", linux: "part", needs: "meetings", note: "platformCallsNote" },
+  { topic: "meetings", name: "platformTranscriptRow", macos: "yes", windows: "yes", linux: "yes", needs: "meetings" },
+  { topic: "meetings", name: "platformVoicesRow", macos: "yes", windows: "yes", linux: "yes", needs: "meetings" },
+  { topic: "meetings", name: "platformNamesRow", macos: "yes", windows: "yes", linux: "part", needs: "meetings", note: "platformNamesNote" },
+  { topic: "meetings", name: "platformSlidesRow", macos: "yes", windows: "yes", linux: "part", needs: "meetings", note: "platformSlidesNote" },
+  { topic: "meetings", name: "platformFloatingRow", macos: "yes", windows: "yes", linux: "yes", needs: "meetings" },
+  { topic: "meetings", name: "platformSummaryRow", macos: "yes", windows: "yes", linux: "yes", needs: "meetings" },
+  { topic: "meetings", name: "platformLocalSummaryRow", macos: "yes", windows: "yes", linux: "yes", needs: "meetings" },
+  { topic: "meetings", name: "platformLibraryRow", macos: "yes", windows: "yes", linux: "yes", needs: "meetings" },
+  { topic: "meetings", name: "platformUnlockRow", macos: "yes", windows: "yes", linux: "yes", needs: "meetings" },
   { topic: "whiteboard", name: "platformBoardsRow", macos: "yes", windows: "yes", linux: "yes", needs: "whiteboard" },
   { topic: "whiteboard", name: "platformReplayRow", macos: "yes", windows: "yes", linux: "yes", needs: "whiteboard" },
   { topic: "whiteboard", name: "platformDrawRow", macos: "yes", windows: "yes", linux: "yes", needs: "whiteboard" },

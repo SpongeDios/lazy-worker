@@ -21,6 +21,7 @@ pub mod login_item;
 pub mod meeting_audio;
 pub mod meeting_screen;
 pub mod meeting_window;
+mod meetings;
 pub mod memory_stream;
 mod notifier;
 pub mod panel_window;
@@ -72,6 +73,8 @@ pub fn installed_identifier() -> Option<String> {
 }
 
 pub fn system() -> System {
+    let meeting_support = meetings::adapter();
+    let meetings = meeting_support.support().is_supported();
     System {
         processes: processes::adapter(),
         jobs: jobs(),
@@ -88,6 +91,7 @@ pub fn system() -> System {
         login_item: login_item::adapter(),
         global_shortcut: global_shortcut::adapter(),
         launcher_window: launcher_window::adapter(),
+        meeting_support,
         meeting_audio: meeting_audio::adapter(),
         meeting_screen: meeting_screen::adapter(),
         transcriber: super::speech_helper::adapter(),
@@ -117,6 +121,7 @@ pub fn system() -> System {
             settings: true,
             launcher: true,
             whiteboard: true,
+            meetings,
             ..Capabilities::none()
         },
         ..unsupported::system()

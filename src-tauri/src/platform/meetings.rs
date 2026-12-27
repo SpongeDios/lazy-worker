@@ -40,3 +40,15 @@ pub trait MeetingSupport: Send + Sync {
     /// Whether this device can follow meetings now.
     fn support(&self) -> Support;
 }
+
+/// Whether the processor runs the helpers that run the models: outside the Mac they are built for AVX2 (x86-64-v3, since
+/// 2013). See `build.rs`.
+#[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+pub fn fast_enough() -> bool {
+    is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("bmi2") && is_x86_feature_detected!("f16c")
+}
+
+#[cfg(all(not(target_os = "macos"), not(target_arch = "x86_64")))]
+pub fn fast_enough() -> bool {
+    true
+}

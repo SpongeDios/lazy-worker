@@ -39,11 +39,11 @@ In **Settings**, choose Light or Dark and English or Spanish, or leave either se
 
 The Windows version is for Windows 11, and it is still being tested. [Download it here](../README.md#windows-11): most PCs take the **x64** installer, and a PC with an ARM processor takes **ARM64**. It installs for you only, with no administrator, and updates itself. This guide describes the Mac. On Windows the same tools work the same way, with the differences below.
 
-**How far it has been tested.** Only on virtual machines so far: Windows 11 on ARM64, and the x64 version under the emulation of that same Windows. Nobody has run it on a physical PC yet, so several screens, a pen, sleep and a laptop battery are unknown. Opening Claude and Codex was tried without a real account, and with a stand-in for the provider. If you try it, [tell us what fails](https://github.com/rendis/lazy-worker/issues).
+**How far it has been tested.** Only on virtual machines so far: Windows 11 on ARM64, and the x64 version under the emulation of that same Windows. Nobody has used it day by day on a physical PC yet, so several screens, a pen, sleep and a laptop battery are unknown. Opening Claude and Codex was tried without a real account, and with a stand-in for the provider. **Meetings** was tried only on one x64 PC, with public recordings and a stand-in for the window of a call, never in a real one. If you try it, [tell us what fails](https://github.com/rendis/lazy-worker/issues).
 
 **When Windows warns or blocks it.** The installer has no Windows certificate yet. If Windows says that it protected your PC, select **More info**, then **Run anyway**, only if you downloaded it from the project. If **Smart App Control** is on, Windows blocks it and gives no way to allow a single app; do not turn it off just for Lazy Worker.
 
-It keeps the device awake, opens Claude and Codex with your own providers, draws on the screen, and shares tools, actions, terminal, mailbox and internet with your devices. The screen, the files and the app windows of a device, and recording meetings, are not there yet. [What works on each system](platforms.md) lists every feature.
+It records meetings, keeps the device awake, opens Claude and Codex with your own providers, draws on the screen, and shares tools, actions, terminal, mailbox and internet with your devices. The screen, the files and the app windows of a device are not there yet. [What works on each system](platforms.md) lists every feature.
 
 Every feature on each system, with what is still pending, is in [What works on each system](platforms.md), and in the app in **Help → What works on each system**.
 
@@ -52,7 +52,7 @@ Why it leaves something out, and what to do instead:
 - **Being controlled.** See [Control a Windows device from a Mac](#control-a-windows-device-from-a-mac). A Windows device cannot control another Windows device yet.
 - **Actions and Terminal.** They run in PowerShell there.
 - **Screen, files and app windows.** They use parts of macOS on both sides. To send a file to a Mac, use the **Mailbox**.
-- **Meetings.** Hearing the call, telling the voices apart and the speech models are built for the Mac.
+- **Meetings.** They work without a graphics card, with one speech model, and need a processor with AVX2. **Windows Hello** takes the place of Touch ID. Two people with very similar voices can come out as one.
 - **The lid.** Windows decides what closing the lid does: **Control Panel → Power Options → Choose what closing the lid does**.
 - **The SSH client.** Lazy Worker connects with the SSH client of Windows. Most devices have it. Where it is missing, **Connect a device** explains it and installs it from Windows Update, and Windows asks for an administrator.
 - **A shared screen.** The windows of Lazy Worker stay out of a recording or a shared screen, but your drawings and boards show in it.
@@ -334,6 +334,8 @@ A meeting opens as a document. Edit the title, the properties, and the summary l
 With **Shared screens** on, Meetings keeps a picture of what is shared, cut to its area, each time it changes. To find the shared area, it sends a small copy of the window (at most 512 pixels on a side) to the model you chose **For the slides**, with every face and person it finds covered on this device first; it sends one only when the window really changed. It never keeps the people: it drops camera tiles, the speaker view, the gallery, a share that shows the meeting app, and any frame it is unsure of, and a face check on this device looks at every picture again before it is kept. It works in calls of Microsoft Teams and Zoom (in their app or in a browser) and of Google Meet (in a browser): Chrome, Safari, Firefox, Edge, Brave, Arc, Opera or Vivaldi. In a call of any other program (Slack, Discord, Webex, FaceTime, Skype) the meeting is recorded, transcribed and summarized the same, with no pictures. In Teams it keeps only the stage and drops any frame that shows the chat or the people list. The kept pictures are encrypted with the meeting. The transcript says how many were kept, or why none was, and a look that fails is tried again. This needs Screen Recording and a model that reads images.
 
 **On Ubuntu**, the desktop asks which window Lazy Worker may see each time a recording starts: choose the one of the call and press **Share**. With no window the meeting is recorded with no pictures and no names, and **Choose the window**, under the live transcript, asks again. A browser in full screen shows no address, so its pictures wait until you leave the full screen.
+
+**On Windows**, Lazy Worker finds the window of the call by its title and asks nothing. A minimized window gives no pictures and no names until you open it again.
 
 In the main window, use **Participants** during a meeting or in a saved one. The list is available from both **Summary** and **Transcript**. Each person includes an example of what it said. In the transcript, the first line of a voice whose name is only suggested shows ✓ and ✕: ✓ confirms the name and ✕ rejects it, right there. Select a voice to confirm a suggestion, search saved voices, or enter a new name and choose **Assign**. **That’s me** moves the lines to **You** in this meeting only, without changing your microphone voiceprint. You can also select the speaker’s name directly in the transcript.
 

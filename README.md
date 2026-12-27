@@ -15,7 +15,7 @@
   <a href="#ubuntu-2604"><img src="https://img.shields.io/badge/Download_for_Ubuntu_26.04-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" height="44" alt="Download for Ubuntu 26.04"></a>
 </p>
 
-<p align="center"><sub>Free &amp; open source (MIT) · macOS 12+ (Apple silicon &amp; Intel), signed &amp; notarized · Windows 11 and Ubuntu 26.04 (x64 &amp; ARM64), in testing · Meetings requires Ubuntu, or Apple silicon &amp; macOS 14.2+</sub></p>
+<p align="center"><sub>Free &amp; open source (MIT) · macOS 12+ (Apple silicon &amp; Intel), signed &amp; notarized · Windows 11 and Ubuntu 26.04 (x64 &amp; ARM64), in testing · Meetings requires Windows 11, Ubuntu, or Apple silicon &amp; macOS 14.2+</sub></p>
 
 <p align="center">
   <a href="https://rendis.github.io/lazy-worker/">Website</a> ·
@@ -242,11 +242,8 @@ One device controls and the other is controlled. This is how much of what two de
 | Stay awake with the lid closed | Low | Change your power plan with your permission, and put it back at the end. |
 | Glass window | Low | Windows 11 already gives this material to apps. |
 | Files of another device | Low | Set which names and folders of Windows are never shared. The Mailbox already sends files over the same connection. |
-| Record a call and notice that it started | Medium | Take the sound of one app and your microphone with the audio of Windows. The encrypted library comes with it. |
-| Names and slides from the call window | Medium | Capture that window and read its text with what Windows offers. |
 | Offer its own apps to other devices | Medium | List the installed apps, and open and quit them when another device asks. |
 | Two Windows devices together | Medium | One of the two must accept the connection, with the SSH server that Windows offers. Tools, terminal, Mailbox, actions, internet and AI servers come with it. |
-| Voice to text, voices and summaries | High | Run the models in a process with no network and no access to your files, and put them in the installer. |
 | Screen and apps of another device | High | Show the picture of the other device, and share its own with its mouse and keyboard. |
 
 <!-- /platforms -->
@@ -257,11 +254,11 @@ One device controls and the other is controlled. This is how much of what two de
 
 Lazy Worker for Windows 11 is in the [downloads](#windows-11), and it is still being tested.
 
-> **How far it has been tested.** Only on virtual machines so far: Windows 11 on ARM64, and the x64 version under the emulation of that same Windows. Nobody has run it on a physical PC yet, so several screens, a pen, sleep and a laptop battery are unknown. Opening Claude and Codex was tried without a real account, and with a stand-in for the provider. The installer has no Windows certificate, so Windows warns about it, and [Smart App Control](#windows-11) can block it. If you try it, [tell us what fails](https://github.com/rendis/lazy-worker/issues).
+> **How far it has been tested.** Only on virtual machines so far: Windows 11 on ARM64, and the x64 version under the emulation of that same Windows. Nobody has used it day by day on a physical PC yet, so several screens, a pen, sleep and a laptop battery are unknown. Opening Claude and Codex was tried without a real account, and with a stand-in for the provider. Meetings was tried only on one x64 PC, with public recordings and never in a real call. The installer has no Windows certificate, so Windows warns about it, and [Smart App Control](#windows-11) can block it. If you try it, [tell us what fails](https://github.com/rendis/lazy-worker/issues).
 
 The Windows device opens the connection to your Mac or Ubuntu device, also when that one controls it. No port stays open on Windows, and **the other device needs its remote access on**.
 
-It keeps the device awake, opens Claude and Codex with your own providers, draws on the screen, and shares tools, actions, terminal, mailbox and internet with your devices. The screen, the files and the app windows of a device, and recording meetings, are [pending](#what-works-on-each-system).
+It records meetings, keeps the device awake, opens Claude and Codex with your own providers, draws on the screen, and shares tools, actions, terminal, mailbox and internet with your devices. The screen, the files and the app windows of a device are [pending](#what-works-on-each-system).
 
 What it leaves out, and why: [Lazy Worker on Windows](docs/user-guide.md#lazy-worker-on-windows). Feature by feature, with what is still pending: [What works on each system](docs/platforms.md).
 

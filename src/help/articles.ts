@@ -206,7 +206,6 @@ export const articles: readonly HelpArticle[] = [
       { title: "helpWindowsStep2", text: "helpWindowsStep2Text" },
       { title: "helpWindowsStep3", text: "helpWindowsStep3Text" },
       { title: "helpWindowsStep4", text: "helpWindowsStep4Text" },
-      { title: "helpWindowsStep5", text: "helpWindowsStep5Text" },
     ],
     tip: "helpWindowsTip",
     trouble: [],

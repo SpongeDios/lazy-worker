@@ -8,10 +8,8 @@ import { articles, articlesFor } from "./articles.ts";
 const MAC = /macOS|Keychain|Llavero|Finder|Touch ID|menu bar|barra de menús|System Settings|Ajustes del Sistema|Screen Recording|Grabación de pantalla|AirDrop|iCloud|[⌘⌥⌃⇧]/;
 /** Messages of what Windows does not offer, so nobody reads them there. */
 const NOT_ON_WINDOWS: RegExp[] = [
-  // Meetings, and the reason it gives for not being there, which names the Mac it needs.
-  /^(meeting|live|jobs|pictures|prep|lib|primer|recovery|verifyUnavailable|permVault|homeLocked)/,
   // The permissions that macOS asks for.
-  /^(perm(Row|Screen|Admin|Mic|Audio|Notify|Access|Network|Files|Mirror)|onboarding(Keychain|Permissions)|accessibilityRequestFailed)/,
+  /^(perm(Row|Screen|Admin|Audio|Notify|Access|Network|Files|Mirror)|onboarding(Keychain|Permissions)|accessibilityRequestFailed)/,
   // The lid, and what lets another device control this one or use its screen and its apps, and the folders that macOS closes.
   /^(caffeinateLid|lidChange|remoteAccess|screen|openScreen|capScreen|appMirror|smoothMirror|useApps|files(DiskWarning|Privacy|Home|Place))/,
   // The exceptions of a capture, which need a signal that Windows does not give.
@@ -61,7 +59,7 @@ for (const { name, leavesOut } of systems) {
 
 test("each system has the articles that are only its own", () => {
   const ids = (name: "macos" | "windows" | "linux"): string[] => articlesFor(previewSystem(name)).map(article => article.id);
-  for (const gone of ["record", "permissions-macos", "apps", "files"]) assert.ok(!ids("windows").includes(gone), gone);
+  for (const gone of ["permissions-macos", "apps", "files"]) assert.ok(!ids("windows").includes(gone), gone);
   for (const own of ["windows-limits", "windows-use"]) {
     assert.ok(ids("windows").includes(own), own);
     for (const name of ["macos", "linux"] as const) assert.ok(!ids(name).includes(own), name);

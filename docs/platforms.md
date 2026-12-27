@@ -23,19 +23,19 @@ Every feature of Lazy Worker, and where you can use it today. The Mac goes first
 
 | Feature | Mac | Windows | Ubuntu |
 | --- | :-: | :-: | :-: |
-| Record a call without a bot, with your microphone apart<br><sub>The Mac needs an Apple chip and version 14.2 or later.</sub> | ✅ | ⏳<br><sub>Medium effort</sub> | ✅ |
-| Notice that a call started | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
-| Record a call by itself, with a count that you can cancel | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
-| Go from one call to another, each in its own meeting<br><sub>On Ubuntu, the room is read only in the Meet window that you chose. Other calls are told apart by the pause between them, and Meetings asks when it is not sure.</sub> | ✅ | ⏳<br><sub>With the recording</sub> | 🟡 |
-| Turn the voice into text on the device | ✅ | ⏳<br><sub>High effort</sub> | ✅ |
-| Tell the voices apart and remember them | ✅ | ⏳<br><sub>With voice to text</sub> | ✅ |
-| Suggest names from the call window<br><sub>Ubuntu asks which window to look at each time you record.</sub> | ✅ | ⏳<br><sub>Medium effort</sub> | 🟡 |
-| Keep the shared slides<br><sub>Ubuntu asks which window to look at each time you record.</sub> | ✅ | ⏳<br><sub>With the names</sub> | 🟡 |
-| Floating window during the meeting | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
-| Summary and tasks with your AI account | ✅ | ⏳<br><sub>With voice to text</sub> | ✅ |
-| Summary written on the device | ✅ | ⏳<br><sub>With voice to text</sub> | ✅ |
-| Encrypted library, with folders, tags and search by meaning | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
-| Fingerprint or password to open Meetings | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
+| Record a call without a bot, with your microphone apart<br><sub>The Mac needs an Apple chip and version 14.2 or later.</sub> | ✅ | ✅ | ✅ |
+| Notice that a call started | ✅ | ✅ | ✅ |
+| Record a call by itself, with a count that you can cancel | ✅ | ✅ | ✅ |
+| Go from one call to another, each in its own meeting<br><sub>On Ubuntu, the room is read only in the Meet window that you chose. Other calls are told apart by the pause between them, and Meetings asks when it is not sure.</sub> | ✅ | ✅ | 🟡 |
+| Turn the voice into text on the device | ✅ | ✅ | ✅ |
+| Tell the voices apart and remember them | ✅ | ✅ | ✅ |
+| Suggest names from the call window<br><sub>Ubuntu asks which window to look at each time you record.</sub> | ✅ | ✅ | 🟡 |
+| Keep the shared slides<br><sub>Ubuntu asks which window to look at each time you record.</sub> | ✅ | ✅ | 🟡 |
+| Floating window during the meeting | ✅ | ✅ | ✅ |
+| Summary and tasks with your AI account | ✅ | ✅ | ✅ |
+| Summary written on the device | ✅ | ✅ | ✅ |
+| Encrypted library, with folders, tags and search by meaning | ✅ | ✅ | ✅ |
+| Fingerprint or password to open Meetings | ✅ | ✅ | ✅ |
 
 ## Boards
 
@@ -145,11 +145,8 @@ The Mac and Ubuntu have nothing pending: what Ubuntu does in part is a limit of 
 | Stay awake with the lid closed | Low | Change your power plan with your permission, and put it back at the end. |
 | Glass window | Low | Windows 11 already gives this material to apps. |
 | Files of another device | Low | Set which names and folders of Windows are never shared. The Mailbox already sends files over the same connection. |
-| Record a call and notice that it started | Medium | Take the sound of one app and your microphone with the audio of Windows. The encrypted library comes with it. |
-| Names and slides from the call window | Medium | Capture that window and read its text with what Windows offers. |
 | Offer its own apps to other devices | Medium | List the installed apps, and open and quit them when another device asks. |
 | Two Windows devices together | Medium | One of the two must accept the connection, with the SSH server that Windows offers. Tools, terminal, Mailbox, actions, internet and AI servers come with it. |
-| Voice to text, voices and summaries | High | Run the models in a process with no network and no access to your files, and put them in the installer. |
 | Screen and apps of another device | High | Show the picture of the other device, and share its own with its mouse and keyboard. |
 
 Windows and Ubuntu together have not been tried between two real devices yet: Ubuntu was tried with a stand-in for the Windows one.
