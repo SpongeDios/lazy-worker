@@ -578,6 +578,7 @@ fn a_meeting_channel_that_fails_mid_call_never_reopens_the_microphone_and_the_ga
         Message::Audio { channel: Channel::Meeting, at_ns: 5_000_000_000, samples: vec![0.1; 16_000] },
     ]), Settings::default());
     let active = f.recorder.start_manual("everything").unwrap();
+    wait_for("the channel to come back", || !f.recorder.shared.lock().unwrap().recording.as_ref().unwrap().losses.snapshot().is_empty());
     thread::sleep(RECOVER_GRACE * 2);
     assert!(!f.host.warnings.lock().unwrap().contains(&"meetingsCaptureFailed"), "a channel that came back is not told");
     f.recorder.stop_and_wait(crate::test_support::WAIT_BOUND);
