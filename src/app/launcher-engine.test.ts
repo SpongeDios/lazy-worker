@@ -366,15 +366,29 @@ test("'See in Lazy Worker' is a key and an icon, never one of the pills of a row
   assert.deepEqual(shownActions(help.actions).map(action => action.exec.kind), ["openInApp"]);
 });
 
-test("a mirrored remote app keeps Close here neutral and defaults Enter to Open there", () => {
+test("a mirrored remote app leads with Open here, which brings its window back, and closes only when asked", () => {
   const snap = sampleSnapshot();
   snap.mirrors = [{ deviceId: "mac-mini", bundleId: "com.microsoft.teams2" }];
   const matches = filterItems(buildItems(snap, words), "");
   const teams = matches.find(m => m.item.id === "remote-app:mac-mini:com.microsoft.teams2")!;
   assert.ok(teams);
-  assert.equal(teams.actions[0].id, "end-mirror");
-  assert.equal(teams.actions[0].tone, "secondary");
-  assert.equal(teams.actions[teams.defaultActionIndex].id, "open-there");
+  assert.deepEqual(teams.actions.map(action => action.id), ["use-here", "end-mirror", "open-there", "quit-there", "view-remote-app"]);
+  assert.equal(teams.actions[teams.defaultActionIndex].id, "use-here");
+  assert.equal(teams.actions[teams.defaultActionIndex].exec.kind, "useApp");
+  assert.equal(teams.actions[1].tone, "secondary");
+  for (const [query, expected] of [["teams", "use-here"], ["abrir teams", "use-here"], ["cerrar teams", "end-mirror"]] as const) {
+    const match = filterItems(buildItems(snap, words), query).find(m => m.item.id === teams.item.id)!;
+    assert.equal(match.actions[match.defaultActionIndex].id, expected, query);
+  }
+  // Open there led these rows before, so many people have it as their most used action.
+  let usage = emptyUsage();
+  for (let i = 0; i < 5; i++) usage = recordUsage(usage, teams.item.id, "open-there", "teams", Date.now());
+  const chosen = (from: LauncherSnapshot, query: string) => {
+    const match = searchItems(buildItems(from, words), query, 40, usage).matches.find(m => m.item.id === teams.item.id)!;
+    return match.actions[match.defaultActionIndex].id;
+  };
+  for (const query of ["", "teams", "abrir teams"]) assert.equal(chosen(snap, query), "use-here", `used before: ${query}`);
+  assert.equal(chosen(sampleSnapshot(), ""), "open-there", "with no window here, what the person uses still leads");
 });
 
 test("a destructive action still never leads, and nothing the launcher could not run was added", () => {

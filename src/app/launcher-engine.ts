@@ -509,6 +509,22 @@ function remoteAppActions(
   const canMirror = system.can.deviceWindows && device.capabilities.includes("useApplications") && (!app.terminal || device.shellActive);
   const canOpen = device.capabilities.includes("applications") || device.capabilities.includes("useApplications");
 
+  // An application already in a window here has it too: the same request brings that window back, minimized or not.
+  if (mirrored || canMirror) {
+    actions.push({
+      id: "use-here",
+      label: w.useHere,
+      glyph: "app-window",
+      // "Open Teams" means the window that is already here, not the application there.
+      intents: mirrored ? ["open", "use"] : ["use", "open"],
+      tone: "primary",
+      closes: true,
+      restoresFocus: false,
+      exec: { kind: "useApp", deviceId: device.id, bundleId: app.bundleId, appName: app.name, deviceName: device.name },
+    });
+  }
+
+  // Before Quit, so that "close Teams" closes the window here and not the application there.
   if (mirrored) {
     actions.push({
       id: "end-mirror",
@@ -521,17 +537,6 @@ function remoteAppActions(
       restoresFocus: false,
       exec: { kind: "endMirror", deviceId: device.id, bundleId: app.bundleId, appName: app.name },
     });
-  } else if (canMirror) {
-    actions.push({
-      id: "use-here",
-      label: w.useHere,
-      glyph: "app-window",
-      intents: ["use", "open"],
-      tone: "primary",
-      closes: true,
-      restoresFocus: false,
-      exec: { kind: "useApp", deviceId: device.id, bundleId: app.bundleId, appName: app.name, deviceName: device.name },
-    });
   }
 
   if (canOpen) {
@@ -541,6 +546,8 @@ function remoteAppActions(
       glyph: "external-link",
       intents: ["open"],
       tone: actions.length === 0 ? "primary" : "secondary",
+      // Past use never puts it before the window that is already here.
+      noDefault: mirrored,
       closes: true,
       restoresFocus: true,
       exec: { kind: "openRemoteApp", deviceId: device.id, bundleId: app.bundleId, appName: app.name, deviceName: device.name },
