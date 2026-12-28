@@ -416,6 +416,95 @@ fn voices_of_another_model_are_deleted_once_and_the_rest_of_the_library_stays() 
     assert_eq!(f.vault.owner_voice().unwrap(), Some(vec![0.0, 1.0]));
 }
 
+/// The library as a release that mixed voices left it: without the mark that its voices are gone.
+fn before_the_clearing(vault: &Vault) {
+    vault.with(|unlocked| unlocked.container.rewrite_in_place(records::REPLACED, container::Replace { meeting: LIBRARY, drop: vec![records::VOICES_CLEARED], add: Vec::new() })).unwrap();
+}
+
+/// A meeting of four voices: one with a name, one joined to it, one with no name, and the person at this device.
+fn mixed_meeting(vault: &Vault) -> String {
+    let id = Id(vault).meeting("Garden");
+    let line = |line: u64, voice: &str| Segment { speaker: Some(voice.into()), tentative: line == 3, ..segment(line, line * 1000, &format!("line {line}")) };
+    for (at, voice) in [(1, "v1"), (2, "v4"), (3, "v7"), (4, "you")] {
+        vault.append_segment(&id, &line(at, voice)).unwrap();
+    }
+    let voices = Voices { names: BTreeMap::from([("v1".to_owned(), "Olga".to_owned())]), merged: BTreeMap::from([("v4".to_owned(), "v1".to_owned())]), ..Voices::default() };
+    vault.put_voices(&id, &voices).unwrap();
+    vault.put_voiceprint(Some(&id), &Voiceprint { id: "v1".into(), embedding: vec![1.0, 0.0], ..Voiceprint::default() }).unwrap();
+    vault.put_summary(&id, vault.stand(&id), &json!({"topics": [{"title": "Soil", "points": [{"text": "@{v4} buys it, @{v7} and @{you} help", "sources": [2]}]}]})).unwrap();
+    vault.update(&id, &Change { notes: Some("my notes".into()), ..Change::default() }).unwrap();
+    vault.edit_meta(&id, |meta| {
+        meta.people = vec!["Olga".into(), "Bruno".into()];
+        meta.unnamed = 1;
+        meta.waiting = true;
+    }).unwrap();
+    id
+}
+
+#[test]
+fn the_mixed_voices_of_the_releases_before_go_once_and_the_text_stays() {
+    let mut f = Fixture::new("mixed-voices");
+    f.vault.unlock(false).unwrap();
+    let id = mixed_meeting(&f.vault);
+    let quiet = f.vault.create_meeting(Meta { title: "No voices".into(), ..Meta::default() }).unwrap();
+    f.vault.put_voiceprint(None, &Voiceprint { id: "k1".into(), name: Some("Olga".into()), embedding: vec![1.0, 0.0], ..Voiceprint::default() }).unwrap();
+    f.vault.put_owner_voice(&[0.0, 1.0]).unwrap();
+    f.vault.put_glossary(&["compost".to_owned()]).unwrap();
+    before_the_clearing(&f.vault);
+    let key = f.key();
+
+    f.restart();
+    f.vault.unlock(false).unwrap();
+    assert_ne!(f.key(), key, "a copy of the old file does not open");
+    let meeting = f.vault.read(&id).unwrap();
+    assert_eq!(meeting.segments.iter().map(|line| (line.id, line.speaker.as_deref(), line.text.as_str(), line.tentative)).collect::<Vec<_>>(),
+        [(1, None, "line 1", false), (2, None, "line 2", false), (3, None, "line 3", false), (4, Some("you"), "line 4", false)]);
+    assert_eq!(meeting.summary.unwrap()["topics"][0]["points"][0]["text"], "Olga buys it, @{v7} and @{you} help");
+    assert_eq!(meeting.voices.numbers, BTreeMap::from([("v7".to_owned(), 2)]), "the summary still says Person 2");
+    assert!(meeting.voices.names.is_empty() && meeting.voices.merged.is_empty());
+    assert_eq!((meeting.notes.as_str(), meeting.item.people, meeting.item.unnamed, meeting.item.waiting), ("my notes", vec!["Bruno".to_owned()], 0, false));
+    assert!(f.vault.voiceprints(Some(&id)).unwrap().is_empty() && f.vault.voiceprints(None).unwrap().is_empty());
+    assert_eq!(f.vault.owner_voice().unwrap(), Some(vec![0.0, 1.0]), "the person's own voice stays");
+    assert_eq!(f.vault.glossary().unwrap(), ["compost"]);
+    assert_eq!(f.vault.read(&quiet).unwrap().item.title, "No voices");
+
+    // What is named from now on stays, also after a rewrite of the library.
+    let named = mixed_meeting(&f.vault);
+    for voice in ["k2", "k3"] {
+        f.vault.put_voiceprint(None, &Voiceprint { id: voice.into(), name: Some(voice.into()), embedding: vec![1.0, 0.0], ..Voiceprint::default() }).unwrap();
+    }
+    f.vault.delete_known_voice("k2").unwrap();
+    f.vault.delete_owner_voice().unwrap();
+    let key = f.key();
+    f.restart();
+    f.vault.unlock(false).unwrap();
+    assert_eq!(f.key(), key, "only once");
+    assert_eq!(f.vault.voices(&named).unwrap().names["v1"], "Olga");
+    assert_eq!(f.vault.read(&named).unwrap().segments[0].speaker.as_deref(), Some("v1"));
+    assert_eq!(f.vault.voiceprints(None).unwrap().len(), 1);
+}
+
+#[test]
+fn a_clearing_of_voices_that_fails_changes_nothing_and_is_tried_again() {
+    let (_folder, secrets, vault) = flaky_vault("mixed-voices-fail");
+    vault.unlock(false).unwrap();
+    let id = mixed_meeting(&vault);
+    before_the_clearing(&vault);
+    vault.lock();
+    *secrets.fail_set.lock().unwrap() = Some("vault-key-next");
+    vault.unlock(false).unwrap();
+    assert_eq!(vault.voices(&id).unwrap().names["v1"], "Olga");
+    assert_eq!(vault.read(&id).unwrap().segments[0].speaker.as_deref(), Some("v1"));
+    vault.lock();
+    // The new file is in its place and the Keychain write after it fails: the next unlock opens it, whole.
+    *secrets.fail_set.lock().unwrap() = Some("vault-key");
+    assert!(vault.unlock(false).is_err());
+    *secrets.fail_set.lock().unwrap() = None;
+    vault.unlock(false).unwrap();
+    let meeting = vault.read(&id).unwrap();
+    assert!(meeting.voices.names.is_empty() && meeting.segments.len() == 4 && meeting.segments[0].speaker.is_none());
+}
+
 #[test]
 fn the_old_versions_of_a_known_voice_do_not_pile_up() {
     let f = Fixture::new("voice-versions");
@@ -580,7 +669,7 @@ fn a_crash_after_the_rename_and_before_the_keychain_write_loses_nothing() {
     f.secrets.set(NEXT_NAME, next.bytes()).unwrap();
     {
         let mut inner = f.vault.guard().unwrap();
-        inner.as_mut().unwrap().container.rewrite(Rewrite { key: next.copy(), recovery: None, rekey: None, supersede: &[], replace: None }).unwrap();
+        inner.as_mut().unwrap().container.rewrite(Rewrite { key: next.copy(), recovery: None, rekey: None, supersede: &[], replace: Vec::new() }).unwrap();
     }
     assert_ne!(f.key(), next.bytes().to_vec(), "the Keychain item of the vault key is still the old one");
     f.restart();
@@ -759,7 +848,7 @@ fn damage_in_the_middle_opens_what_comes_before_it_read_only_and_deletes_nothing
     assert!(!container.has_meeting(2));
     assert_eq!(container.append(1, records::SEGMENT, b"x"), Err(container::READ_ONLY));
     assert_eq!(container.create_meeting(3), Err(container::READ_ONLY));
-    assert_eq!(container.rewrite(Rewrite { key: SecretKey::random(), recovery: None, rekey: None, supersede: &[], replace: None }), Err(container::READ_ONLY));
+    assert_eq!(container.rewrite(Rewrite { key: SecretKey::random(), recovery: None, rekey: None, supersede: &[], replace: Vec::new() }), Err(container::READ_ONLY));
     drop(container);
     assert_eq!(fs::read(&path).unwrap(), bytes, "the file keeps every byte");
 }
@@ -815,7 +904,7 @@ fn a_rewrite_drops_old_versions_of_replaced_records_and_keeps_the_newest() {
     }
     assert_eq!(container.superseded_bytes(records::REPLACED), 4 * BLOCK as u64);
     let newest_before = container.newest(&[records::NOTES, records::SEGMENT]);
-    container.rewrite(Rewrite { key: SecretKey::random(), recovery: None, rekey: None, supersede: records::REPLACED, replace: None }).unwrap();
+    container.rewrite(Rewrite { key: SecretKey::random(), recovery: None, rekey: None, supersede: records::REPLACED, replace: Vec::new() }).unwrap();
     assert_eq!(container.superseded_bytes(records::REPLACED), 0);
     let notes = container.read(1, &[records::NOTES]).unwrap();
     assert_eq!(notes.len(), 1);

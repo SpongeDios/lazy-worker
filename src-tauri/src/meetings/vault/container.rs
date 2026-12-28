@@ -83,10 +83,10 @@ pub struct Rewrite<'a> {
     pub rekey: Option<(u64, &'a [u8])>,
     /// Sub kinds whose newer record replaces the older ones: only the newest of each stays in the new file.
     pub supersede: &'a [u8],
-    /// Replaces records of one meeting in the same atomic rewrite: none of its records of the `drop` sub kinds goes to the
-    /// new file, and `add` (sub kind, data) follows at its end, sealed with the meeting's key. Never with `rekey` of the
-    /// same meeting.
-    pub replace: Option<Replace>,
+    /// Replaces records of some meetings in the same atomic rewrite, one entry a meeting: none of its records of the `drop`
+    /// sub kinds goes to the new file, and `add` (sub kind, data) follows at the end, sealed with the meeting's key. Never
+    /// with `rekey` of the same meeting.
+    pub replace: Vec<Replace>,
 }
 
 /// Records of one meeting that a rewrite replaces (`Rewrite::replace`).
@@ -525,7 +525,7 @@ impl Container {
     pub fn rewrite_in_place(&mut self, supersede: &[u8], replace: Replace) -> Result<(), Code> {
         let mut header = vec![0u8; HEADER_LEN as usize];
         io_failed(platform::read_at(&self.file, &mut header, 0))?;
-        self.rewrite_with(Rewrite { key: self.key.copy(), recovery: None, rekey: None, supersede, replace: Some(replace) }, Some(header))
+        self.rewrite_with(Rewrite { key: self.key.copy(), recovery: None, rekey: None, supersede, replace: vec![replace] }, Some(header))
     }
 
     fn rewrite_with(&mut self, plan: Rewrite, header: Option<Vec<u8>>) -> Result<(), Code> {
@@ -554,12 +554,12 @@ impl Container {
         io_failed(platform::write_at(temporary, &header, 0))?;
         let new_meeting_key = plan.rekey.map(|_| SecretKey::random());
         let newest = self.newest_of(plan.supersede);
-        if let Some(replace) = &plan.replace {
+        for replace in &plan.replace {
             if plan.rekey.is_some_and(|(meeting, _)| meeting == replace.meeting) || replace.add.iter().any(|(_, data)| data.len() > MAX_RECORD) {
                 return Err(FAILED);
             }
         }
-        let replaced = |entry: &Entry| plan.replace.as_ref().is_some_and(|replace| entry.kind == T_DATA && entry.meeting == replace.meeting && replace.drop.contains(&entry.sub));
+        let replaced = |entry: &Entry| plan.replace.iter().any(|replace| entry.kind == T_DATA && entry.meeting == replace.meeting && replace.drop.contains(&entry.sub));
         let mut at = HEADER_LEN;
         for entry in self.entries.iter().filter(|entry| !self.deleted.contains(&entry.meeting) && !self.is_superseded(entry, &newest) && !replaced(entry)) {
             let body = self.read_body(entry)?;
@@ -590,7 +590,7 @@ impl Container {
             io_failed(platform::write_at(temporary, &record, at))?;
             at += record.len() as u64;
         }
-        if let Some(replace) = &plan.replace {
+        for replace in &plan.replace {
             let key = self.keys.get(&replace.meeting).ok_or(NO_MEETING)?;
             let first = *self.next_seq.get(&replace.meeting).ok_or(NO_MEETING)?;
             for (seq, (sub, data)) in (first..).zip(&replace.add) {

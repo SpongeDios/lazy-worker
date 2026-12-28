@@ -47,9 +47,13 @@ pub const USAGE: u8 = 16;
 /// and ignores it.
 pub const ORGANIZATION: u8 = 17;
 
+/// The mark in the library that the voices of the meetings before this release are gone (`Vault::clear_mixed_voices`), so
+/// that happens once. The last stable release does not know this kind and ignores it.
+pub const VOICES_CLEARED: u8 = 18;
+
 /// The kinds whose newer record replaces the older ones. A rewrite keeps only the newest of each, so text that the
 /// person edited away does not stay in the file under the meeting's key.
-pub const REPLACED: &[u8] = &[META, SUMMARY, SUMMARY_DOC, NOTES, MARKS, MARKED, VOICES, EMBEDDINGS, FOLDERS, OWNER_VOICE, GLOSSARY, USAGE, ORGANIZATION];
+pub const REPLACED: &[u8] = &[META, SUMMARY, SUMMARY_DOC, NOTES, MARKS, MARKED, VOICES, EMBEDDINGS, FOLDERS, OWNER_VOICE, GLOSSARY, USAGE, ORGANIZATION, VOICES_CLEARED];
 /// What stays of a meeting when only its summary is kept.
 /// The vectors of search go: some were made from the transcript, and search makes new ones from what stays.
 pub const SUMMARY_KEEPS: &[u8] = &[META, SUMMARY, SUMMARY_DOC, NOTES, USAGE];
@@ -148,7 +152,8 @@ pub struct Meta {
     /// The formatting of the recording at its end is still to come, as `final_pending`. Absent when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub format_pending: bool,
-    /// The n of "Person n" of each voice with no name, once the transcript is gone: the lines that gave it are gone too. The
+    /// The n of "Person n" of each voice with no name, once no line says whose voice it is (`keep_only_summary`,
+    /// `clear_mixed_voices`). The
     /// last stable release ignores it.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub numbers: std::collections::BTreeMap<String, u64>,
@@ -302,7 +307,7 @@ pub struct VoicesView {
     /// Meeting-local aliases let an open transcript update the lines it already has.
     pub merged: BTreeMap<String, String>,
     pub proposals: BTreeMap<String, Proposal>,
-    /// The n of "Person n" of each voice, only for a meeting that has no lines to count them from (`Meta::numbers`).
+    /// The n of "Person n" of each voice, only for a meeting whose lines have no voices to count them from (`Meta::numbers`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub numbers: BTreeMap<String, u64>,
 }

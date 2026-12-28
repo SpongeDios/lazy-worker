@@ -954,9 +954,12 @@ export function mountMeetingDocument(host: Host) {
   }
 
   /** The n of "Persona n" of each voice of the meeting. */
-  const numbers = (): ReadonlyMap<string, number> =>
-    live?.model.numbers ?? (!meeting ? new Map() : segments.size === 0 ? new Map(Object.entries(meeting.voices.numbers ?? {}))
-      : personNumbers([...segments.values()].map(line => line.speaker), meeting.voices));
+  const numbers = (): ReadonlyMap<string, number> => {
+    if (live) return live.model.numbers;
+    if (!meeting) return new Map();
+    const heard = personNumbers([...segments.values()].map(line => line.speaker), meeting.voices);
+    return heard.size > 0 ? heard : new Map(Object.entries(meeting.voices.numbers ?? {}));
+  };
 
   /** The chips of the summary say the names that the voices have now, in the document and in the cards of the sources. */
   function drawPeople(): void {

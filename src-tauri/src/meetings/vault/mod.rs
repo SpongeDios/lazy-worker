@@ -28,6 +28,7 @@ use crate::{
     meetings::{
         model::{Change, Filter, Folder, Library, Task},
         settings::{Relock, Retention},
+        transcribe::YOU,
     },
     platform::{self, Code, SecretName, SecretStore, SessionActivity, UserVerification},
 };
@@ -621,6 +622,9 @@ impl Vault {
             // drive) leaves the file as it was, no read answers the old voices, and the next unlock tries again.
             return Err(container::FAILED);
         }
+        if !unlocked.container.is_damaged() && self.clear_mixed_voices(&mut unlocked).is_err() && unlocked.container.is_broken() {
+            return Err(container::FAILED);
+        }
         unlocked.folders = unlocked.container.read(LIBRARY, &[records::FOLDERS]).ok().and_then(|mut found| found.pop()).and_then(|(_, _, data)| records::decode(&data)).unwrap_or_default();
         if let Some((_, _, data)) = unlocked.container.read(LIBRARY, &[records::ORGANIZATION]).ok().and_then(|mut found| found.pop()) {
             match records::decode(&data) {
@@ -662,10 +666,14 @@ impl Vault {
     /// and a step after it failed, the container is marked broken: `with` closes it, and the next unlock opens the
     /// file from disk with whichever key opens it.
     fn rotate(&self, unlocked: &mut Unlocked, rekey: Option<(u64, &[u8])>) -> Result<(), Code> {
+        self.rotate_with(unlocked, rekey, Vec::new())
+    }
+
+    fn rotate_with(&self, unlocked: &mut Unlocked, rekey: Option<(u64, &[u8])>, replace: Vec<container::Replace>) -> Result<(), Code> {
         let recovery = self.recovery_to_keep()?;
         let next = SecretKey::random();
         self.secrets.set(NEXT_NAME, next.bytes())?;
-        unlocked.container.rewrite(Rewrite { key: next.copy(), recovery, rekey, supersede: records::REPLACED, replace: None })?;
+        unlocked.container.rewrite(Rewrite { key: next.copy(), recovery, rekey, supersede: records::REPLACED, replace })?;
         let promoted = self.secrets.set(KEY_NAME, next.bytes()).and_then(|()| self.secrets.delete(NEXT_NAME));
         if promoted.is_err() {
             unlocked.container.mark_broken();
@@ -1109,7 +1117,7 @@ impl Vault {
             if kept.len() == before {
                 return Err(crate::meetings::NOT_FOUND);
             }
-            self.rotate(unlocked, Some((LIBRARY, &[records::FOLDERS, records::GLOSSARY, records::OWNER_VOICE, records::ORGANIZATION])))?;
+            self.rotate(unlocked, Some((LIBRARY, &[records::FOLDERS, records::GLOSSARY, records::OWNER_VOICE, records::ORGANIZATION, records::VOICES_CLEARED])))?;
             for print in &kept {
                 unlocked.container.append(LIBRARY, records::VOICEPRINT, &encode_voice(print))?;
             }
@@ -1128,10 +1136,84 @@ impl Vault {
         }
         let known = newest_voices(known);
         let owner = owner.last().and_then(|(_, _, data)| decode_voice(data));
-        self.rotate(unlocked, Some((LIBRARY, &[records::FOLDERS, records::GLOSSARY, records::ORGANIZATION])))?;
+        self.rotate(unlocked, Some((LIBRARY, &[records::FOLDERS, records::GLOSSARY, records::ORGANIZATION, records::VOICES_CLEARED])))?;
         for (kind, print) in known.iter().map(|print| (records::VOICEPRINT, print)).chain(owner.iter().map(|print| (records::OWNER_VOICE, print))) {
             unlocked.container.append(LIBRARY, kind, &encode_voice(print))?;
         }
+        Ok(())
+    }
+
+    /// Once: the meetings of the releases that mixed voices lose who said each line, the names of their voices and their
+    /// prints, and the library loses the known voices, which learned from them. Nothing can tell a right line from a wrong
+    /// one, since the audio is gone. The lines keep their text, the ones of the person at this device stay theirs, and so
+    /// does the person's own voice, which enrollment measured alone. A summary reads the same: its names are text from now on.
+    ///
+    /// It is one atomic rewrite under a new vault key, with the mark that it is done, so a crash leaves all or nothing.
+    fn clear_mixed_voices(&self, unlocked: &mut Unlocked) -> Result<(), Code> {
+        if !unlocked.container.read(LIBRARY, &[records::VOICES_CLEARED])?.is_empty() {
+            return Ok(());
+        }
+        let mut replace = Vec::new();
+        let mut changed = Vec::new();
+        for (&meeting, meta) in &unlocked.index {
+            // A meeting that cannot be read stays as it is, and the others go on.
+            let Ok(found) = unlocked.container.read(meeting, &[records::SEGMENT, records::VOICES, records::VOICEPRINT, records::SUMMARY, records::SUMMARY_DOC]) else { continue };
+            let mut segments: BTreeMap<u64, Segment> = BTreeMap::new();
+            let (mut voices, mut summary, mut doc, mut prints) = (Voices::default(), None, None, false);
+            let mut add = Vec::new();
+            for (kind, _, data) in found {
+                match kind {
+                    records::SEGMENT => match records::decode::<Segment>(&data) {
+                        Some(segment) => {
+                            segments.insert(segment.id, segment);
+                        }
+                        None => add.push((records::SEGMENT, data.to_vec())),
+                    },
+                    records::VOICES => voices = records::decode(&data).unwrap_or_default(),
+                    records::SUMMARY => summary = records::decode::<Value>(&data),
+                    records::SUMMARY_DOC => doc = serde_json::from_slice::<Value>(&data).ok(),
+                    _ => prints = true,
+                }
+            }
+            let theirs = |segment: &Segment| segment.speaker.as_deref().is_some_and(|voice| voice != YOU);
+            if !prints && voices == Voices::default() && !segments.values().any(theirs) {
+                continue;
+            }
+            let roster = crate::meetings::summary::Roster::of(&voices, None, segments.values());
+            let mut meta = meta.clone();
+            meta.numbers = roster.numbers();
+            meta.unnamed = 0;
+            meta.waiting = false;
+            let names: Vec<String> = voices.names.values().map(|name| crate::meetings::naming::name_key(name)).collect();
+            meta.people.retain(|person| !names.contains(&crate::meetings::naming::name_key(person)));
+            settle_tasks(&roster, &mut meta.tasks);
+            let mut drop = vec![records::SEGMENT, records::VOICES, records::VOICEPRINT, records::META];
+            if let Some(mut summary) = summary {
+                roster.settle_names(&mut summary);
+                drop.push(records::SUMMARY);
+                add.push((records::SUMMARY, records::encode(&summary)));
+            }
+            if let Some(mut doc) = doc {
+                roster.settle_doc(&mut doc);
+                drop.push(records::SUMMARY_DOC);
+                add.push((records::SUMMARY_DOC, doc.to_string().into_bytes()));
+            }
+            for mut segment in segments.into_values() {
+                segment.speaker = segment.speaker.filter(|voice| voices.resolve(voice) == YOU).map(|_| YOU.to_owned());
+                segment.tentative = false;
+                add.push((records::SEGMENT, records::encode(&segment)));
+            }
+            add.push((records::META, records::encode(&meta)));
+            replace.push(container::Replace { meeting, drop, add });
+            changed.push((meeting, meta));
+        }
+        let done = records::encode(&true);
+        if replace.is_empty() && unlocked.container.read(LIBRARY, &[records::VOICEPRINT])?.is_empty() {
+            return unlocked.container.append(LIBRARY, records::VOICES_CLEARED, &done);
+        }
+        replace.push(container::Replace { meeting: LIBRARY, drop: vec![records::VOICEPRINT], add: vec![(records::VOICES_CLEARED, done)] });
+        self.rotate_with(unlocked, None, replace)?;
+        unlocked.index.extend(changed);
         Ok(())
     }
 
@@ -1152,7 +1234,7 @@ impl Vault {
     /// Forgets the voice of the person. The file keeps every version of a record, so the library is written again under a
     /// new key without it (the same way `delete_known_voice` does). Nothing else of the library changes.
     pub fn delete_owner_voice(&self) -> Result<(), Code> {
-        self.with(|unlocked| self.rotate(unlocked, Some((LIBRARY, &[records::FOLDERS, records::GLOSSARY, records::VOICEPRINT, records::ORGANIZATION]))))
+        self.with(|unlocked| self.rotate(unlocked, Some((LIBRARY, &[records::FOLDERS, records::GLOSSARY, records::VOICEPRINT, records::ORGANIZATION, records::VOICES_CLEARED]))))
     }
 
     /// The words of the person's meetings. The newest list wins.
@@ -1253,7 +1335,7 @@ impl Vault {
             let mut segments: Vec<Segment> = segments.into_values().collect();
             segments.sort_by_key(|segment| (segment.start_ms, segment.id));
             let mut voices = voices.view();
-            if segments.is_empty() {
+            if !segments.iter().any(|segment| segment.speaker.as_deref().is_some_and(|voice| voice != YOU)) {
                 voices.numbers.clone_from(&meta.numbers);
             }
             Ok((Meeting { item: meta.item(id_of(meeting)), transcribing: meta.transcribing, improving: meta.improving, improve_failed: meta.improve_failed, summary_only: meta.summary_only, loss_note: crate::meetings::capture::losses::worth_note(&meta.losses, meta.seconds), losses: meta.losses.clone(), losses_seen: meta.losses_seen, pauses: meta.pauses.clone(), segments, formatted: formatted.into_values().collect(), summary, edited: meta.tasks_edited || summary_doc.is_some(), summary_doc, notes, no_pictures: meta.no_pictures.clone().filter(|_| pictures.is_empty()), pictures: pictures.into_values().collect(), marks, marked, voices, usage }, stand))
@@ -1466,12 +1548,7 @@ impl Vault {
                 }
             }
             let before = (meta.tasks.clone(), meta.numbers.clone());
-            if let Ok(mut tasks) = serde_json::to_value(&meta.tasks) {
-                roster.settle_names(&mut tasks);
-                if let Ok(tasks) = serde_json::from_value::<Vec<Task>>(tasks) {
-                    meta.tasks = tasks;
-                }
-            }
+            settle_tasks(&roster, &mut meta.tasks);
             // "Person 3" stays Person 3 with no lines to count from. A second try, after the lines went, keeps what the first left.
             if !segments.is_empty() {
                 meta.numbers = roster.numbers();
@@ -1495,6 +1572,16 @@ impl Vault {
             unlocked.index.insert(meeting, meta);
             Ok(())
         })
+    }
+}
+
+/// Writes the names into tasks that must read without the voices of their meeting (`Roster::settle_names`).
+fn settle_tasks(roster: &crate::meetings::summary::Roster, tasks: &mut Vec<Task>) {
+    if let Ok(mut settled) = serde_json::to_value(&*tasks) {
+        roster.settle_names(&mut settled);
+        if let Ok(settled) = serde_json::from_value(settled) {
+            *tasks = settled;
+        }
     }
 }
 
