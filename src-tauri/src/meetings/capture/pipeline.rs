@@ -58,6 +58,11 @@ pub struct Pipeline {
     canceller: Box<dyn EchoCanceller>,
     /// Remove the echo. Off with headphones, which let the microphone hear nothing of the meeting.
     cancelling: bool,
+    /// The recording is of the call of a program: the people of a meeting in a room share one microphone, whatever the
+    /// person wears.
+    call: bool,
+    /// The microphone hears only the person (`Route::personal_microphone`, in a call).
+    personal: bool,
     origin_ns: Option<u64>,
     /// The index of the next sample to process.
     clock: Option<u64>,
@@ -70,8 +75,8 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    pub fn new(canceller: Box<dyn EchoCanceller>) -> Self {
-        Self { canceller, cancelling: true, origin_ns: None, clock: None, lanes: [Lane::default(), Lane::default()], heard_to: 0, echo_reset: false }
+    pub fn new(canceller: Box<dyn EchoCanceller>, call: bool) -> Self {
+        Self { canceller, cancelling: true, call, personal: false, origin_ns: None, clock: None, lanes: [Lane::default(), Lane::default()], heard_to: 0, echo_reset: false }
     }
 
     /// The canceller refused frames for too long, so the microphone goes out as it came.
@@ -83,6 +88,7 @@ impl Pipeline {
     /// words while the meeting speaks, so it stays out.
     pub fn set_route(&mut self, route: Route) {
         self.cancelling = !route.headphones;
+        self.personal = self.call && route.personal_microphone;
     }
 
     /// Where the latest audio is on the meeting clock.
@@ -168,7 +174,7 @@ impl Pipeline {
                     lane.end = Some(start);
                 } else {
                     // Too long to fill: this lane starts again at the new chunk.
-                    Self::flush_lane(lane, speaker, signals);
+                    Self::flush_lane(lane, speaker, self.personal, signals);
                     lane.buffer.clear();
                     lane.out_start = start;
                     lane.end = None;
@@ -227,7 +233,7 @@ impl Pipeline {
                 }
                 lane.out.extend_from_slice(&frame);
                 if lane.out.len() >= BATCH {
-                    Self::flush_lane(lane, speaker(which), signals);
+                    Self::flush_lane(lane, speaker(which), self.personal, signals);
                 }
             }
         }
@@ -243,17 +249,17 @@ impl Pipeline {
 
     fn flush(&mut self, signals: &mut Vec<Signal>) {
         for which in 0..2 {
-            Self::flush_lane(&mut self.lanes[which], speaker(which), signals);
+            Self::flush_lane(&mut self.lanes[which], speaker(which), self.personal, signals);
         }
     }
 
-    fn flush_lane(lane: &mut Lane, speaker: Speaker, signals: &mut Vec<Signal>) {
+    fn flush_lane(lane: &mut Lane, speaker: Speaker, personal: bool, signals: &mut Vec<Signal>) {
         if lane.out.is_empty() {
             return;
         }
         let samples = std::mem::take(&mut lane.out);
         let next = lane.out_start + samples.len() as u64;
-        signals.push(Signal::Audio(Frame { speaker, start_ms: ms(lane.out_start), samples }));
+        signals.push(Signal::Audio(Frame { speaker, start_ms: ms(lane.out_start), personal: personal && speaker == Speaker::You, samples }));
         lane.out_start = next;
     }
 }
@@ -332,7 +338,7 @@ mod tests {
 
     #[test]
     fn both_channels_land_on_one_clock_even_when_one_starts_later() {
-        let mut pipeline = Pipeline::new(Box::new(Passthrough));
+        let mut pipeline = Pipeline::new(Box::new(Passthrough), false);
         let microphone: Vec<f32> = (0..RATE * 3).map(|i| if i < RATE { 0.1 } else { 0.2 }).collect();
         let meeting = vec![0.5; (RATE * 2) as usize];
         // The meeting channel starts 1.2 s after the microphone, as a tap built after the microphone does.
@@ -355,7 +361,7 @@ mod tests {
         let delay = (RATE / 8) as usize;
         let microphone: Vec<f32> = (0..meeting.len()).map(|i| if i >= delay { meeting[i - delay] * 0.5 } else { 0.0 }).collect();
         let Some(engine) = engine() else { return };
-        let mut pipeline = Pipeline::new(engine);
+        let mut pipeline = Pipeline::new(engine, false);
         let signals = feed(&mut pipeline, &[(Channel::Microphone, 0, &microphone), (Channel::Meeting, 0, &meeting)]);
         let (_, you) = collect(&signals, Speaker::You);
         let (_, others) = collect(&signals, Speaker::Others);
@@ -374,16 +380,16 @@ mod tests {
         let meeting = voice(2, 3);
         let microphone = voice(2, 99);
         let Some(engine) = engine() else { return };
-        let mut pipeline = Pipeline::new(engine);
-        pipeline.set_route(Route { headphones: true, lid_closed: false, built_in_microphone: false });
+        let mut pipeline = Pipeline::new(engine, false);
+        pipeline.set_route(Route { headphones: true, ..Route::default() });
         let signals = feed(&mut pipeline, &[(Channel::Microphone, 0, &microphone), (Channel::Meeting, 0, &meeting)]);
         let (_, you) = collect(&signals, Speaker::You);
         // Only the high-pass filter and the noise suppression touch it. The test tone is stationary, so the noise
         // suppression takes part of it: what counts is that the echo canceller leaves more of it than it does with
         // speakers, where the microphone holds the same sound as the meeting and the canceller removes it.
         let energy = |samples: &[f32]| samples.iter().map(|sample| sample * sample).sum::<f32>();
-        let mut speakers = Pipeline::new(self::engine().unwrap());
-        speakers.set_route(Route { headphones: false, lid_closed: false, built_in_microphone: false });
+        let mut speakers = Pipeline::new(self::engine().unwrap(), false);
+        speakers.set_route(Route::default());
         let (_, cancelled) = collect(&feed(&mut speakers, &[(Channel::Microphone, 0, &microphone), (Channel::Meeting, 0, &meeting)]), Speaker::You);
         let end = microphone.len() - FRAME;
         assert!(energy(&you[..end]) > 0.0 && energy(&you[..end]) > energy(&cancelled[..end]) , "headphones {} speakers {}", energy(&you[..end]), energy(&cancelled[..end]));
@@ -391,7 +397,7 @@ mod tests {
 
     #[test]
     fn a_hole_in_the_meeting_audio_is_announced_and_filled_so_the_clock_holds() {
-        let mut pipeline = Pipeline::new(Box::new(Passthrough));
+        let mut pipeline = Pipeline::new(Box::new(Passthrough), false);
         let microphone = vec![0.3f32; (RATE * 4) as usize];
         // The meeting has 1 s, loses 1.5 s (a headset joined), and comes back until the end.
         let before = vec![0.3f32; RATE as usize];
@@ -411,7 +417,7 @@ mod tests {
 
     #[test]
     fn a_jitter_of_the_callbacks_is_not_a_hole() {
-        let mut pipeline = Pipeline::new(Box::new(Passthrough));
+        let mut pipeline = Pipeline::new(Box::new(Passthrough), false);
         let chunk = vec![0.1f32; 320];
         let mut signals = Vec::new();
         for i in 0..200u64 {
@@ -428,7 +434,7 @@ mod tests {
 
     #[test]
     fn a_restart_after_a_pause_jumps_the_clock_instead_of_filling_the_pause() {
-        let mut pipeline = Pipeline::new(Box::new(Passthrough));
+        let mut pipeline = Pipeline::new(Box::new(Passthrough), false);
         let second = vec![0.2f32; RATE as usize];
         let mut signals = Vec::new();
         signals.extend(pipeline.push(Channel::Microphone, 0, &second));
@@ -466,7 +472,7 @@ mod tests {
     fn with_headphones_the_canceller_still_hears_the_meeting_but_does_not_clean_the_microphone() {
         let spy = Spy::default();
         let calls = spy.calls.clone();
-        let mut pipeline = Pipeline::new(Box::new(spy));
+        let mut pipeline = Pipeline::new(Box::new(spy), false);
         pipeline.set_route(Route { headphones: true, ..Route::default() });
         let second = vec![0.2f32; RATE as usize];
         feed(&mut pipeline, &[(Channel::Microphone, 0, &second), (Channel::Meeting, 0, &second)]);
@@ -476,10 +482,33 @@ mod tests {
     }
 
     #[test]
+    fn the_microphone_is_personal_only_in_a_call_and_follows_the_route() {
+        let worn = Route { personal_microphone: true, ..Route::default() };
+        let second = vec![0.2f32; RATE as usize];
+        let said = |signals: &[Signal], who: Speaker| -> Vec<bool> {
+            signals.iter().filter_map(|signal| if let Signal::Audio(frame) = signal { (frame.speaker == who).then_some(frame.personal) } else { None }).collect()
+        };
+        let mut call = Pipeline::new(Box::new(Passthrough), true);
+        call.set_route(worn);
+        let mut signals = feed(&mut call, &[(Channel::Microphone, 0, &second), (Channel::Meeting, 0, &second)]);
+        assert!(said(&signals, Speaker::You).iter().all(|personal| *personal) && !said(&signals, Speaker::You).is_empty());
+        assert!(!said(&signals, Speaker::Others).contains(&true), "the meeting is never the person");
+        // The headphones went.
+        call.set_route(Route::default());
+        signals = feed(&mut call, &[(Channel::Microphone, 1000, &second), (Channel::Meeting, 1000, &second)]);
+        assert!(!said(&signals, Speaker::You).contains(&true));
+        // The person records a meeting in a room, and wears headphones.
+        let mut room = Pipeline::new(Box::new(Passthrough), false);
+        room.set_route(worn);
+        signals = feed(&mut room, &[(Channel::Microphone, 0, &second), (Channel::Meeting, 0, &second)]);
+        assert!(!said(&signals, Speaker::You).contains(&true));
+    }
+
+    #[test]
     fn a_hole_of_a_second_starts_the_canceller_again_and_a_short_one_does_not() {
         let spy = Spy::default();
         let calls = spy.calls.clone();
-        let mut pipeline = Pipeline::new(Box::new(spy));
+        let mut pipeline = Pipeline::new(Box::new(spy), false);
         let half = vec![0.1f32; (RATE / 2) as usize];
         // A hole of 400 ms, then one of 2 s, on the meeting lane.
         feed(&mut pipeline, &[(Channel::Microphone, 0, &vec![0.1; (RATE * 4) as usize]), (Channel::Meeting, 0, &half), (Channel::Meeting, 900, &half), (Channel::Meeting, 3400, &half)]);
@@ -495,7 +524,7 @@ mod tests {
                 true
             }
         }
-        let mut pipeline = Pipeline::new(Box::new(Broken));
+        let mut pipeline = Pipeline::new(Box::new(Broken), false);
         assert!(pipeline.echo_failed());
         let microphone = vec![0.3f32; RATE as usize];
         let signals = feed(&mut pipeline, &[(Channel::Microphone, 0, &microphone), (Channel::Meeting, 0, &microphone)]);
@@ -505,7 +534,7 @@ mod tests {
 
     #[test]
     fn a_channel_that_never_starts_does_not_hold_the_other_back() {
-        let mut pipeline = Pipeline::new(Box::new(Passthrough));
+        let mut pipeline = Pipeline::new(Box::new(Passthrough), false);
         let mut signals = Vec::new();
         for i in 0..50u64 {
             signals.extend(pipeline.push(Channel::Microphone, i * 100_000_000, &vec![0.1; 1600]));

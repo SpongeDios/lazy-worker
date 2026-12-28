@@ -95,6 +95,25 @@ fn headphones_count_when_the_device_or_its_name_says_so() {
 }
 
 #[test]
+fn the_microphone_is_personal_while_only_headphones_play() {
+    let mut graph = desktop();
+    assert!(!graph.route().personal_microphone, "the speakers play");
+    node(&mut graph, 13, true, "Audio/Sink", &[("node.name", "buds"), ("node.description", "Ana's Buds")]);
+    graph.apply(Change::Default("default.audio.sink".into(), Some("buds".into())));
+    assert!(!graph.route().personal_microphone, "one speaker that plays is enough");
+    graph.apply(Change::Node { id: 12, running: false, properties: properties(&[]) });
+    assert!(graph.route().personal_microphone);
+    // Nothing plays: the default output answers.
+    graph.apply(Change::Node { id: 13, running: false, properties: properties(&[]) });
+    assert!(graph.route().personal_microphone);
+    graph.apply(Change::Default("default.audio.sink".into(), Some("speakers".into())));
+    assert!(!graph.route().personal_microphone);
+    // Headphones that play win over a default speaker that does not.
+    graph.apply(Change::Node { id: 13, running: true, properties: properties(&[]) });
+    assert!(graph.route().personal_microphone);
+}
+
+#[test]
 fn both_channels_become_one() {
     let bytes: Vec<u8> = [0.5f32, 0.25, -1.0, 1.0].iter().flat_map(|sample| sample.to_le_bytes()).collect();
     assert_eq!(mono(&bytes), [0.375, 0.0]);

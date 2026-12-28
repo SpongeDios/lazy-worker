@@ -100,8 +100,9 @@ pub enum Event {
 
 /// What the writer is asked to do: write a chunk down, read a phrase quickly, or forget the provisional text of a channel.
 enum Job {
-    /// A chunk to write down, and when the reader handed it over (for the diagnostics of a copy that is not a release).
-    Final(Speaker, Chunk, Instant),
+    /// A chunk to write down, whether only the person can be in it (`Frame::personal`), and when the reader handed it over (for
+    /// the diagnostics of a copy that is not a release).
+    Final(Speaker, Chunk, bool, Instant),
     Glance(Glance),
     Closed(Speaker),
     /// Another call is recorded meanwhile: the model goes until audio comes again.
@@ -552,8 +553,8 @@ impl Transcription {
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break Some(Some(session)),
             };
-            let (speaker, chunk, queued) = match job {
-                Job::Final(speaker, chunk, queued) => (speaker, chunk, queued),
+            let (speaker, chunk, personal, queued) = match job {
+                Job::Final(speaker, chunk, personal, queued) => (speaker, chunk, personal, queued),
                 Job::Glance(glance) => {
                     let started = Instant::now();
                     let waited = started.duration_since(glance.queued);
@@ -595,7 +596,7 @@ impl Transcription {
                         Ok(again) => again,
                         Err(code) => {
                             // `recover` hears the queue out as lost, so the job in hand goes the same way.
-                            if let Some(Job::Final(_, chunk, _)) = next.take() {
+                            if let Some(Job::Final(_, chunk, ..)) = next.take() {
                                 lost(&pace.losses, Reason::Model, &chunk);
                             }
                             pace.waiting.fetch_sub(1, Ordering::AcqRel);
@@ -624,17 +625,18 @@ impl Transcription {
             // A short phrase waits a little for the next one of its speaker; one that waited long enough goes now.
             let due = ledger.release(chunk.start_ms);
             self.keep(meeting, &mut ledger, due, events, &warn);
-            // With a voice enrolled the microphone is measured too, so a phrase of someone else in the room is not "you".
+            // With a voice enrolled the microphone is measured too, so a phrase of someone else in the room is not "you". A
+            // microphone that hears only the person needs no measure: a headset changes a voice enough to sound like someone else.
             let started = Instant::now();
             session.tune(pacing.tuning());
-            let heard = session.hear(&chunk.samples, language, speaker == Speaker::Others || !ledger.enrolled.is_empty(), &prompt);
+            let heard = session.hear(&chunk.samples, language, speaker == Speaker::Others || (!personal && !ledger.enrolled.is_empty()), &prompt);
             pace.waiting.fetch_sub(1, Ordering::AcqRel);
             let (chunk_ms, model_ms) = (audio_ms(&chunk.samples), started.elapsed().as_millis() as u64);
             if heard.is_ok() && pacing.heard(chunk_ms, model_ms) {
                 diagnostics::note(format_args!("final beam={} (stepped down)", pacing.beam));
             }
             diagnostics::note(format_args!(
-                "final channel={} audio_ms={} waited_ms={} model_ms={} beam={} behind_ms={} queue={}",
+                "final channel={} personal={personal} audio_ms={} waited_ms={} model_ms={} beam={} behind_ms={} queue={}",
                 CHANNELS[channel(speaker)],
                 chunk_ms,
                 started.duration_since(queued).as_millis(),
@@ -1024,7 +1026,7 @@ impl Transcription {
                 match waiting.recv_timeout(Duration::from_millis(100)) {
                     Ok(job) => {
                         pace.waiting.fetch_sub(1, Ordering::AcqRel);
-                        if let Job::Final(_, chunk, _) = job {
+                        if let Job::Final(_, chunk, ..) = job {
                             lost(&pace.losses, Reason::Model, &chunk);
                         }
                     }
@@ -1722,9 +1724,40 @@ fn lost(losses: &Losses, reason: Reason, chunk: &Chunk) {
     losses.record(reason, chunk.start_ms, chunk.start_ms.saturating_add(audio_ms(&chunk.samples)));
 }
 
+/// When the microphone heard only the person: each change of `Frame::personal`, on the meeting clock.
+///
+/// The rule is the one of Anarlog (`crates/transcript/src/speaker_context.rs`, `PersonalMicrophone`,
+/// https://github.com/fastrepl/anarlog at d96708d806b9b8153b7f4ed3132b325ae8e35111, MIT License, Copyright (c) 2023-present
+/// Fastrepl, Inc.: see `../LICENSE-anarlog.txt`): a headset hears only the one who wears it, however the voice was split.
+#[derive(Default)]
+struct Personal {
+    changes: Vec<(u64, bool)>,
+}
+
+impl Personal {
+    fn hear(&mut self, at_ms: u64, only: bool) {
+        if self.changes.last().map_or(only, |(_, last)| *last != only) {
+            self.changes.push((at_ms, only));
+        }
+    }
+
+    /// Whether only the person can be in this span: it was so from its start to its end.
+    fn over(&self, start_ms: u64, end_ms: u64) -> bool {
+        let at = self.changes.partition_point(|(from, _)| *from <= start_ms);
+        at > 0 && self.changes[at - 1].1 && self.changes.get(at).is_none_or(|(from, _)| *from >= end_ms)
+    }
+
+    /// The job that writes a chunk down.
+    fn write(&self, speaker: Speaker, chunk: Chunk) -> Job {
+        let only = speaker == Speaker::You && self.over(chunk.start_ms, chunk.start_ms + audio_ms(&chunk.samples));
+        Job::Final(speaker, chunk, only, Instant::now())
+    }
+}
+
 /// Feeds the chunkers from the signals of the recording until it ends. It never blocks on the writer.
 fn read(signals: &Receiver<Signal>, work: &SyncSender<Job>, meeting: &str, events: &Events, pace: &Pace, feed: Option<&Feed>, audio: Option<&audio::Recording>) {
     let mut said_behind = false;
+    let mut personal = Personal::default();
     // Only a dev copy that was asked to (`keep`).
     let mut kept = keep::Keep::open(meeting);
     let mut chunkers = [Chunker::default(), Chunker::default()];
@@ -1738,7 +1771,7 @@ fn read(signals: &Receiver<Signal>, work: &SyncSender<Job>, meeting: &str, event
         pace.waiting.fetch_add(1, Ordering::AcqRel);
         if let Err(error) = work.try_send(job) {
             pace.waiting.fetch_sub(1, Ordering::AcqRel);
-            if let TrySendError::Full(Job::Final(_, chunk, _)) | TrySendError::Disconnected(Job::Final(_, chunk, _)) = error {
+            if let TrySendError::Full(Job::Final(_, chunk, ..)) | TrySendError::Disconnected(Job::Final(_, chunk, ..)) = error {
                 lost(&pace.losses, Reason::Queue, &chunk);
                 if !std::mem::replace(&mut said_behind, true) {
                     events(Event::State { meeting: meeting.to_owned(), state: "behind" });
@@ -1748,7 +1781,10 @@ fn read(signals: &Receiver<Signal>, work: &SyncSender<Job>, meeting: &str, event
     };
     while let Ok(signal) = signals.recv() {
         match signal {
-            Signal::Audio(Frame { speaker, start_ms, samples }) => {
+            Signal::Audio(Frame { speaker, start_ms, personal: only, samples }) => {
+                if speaker == Speaker::You {
+                    personal.hear(start_ms, only);
+                }
                 if let (Speaker::Others, Some(feed)) = (speaker, feed) {
                     feed.hear(start_ms, &samples);
                 }
@@ -1760,7 +1796,7 @@ fn read(signals: &Receiver<Signal>, work: &SyncSender<Job>, meeting: &str, event
                 }
                 let at = channel(speaker);
                 for chunk in chunkers[at].push(start_ms, &samples) {
-                    hand(Job::Final(speaker, chunk, Instant::now()));
+                    hand(personal.write(speaker, chunk));
                 }
                 match chunkers[at].open_phrase() {
                     Some((since, audio, voiced)) => {
@@ -1796,7 +1832,7 @@ fn read(signals: &Receiver<Signal>, work: &SyncSender<Job>, meeting: &str, event
             }
             Signal::Paused { .. } => {
                 for (chunker, speaker) in chunkers.iter_mut().zip(speakers) {
-                    chunker.flush().into_iter().for_each(|chunk| hand(Job::Final(speaker, chunk, Instant::now())));
+                    chunker.flush().into_iter().for_each(|chunk| hand(personal.write(speaker, chunk)));
                 }
             }
             Signal::Held => hand(Job::Rest),
@@ -1805,7 +1841,7 @@ fn read(signals: &Receiver<Signal>, work: &SyncSender<Job>, meeting: &str, event
         }
     }
     for (chunker, speaker) in chunkers.iter_mut().zip(speakers) {
-        chunker.flush().into_iter().for_each(|chunk| hand(Job::Final(speaker, chunk, Instant::now())));
+        chunker.flush().into_iter().for_each(|chunk| hand(personal.write(speaker, chunk)));
     }
 }
 

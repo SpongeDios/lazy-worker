@@ -999,19 +999,20 @@ impl Engine {
         if taken || self.recorder.audio.microphone_access() != crate::platform::MicrophoneAccess::Allowed {
             return;
         }
-        let (pipeline, echo_broken) = self.pipeline();
+        let (pipeline, echo_broken) = self.pipeline(true);
         if self.session.send(Command::Capture(Source::Apps(call.app.ids()))).is_ok() {
             self.counting = Some(Counting { call: call.key, since: Instant::now(), pipeline, echo_broken, signals: Vec::new() });
         }
     }
 
-    fn pipeline(&self) -> (Pipeline, bool) {
+    /// The pipeline of a recording, of the `call` of a program or of whatever is heard.
+    fn pipeline(&self, call: bool) -> (Pipeline, bool) {
         let (canceller, echo_broken): (Box<dyn EchoCanceller>, bool) = match self.recorder.audio.echo_canceller() {
             Ok(canceller) => (canceller, false),
             // A device where the engine cannot start still records. A little echo is better than no recording.
             Err(_) => (Box::new(Passthrough), true),
         };
-        let mut pipeline = Pipeline::new(canceller);
+        let mut pipeline = Pipeline::new(canceller, call);
         pipeline.set_route(self.route);
         (pipeline, echo_broken)
     }
@@ -1065,6 +1066,10 @@ impl Engine {
         let mut active = shared.held.remove(at);
         active.microphone = self.recorder.microphone.acquire().ok();
         self.live = self.held.remove(&active.id);
+        // The headphones may have come or gone while it waited.
+        if let Some(live) = self.live.as_mut() {
+            live.pipeline.set_route(self.route);
+        }
         shared.recording = Some(active);
         drop(shared);
         self.recorder.host().changed();
@@ -1220,7 +1225,7 @@ impl Engine {
         let (pipeline, echo_broken, signals) = match counted {
             Some(counted) => (counted.pipeline, counted.echo_broken, counted.signals),
             None => {
-                let (pipeline, echo_broken) = self.pipeline();
+                let (pipeline, echo_broken) = self.pipeline(matches!(source, Source::Apps(_)));
                 (pipeline, echo_broken, Vec::new())
             }
         };

@@ -111,6 +111,28 @@ import Foundation
         for (layout, r, g, b, want) in hues {
             check(isMark(layout, r, g, b) ? "mark" : nil, want ? "mark" : nil, "\(layout) \(r),\(g),\(b)")
         }
+        // The cases of Anarlog (see `namesHeadphones`): a name, whether the device says it is headphones, and the answer.
+        let bluetooth: [(String, Bool, Bool)] = [
+            ("EDIFIER R1280DBs", true, false), ("Edifier R1280DBS", false, false), ("Living Room Speaker", true, false), ("Living Room Speaker", false, false),
+            ("EDIFIER W820NB", false, true), ("EDIFIER R1280DBs Headphones", false, true), ("AirPods Pro", true, true), ("AirPods Pro", false, true),
+            ("WH-1000XM5", false, true), ("Bose QC45", false, true), ("Jabra Elite 85t", false, true), ("Bluetooth Audio", false, true),
+            ("Bose SoundLink Flex", false, false), ("JBL Flip 6", false, false), ("Sonos Roam", false, false), ("HomePod mini", false, false),
+            ("Sonos Ace", true, true), ("Bose SoundLink Around-Ear", true, true), ("Speaker's AirPods", true, true), ("Speaker\u{2019}s WH-1000XM5", true, true),
+        ]
+        for (name, advertised, want) in bluetooth {
+            checkFlag(namesHeadphones(name, connection: .bluetooth, says: advertised), want, "Bluetooth \(name), says so: \(advertised)")
+        }
+        let wired: [(String, Connection, Bool, Bool)] = [
+            ("USB Headset", .usb, false, true), ("USB Audio Device", .usb, false, false), ("USB Audio Device", .usb, true, true), ("Jabra Speak 510", .usb, false, false),
+            ("External Headphones", .builtIn, false, true), ("MacBook Pro Speakers", .builtIn, false, false), ("Headphones", .other, false, false), ("Studio Display", .other, false, false),
+        ]
+        for (name, connection, advertised, want) in wired {
+            checkFlag(namesHeadphones(name, connection: connection, says: advertised), want, "\(connection) \(name), says so: \(advertised)")
+        }
+        checkFlag(playsOnlyToHeadphones(playing: [], standard: true), true, "nothing plays: the default output answers")
+        checkFlag(playsOnlyToHeadphones(playing: [], standard: false), false, "nothing plays, and the default is a speaker")
+        checkFlag(playsOnlyToHeadphones(playing: [true, false], standard: true), false, "one speaker that plays is enough")
+        checkFlag(playsOnlyToHeadphones(playing: [true], standard: false), true, "headphones that play win over a default speaker")
         print(failed == 0 ? "ok" : "\(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }

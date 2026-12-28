@@ -109,7 +109,7 @@ fn play(store: &Arc<ModelStore>, folder: &Path, audio: &[f32], words: &[Word], c
     let mut named: HashSet<String> = HashSet::new();
     for (i, part) in audio.chunks(step).enumerate() {
         thread::sleep((started + Duration::from_millis(i as u64 * 20) / SPEED).saturating_duration_since(Instant::now()));
-        stream.send(Signal::Audio(Frame { speaker: Speaker::Others, start_ms: i as u64 * 20, samples: part.to_vec() })).unwrap();
+        stream.send(Signal::Audio(Frame { speaker: Speaker::Others, start_ms: i as u64 * 20, personal: false, samples: part.to_vec() })).unwrap();
         // The person says who each voice is as the meeting goes: whoever that voice has mostly been so far.
         if confirm && i > 0 && i % 6_000 == 0 {
             let lines: Vec<Segment> = done.lock().unwrap().0.values().cloned().collect();

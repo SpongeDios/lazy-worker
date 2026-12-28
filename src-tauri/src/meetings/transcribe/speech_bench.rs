@@ -636,7 +636,7 @@ fn the_whole_path_writes_live_chunks_then_the_end_pass_and_keeps_no_audio() {
             for (channel, audio) in &sample.channels {
                 let speaker = if *channel == "you" { Speaker::You } else { Speaker::Others };
                 if let Some(part) = audio.get(i * step..((i + 1) * step).min(audio.len())).filter(|part| !part.is_empty()) {
-                    stream.send(Signal::Audio(Frame { speaker, start_ms: i as u64 * 20, samples: part.to_vec() })).unwrap();
+                    stream.send(Signal::Audio(Frame { speaker, start_ms: i as u64 * 20, personal: false, samples: part.to_vec() })).unwrap();
                 }
             }
             // A little slower than nothing, so the writer reads chunks while the audio comes, as it does live.

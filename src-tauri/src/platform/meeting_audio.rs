@@ -48,6 +48,9 @@ pub struct AudioProcess {
 pub struct Route {
     /// The output goes to headphones, so the microphone does not hear the meeting.
     pub headphones: bool,
+    /// What plays goes only to headphones, so the microphone hears just the person at this device. It says who speaks, and
+    /// may be true where `headphones`, which turns the echo canceller off, waits for a surer sign.
+    pub personal_microphone: bool,
     /// The lid is closed. A laptop cuts its own microphone then.
     pub lid_closed: bool,
     /// The microphone in use is the one built into this device.

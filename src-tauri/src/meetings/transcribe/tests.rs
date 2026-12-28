@@ -137,12 +137,17 @@ pub(super) fn meeting(vault: &Vault) -> String {
 
 /// 20 ms frames of a tone for `seconds`, starting at `start_ms`, then `quiet` seconds of silence.
 fn talk(sink: &Sink, speaker: Speaker, start_ms: u64, seconds: f32, quiet: f32) {
+    talk_on(sink, speaker, start_ms, seconds, quiet, false);
+}
+
+/// The same, on a microphone that hears only the person when `personal`.
+fn talk_on(sink: &Sink, speaker: Speaker, start_ms: u64, seconds: f32, quiet: f32, personal: bool) {
     let step = SAMPLE_RATE as usize / 50;
     let total = ((seconds + quiet) * 50.0) as usize;
     for i in 0..total {
         let loud = (i as f32) < seconds * 50.0;
         let samples = (0..step).map(|n| if loud { 0.14 * ((i * step + n) as f32 * 0.21).sin() } else { 0.0 }).collect();
-        sink.send(Signal::Audio(Frame { speaker, start_ms: start_ms + i as u64 * 20, samples })).unwrap();
+        sink.send(Signal::Audio(Frame { speaker, start_ms: start_ms + i as u64 * 20, personal, samples })).unwrap();
     }
 }
 
@@ -385,6 +390,43 @@ fn with_an_enrolled_voice_the_microphone_is_measured_and_the_vault_print_is_the_
     let read = f.vault.read(&id).unwrap();
     assert_eq!(read.segments[0].speaker.as_deref(), Some(YOU));
     assert!(f.vault.voiceprints(Some(&id)).unwrap().is_empty(), "the person's own voice is not a voice of the meeting");
+}
+
+/// The voice of the person sounds like someone else (a headset, a cold). Anarlog: `headset_hears_only_its_wearer_however_
+/// diarization_splits_the_voice`.
+#[test]
+fn a_headset_hears_only_its_wearer_however_the_voice_sounds() {
+    let f = fixture(
+        |_, _, voices| Heard { phrases: vec![phrase(0, 4500, "Hablo yo con otra voz hoy", voices.then_some(0))], voices: if voices { vec![sounding(0, 0.1, 6000)] } else { vec![] } },
+        null_files(),
+    );
+    f.vault.put_owner_voice(&voice(0, 2).embedding).unwrap();
+    let id = meeting(&f.vault);
+    let sink = (f.transcription.consumer())(&id, Arc::default()).unwrap();
+    // With the headset on, then on the open microphone, then with the headset again.
+    talk_on(&sink, Speaker::You, 0, 5.0, 3.0, true);
+    talk_on(&sink, Speaker::You, 8000, 5.0, 2.5, false);
+    // It comes on again before the next words: a chunk keeps a little of what comes before them.
+    talk_on(&sink, Speaker::You, 15_500, 0.0, 0.5, true);
+    talk_on(&sink, Speaker::You, 16_000, 5.0, 3.0, true);
+    sink.send(Signal::Ended { at_ms: 24_000 }).unwrap();
+    wait_done(&f);
+    let segments = f.vault.read(&id).unwrap().segments;
+    assert_eq!(segments.iter().map(|s| s.speaker.as_deref().unwrap()).collect::<Vec<_>>(), vec![YOU, "v1", YOU]);
+    assert_eq!(f.transcriber.heard.lock().unwrap().iter().map(|(_, _, voices)| *voices).collect::<Vec<_>>(), vec![false, true, false], "a headset needs no measure");
+}
+
+#[test]
+fn a_chunk_is_personal_only_when_all_of_it_is() {
+    let mut personal = Personal::default();
+    assert!(!personal.over(0, 1000), "nothing was heard yet");
+    for (at, only) in [(0, false), (1000, true), (1100, true), (5000, false), (9000, true)] {
+        personal.hear(at, only);
+    }
+    assert!(!personal.over(0, 1000) && !personal.over(900, 2000), "the headset came in the middle");
+    assert!(personal.over(1000, 5000) && personal.over(2000, 3000));
+    assert!(!personal.over(4000, 5100), "the headset went in the middle");
+    assert!(!personal.over(6000, 7000) && personal.over(9500, 60_000));
 }
 
 #[test]
@@ -857,10 +899,10 @@ fn provisional_voice_is_diarized(b_until: u64) {
         let step = SAMPLE_RATE as usize / 50;
         for i in 0..150u64 {
             let samples = (0..step).map(|n| 0.3 * ((i as usize * step + n) as f32 * 0.21).sin()).collect();
-            sink.send(Signal::Audio(Frame { speaker: Speaker::Others, start_ms: start_ms + i * 20, samples })).unwrap();
+            sink.send(Signal::Audio(Frame { speaker: Speaker::Others, start_ms: start_ms + i * 20, personal: false, samples })).unwrap();
         }
         for i in 150..275u64 {
-            sink.send(Signal::Audio(Frame { speaker: Speaker::Others, start_ms: start_ms + i * 20, samples: vec![0.0; step] })).unwrap();
+            sink.send(Signal::Audio(Frame { speaker: Speaker::Others, start_ms: start_ms + i * 20, personal: false, samples: vec![0.0; step] })).unwrap();
         }
     };
     for k in 0..8u64 {

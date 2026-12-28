@@ -100,13 +100,15 @@ struct Stream {
     you: Vec<f32>,
     others: Vec<f32>,
     others_ms: u64,
+    /// Some sound of the microphone was of the person alone.
+    personal: bool,
     rest: Vec<Signal>,
     ended: bool,
 }
 
 impl Default for Stream {
     fn default() -> Self {
-        Self { frames: sync_channel(1).1, you: Vec::new(), others: Vec::new(), others_ms: 0, rest: Vec::new(), ended: false }
+        Self { frames: sync_channel(1).1, you: Vec::new(), others: Vec::new(), others_ms: 0, personal: false, rest: Vec::new(), ended: false }
     }
 }
 
@@ -115,7 +117,10 @@ impl Stream {
     fn pump(&mut self, done: impl Fn(&Stream) -> bool) {
         while !self.ended && !done(self) {
             match self.frames.recv_timeout(crate::test_support::WAIT_BOUND).expect("the stream goes on") {
-                Signal::Audio(frame) if frame.speaker == Speaker::You => self.you.extend(frame.samples),
+                Signal::Audio(frame) if frame.speaker == Speaker::You => {
+                    self.personal |= frame.personal;
+                    self.you.extend(frame.samples);
+                }
                 Signal::Audio(frame) => {
                     self.others_ms = frame.start_ms + frame.samples.len() as u64 * 1000 / u64::from(SAMPLE_RATE);
                     self.others.extend(frame.samples);
@@ -136,7 +141,7 @@ fn a_replayed_call_comes_out_aligned_without_the_echo_and_the_meeting_is_kept() 
     let meeting = wav_samples(&wav(&voice(8, 5)));
     let delay = (SAMPLE_RATE / 8) as usize;
     let microphone: Vec<f32> = (0..meeting.len()).map(|i| if i >= delay { meeting[i - delay] * 0.5 } else { 0.0 }).collect();
-    let route = Route { headphones: false, lid_closed: false, built_in_microphone: true };
+    let route = Route { built_in_microphone: true, ..Route::default() };
     let mut fixture = fixture(fake::MeetingAudio::replay(&microphone, &meeting, route, 20, 1_000_000_000), Settings::default());
 
     let recording = fixture.recorder.start(Source::Everything, None).unwrap();
@@ -171,7 +176,7 @@ fn a_replayed_call_comes_out_aligned_without_the_echo_and_the_meeting_is_kept() 
 #[test]
 fn grabar_asks_for_the_microphone_from_the_app_once_before_the_helper_starts() {
     use crate::platform::MicrophoneAccess;
-    let route = Route { headphones: true, lid_closed: false, built_in_microphone: false };
+    let route = Route { headphones: true, ..Route::default() };
     let fixture = fixture(fake::MeetingAudio::replay(&[0.0; 16_000], &[0.0; 16_000], route, 20, 1_000_000_000), Settings::default());
     *fixture.audio.microphone.lock().unwrap() = MicrophoneAccess::NotAsked;
     fixture.recorder.start(Source::Everything, None).unwrap();
@@ -362,7 +367,7 @@ fn detection_that_keeps_failing_is_told_once_goes_on_trying_and_stops_when_turne
 
 #[test]
 fn a_recording_starts_with_detection_off_and_ends_when_the_helper_ends() {
-    let route = Route { headphones: false, lid_closed: true, built_in_microphone: true };
+    let route = Route { lid_closed: true, built_in_microphone: true, ..Route::default() };
     let audio = fake::MeetingAudio::scripted(vec![Message::Event(Event::Route(route)), Message::Ended]);
     let mut fixture = fixture(audio, Settings::default());
     assert!(!fixture.recorder.detecting());
@@ -381,7 +386,7 @@ fn a_recording_starts_with_detection_off_and_ends_when_the_helper_ends() {
 fn the_lid_note_goes_once_the_recording_hears_another_microphone() {
     // At the start the route is the default input, the built-in one under a closed lid; then the recording opens the
     // input of the meeting program (an iPhone), and the note is no longer true.
-    let cut = Route { headphones: false, lid_closed: true, built_in_microphone: true };
+    let cut = Route { lid_closed: true, built_in_microphone: true, ..Route::default() };
     let phone = Route { built_in_microphone: false, ..cut };
     let audio = fake::MeetingAudio::scripted(vec![Message::Event(Event::Route(cut)), Message::Event(Event::Route(phone))]);
     let fixture = fixture(audio, Settings::default());
@@ -548,7 +553,7 @@ fn a_disconnected_reader_keeps_the_gap_and_the_dropped_frame_separate() {
     let losses = Losses::default();
     Engine::emit(&sink, &losses, vec![
         Signal::Gap { speaker: Speaker::You, start_ms: 150, ms: 500 },
-        Signal::Audio(capture::Frame { speaker: Speaker::You, start_ms: 650, samples: vec![0.1; 320] }),
+        Signal::Audio(capture::Frame { speaker: Speaker::You, start_ms: 650, personal: false, samples: vec![0.1; 320] }),
     ]);
     let spans = losses.snapshot();
     assert_eq!((spans[0].reason, spans[0].start_ms, spans[0].end_ms), (Reason::Capture, 150, 650));
@@ -837,6 +842,44 @@ fn a_call_answered_during_another_is_recorded_apart_and_the_first_goes_on_after_
     fixture.recorder.stop();
     wait_for("the end", || ended(&written, &daily) && fixture.recorder.recording().is_none());
     assert_eq!(fixture.vault.read(&daily).unwrap().pauses, pauses);
+}
+
+/// Whether the last sound of the microphone that a meeting's writer got was of the person alone.
+fn personal(written: &Written, meeting: &str) -> Option<bool> {
+    written.lock().unwrap().get(meeting)?.iter().rev().find_map(|signal| match signal {
+        Signal::Audio(frame) if frame.speaker == Speaker::You => Some(frame.personal),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_headset_makes_the_microphone_of_a_call_personal_also_after_the_call_waited() {
+    let wearing = |worn: bool| Message::Event(Event::Route(Route { personal_microphone: worn, ..Route::default() }));
+    let (fixture, written) = automatic();
+    fixture.audio.later.lock().unwrap().push_back(wearing(true));
+    fixture.calls(vec![calling(TEAMS, &[10, 11])]);
+    wait_for("the daily", || fixture.current().is_some());
+    let daily = fixture.current().unwrap().0;
+    fixture.sound(0);
+    wait_for("its sound", || personal(&written, &daily) == Some(true));
+    // Another call takes its place, and the headset comes off meanwhile.
+    fixture.calls(vec![calling(TEAMS, &[10, 11]), calling(ZOOM, &[5])]);
+    wait_for("the other meeting", || fixture.current().is_some_and(|(id, _)| id != daily));
+    fixture.audio.later.lock().unwrap().push_back(wearing(false));
+    fixture.calls(vec![calling(TEAMS, &[10, 11])]);
+    wait_for("the daily again", || fixture.current() == Some((daily.clone(), false)));
+    fixture.sound(9_000);
+    wait_for("the open microphone", || personal(&written, &daily) == Some(false));
+}
+
+#[test]
+fn a_headset_says_nothing_of_a_recording_that_is_not_of_a_call() {
+    let route = Route { personal_microphone: true, ..Route::default() };
+    let second = vec![0.1; SAMPLE_RATE as usize];
+    let mut fixture = fixture(fake::MeetingAudio::replay(&second, &second, route, 20, 1_000_000_000), Settings::default());
+    fixture.recorder.start(Source::Everything, None).unwrap();
+    fixture.stream.pump(|stream| stream.others_ms >= 800);
+    assert!(!fixture.stream.you.is_empty() && !fixture.stream.personal, "several people may share the microphone of a room");
 }
 
 #[test]

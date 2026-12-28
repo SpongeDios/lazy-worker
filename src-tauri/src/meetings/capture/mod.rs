@@ -41,6 +41,8 @@ pub enum Speaker {
 pub struct Frame {
     pub speaker: Speaker,
     pub start_ms: u64,
+    /// The microphone of a call that hears only the person at this device (`Route::personal_microphone`). Never true for `Others`.
+    pub personal: bool,
     /// 16 kHz mono samples.
     pub samples: Vec<f32>,
 }

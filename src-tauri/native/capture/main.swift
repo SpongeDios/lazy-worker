@@ -234,6 +234,37 @@ func outputIsHeadphones() -> Bool {
     return ["headphone", "headset", "airpods", "earbuds", "earpods", "buds"].contains { name.contains($0) }
 }
 
+/// Whether an output device is headphones, for `personalMicrophone`.
+func isHeadphones(_ device: AudioObjectID) -> Bool {
+    guard device != kAudioObjectUnknown else { return false }
+    // What the device says of itself: the terminal type of its streams, in the words of Core Audio or of USB.
+    let types: Set<UInt32> = [kAudioStreamTerminalTypeHeadphones, kAudioStreamTerminalTypeHeadsetMicrophone, 0x0302, 0x0304]
+    let says = objects(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
+        .contains { types.contains(property($0, kAudioStreamPropertyTerminalType, UInt32(0))) }
+    let jack = builtIn(device) && property(device, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput, UInt32(0)) == 0x6864_706E  // 'hdpn'
+    let connection: Connection
+    switch transport(device) {
+    case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: connection = .bluetooth
+    case kAudioDeviceTransportTypeUSB: connection = .usb
+    case kAudioDeviceTransportTypeBuiltIn: connection = .builtIn
+    default: connection = .other
+    }
+    return namesHeadphones(stringProperty(device, kAudioObjectPropertyName) ?? "", connection: connection, says: says || jack)
+}
+
+/// Whether the microphone hears only the person at this Mac: every device that plays now is headphones, or the default
+/// output is when nothing plays. It decides who speaks, and never the echo (`outputIsHeadphones`), which needs a surer
+/// answer: here a Bluetooth output counts as headphones unless it looks like a speaker.
+func microphoneIsPersonal() -> Bool {
+    let own = Set([getpid(), getppid()])
+    // A program that plays through a private device of its own (the voice processing of the system) is not in the list.
+    let devices = Set(objects(system, kAudioHardwarePropertyDevices))
+    let playing = Set(audioProcesses().filter { $0.output && !own.contains($0.pid) }
+        .flatMap { objects($0.id, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput) })
+        .intersection(devices)
+    return playsOnlyToHeadphones(playing: playing.map(isHeadphones), standard: isHeadphones(defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)))
+}
+
 // MARK: - samples at 16 kHz
 
 /// Turns any buffer into 16 kHz mono float samples. Two channels are averaged and the others are ignored.
@@ -730,7 +761,7 @@ final class Watcher {
         let input = microphoneInUse.flatMap(inputDevice(uid:)) ?? defaultDevice(kAudioHardwarePropertyDefaultInputDevice)
         let route: [String: Any] = [
             "event": "route", "headphones": outputIsHeadphones(), "lidClosed": lidClosed(),
-            "builtInMicrophone": input != kAudioObjectUnknown && builtIn(input),
+            "builtInMicrophone": input != kAudioObjectUnknown && builtIn(input), "personalMicrophone": microphoneIsPersonal(),
         ]
         if let key = key(route), key != lastRoute { lastRoute = key; wire.event(route) }
         // The devices that can record, so the person can pick one (names only).

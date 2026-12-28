@@ -146,7 +146,7 @@ fn record_paced(store: &Arc<ModelStore>, language: SpokenLanguage, you: &[f32], 
         for (speaker, audio) in [(Speaker::You, you), (Speaker::Others, others)] {
             let part = audio.get(i * step..((i + 1) * step).min(audio.len())).unwrap_or(&[]);
             if !part.is_empty() {
-                stream.send(Signal::Audio(Frame { speaker, start_ms: i as u64 * 20, samples: part.to_vec() })).unwrap();
+                stream.send(Signal::Audio(Frame { speaker, start_ms: i as u64 * 20, personal: false, samples: part.to_vec() })).unwrap();
             }
         }
     }
@@ -358,7 +358,7 @@ pub(crate) fn record_video(script: Vec<crate::platform::meeting_screen::Message>
         minute.repeat(minutes)
     };
     // Overlap the last few seconds of the microphone with the start of the meeting audio.
-    let route = Route { headphones: true, lid_closed: false, built_in_microphone: false };
+    let route = Route { headphones: true, ..Route::default() };
     let audio = Arc::new(fake::MeetingAudio::replay(&track(1, &es), &track(23, &en), route, 20, 1_000_000_000));
     audio.hold.store(true, Ordering::SeqCst);
     // Start both tracks with the shared screen while the model is still loading.

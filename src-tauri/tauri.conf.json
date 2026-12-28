@@ -46,7 +46,7 @@
   },
   "bundle": {
     "active": true,
-    "resources": { "../LICENSE": "LICENSE" },
+    "resources": { "../LICENSE": "LICENSE", "src/meetings/LICENSE-anarlog.txt": "LICENSE-anarlog.txt" },
     "icon": [
       "icons/icon.png",
       "icons/icon.icns",

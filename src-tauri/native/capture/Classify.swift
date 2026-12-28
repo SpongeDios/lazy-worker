@@ -187,3 +187,41 @@ func onDisplay(frame: CGRect, onScreen: Bool, displays: [CGRect]) -> Bool {
     guard onScreen, frame.width >= 1, frame.height >= 1, !frame.isNull, !frame.isInfinite else { return false }
     return displays.contains { !$0.intersection(frame).isEmpty }
 }
+
+// MARK: - headphones
+
+// Adapted from Anarlog (`crates/audio-device/src/device.rs`, `macos.rs` and `lib.rs`, https://github.com/fastrepl/anarlog
+// at d96708d806b9b8153b7f4ed3132b325ae8e35111, MIT License, Copyright (c) 2023-present Fastrepl, Inc.: see
+// `src/meetings/LICENSE-anarlog.txt`). Written again in Swift, with the words of our own list added.
+
+/// How a device is connected.
+enum Connection { case bluetooth, usb, builtIn, other }
+
+private func says(_ name: String, _ words: [String]) -> Bool { words.contains { name.contains($0) } }
+
+/// Whether an output is headphones, from its name, its connection and what it says of itself. Few Bluetooth headphones have a
+/// name that says so (`WH-1000XM5`), so a Bluetooth output is headphones unless it looks like a speaker.
+func namesHeadphones(_ name: String, connection: Connection, says advertised: Bool) -> Bool {
+    let name = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let headphones = ["headphone", "headset", "earphone", "airpod", "earbud", "earpod", "buds"]
+    switch connection {
+    case .bluetooth:
+        // A speaker may say that it is headphones: a name that is surely a speaker wins.
+        let surely = name == "edifier r1280dbs"
+            || (says(name, ["speaker", "soundbar", "sound bar"]) && !says(name, headphones + ["speaker's", "speaker\u{2019}s"]))
+        let seems = says(name, [
+            "speaker", "soundbar", "sound bar", "soundlink", "boombox", "homepod", "sonos", "megaboom", "wonderboom", "jbl flip", "jbl charge",
+            "jbl clip", "jbl go", "jbl xtreme",
+        ])
+        return !surely && (advertised || !seems)
+    case .usb: return advertised || says(name, headphones)
+    case .builtIn: return advertised || name.contains("headphone")
+    case .other: return advertised
+    }
+}
+
+/// Whether everything that plays goes to headphones (`playing` holds one answer for each device that plays). With nothing
+/// playing, the default output (`standard`) answers.
+func playsOnlyToHeadphones(playing: [Bool], standard: Bool) -> Bool {
+    playing.isEmpty ? standard : playing.allSatisfy { $0 }
+}

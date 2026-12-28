@@ -317,7 +317,7 @@ Open the **⋯** menu to choose the size (minimal, standard or expanded), the te
 
 If transcription stops, **Retry** resumes it for new speech. The app keeps no audio to replay once the meeting is processed. The transcript marks the missing audio where it happened, and a banner for a long gap can be dismissed. Use **Stop** to end capture even if a save fails. **Recover notes** lets you retry or copy unsaved text before locking. After recording, choose **View my notes** or **Open meeting**. The page that follows keeps following the meeting for as long as it takes, at a slower pace after the first two minutes, until the summary is written; if it fails, it says so with **Try again**.
 
-Pause stops the listening and keeps the meeting open, for a part that must not be recorded. With headphones the microphone and the meeting are kept apart. Without them, Meetings removes the echo of the speakers from your microphone.
+Pause stops the listening and keeps the meeting open, for a part that must not be recorded. With headphones the microphone and the meeting are kept apart, and in a call everything your microphone hears is yours: a person beside you who speaks into it is written as **You**. Without them, Meetings removes the echo of the speakers from your microphone.
 
 ### Read, search and organize
 

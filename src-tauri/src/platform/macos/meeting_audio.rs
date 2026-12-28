@@ -264,7 +264,7 @@ fn event(payload: &[u8]) -> Option<Event> {
     match value["event"].as_str()? {
         "ready" => Some(Event::Ready),
         "started" => Some(Event::Started),
-        "route" => Some(Event::Route(Route { headphones: flag("headphones"), lid_closed: flag("lidClosed"), built_in_microphone: flag("builtInMicrophone") })),
+        "route" => Some(Event::Route(Route { headphones: flag("headphones"), personal_microphone: flag("personalMicrophone"), lid_closed: flag("lidClosed"), built_in_microphone: flag("builtInMicrophone") })),
         "inputs" => {
             // Names come from devices (a camera, a headset): bounded, with no control characters, and a bounded list.
             let list = value["list"].as_array()?;
@@ -356,7 +356,7 @@ mod tests {
         let json = |text: &str| frame(2, text.as_bytes());
         let mut bytes = Vec::new();
         bytes.extend(json(r#"{"event":"ready","version":1}"#));
-        bytes.extend(json(r#"{"event":"route","headphones":true,"lidClosed":true,"builtInMicrophone":true}"#));
+        bytes.extend(json(r#"{"event":"route","headphones":true,"lidClosed":true,"builtInMicrophone":true,"personalMicrophone":true}"#));
         bytes.extend(json(r#"{"event":"processes","list":[{"pid":42,"bundle":"us.zoom.xos","input":true,"output":false},{"pid":43,"bundle":"com.microsoft.teams2","input":false,"output":false,"call":true,"calls":[7,9]}]}"#));
         bytes.extend(json(r#"{"event":"rebuilt","channel":"meeting","reason":"silence"}"#));
         bytes.extend(json("{\"event\":\"input\",\"name\":\"Brio\\u0007\",\"followed\":true}"));
@@ -374,7 +374,7 @@ mod tests {
             events,
             vec![
                 Event::Ready,
-                Event::Route(Route { headphones: true, lid_closed: true, built_in_microphone: true }),
+                Event::Route(Route { headphones: true, personal_microphone: true, lid_closed: true, built_in_microphone: true }),
                 Event::Processes(vec![
                     AudioProcess { pid: 42, app: "us.zoom.xos".into(), input: true, output: false, call: false, call_ids: vec![] },
                     AudioProcess { pid: 43, app: "com.microsoft.teams2".into(), input: false, output: false, call: true, call_ids: vec![7, 9] },

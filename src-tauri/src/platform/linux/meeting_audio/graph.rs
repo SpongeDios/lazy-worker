@@ -258,10 +258,14 @@ impl Graph {
     ///
     /// The lid says nothing here: a laptop with Linux keeps its microphone when it is closed.
     pub fn route(&self) -> Route {
-        let output = self.defaults.get("default.audio.sink").and_then(|name| {
-            self.nodes.values().find(|node| node.class == Class::Output && node.properties.get("node.name").is_some_and(|own| own == name))
-        });
-        Route { headphones: output.is_some_and(|node| self.is_headphones(node)), ..Route::default() }
+        let outputs = || self.nodes.values().filter(|node| node.class == Class::Output);
+        let output = self.defaults.get("default.audio.sink").and_then(|name| outputs().find(|node| node.properties.get("node.name").is_some_and(|own| own == name)));
+        let headphones = output.is_some_and(|node| self.is_headphones(node));
+        // The microphone hears only the person when every output that plays is headphones, or the default one is when none does.
+        // The rule of Anarlog (`resolve_headphone_only_output`), as in `native/capture/Classify.swift`.
+        let mut playing = outputs().filter(|node| node.running).peekable();
+        let personal_microphone = if playing.peek().is_none() { headphones } else { playing.all(|node| self.is_headphones(node)) };
+        Route { headphones, personal_microphone, ..Route::default() }
     }
 
     fn is_headphones(&self, node: &Node) -> bool {
