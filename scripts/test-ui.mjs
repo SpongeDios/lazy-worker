@@ -436,6 +436,14 @@ async function run() {
       await section("interface").click();
       const presets = await p.locator("#launcher-shortcut-setting .shortcut-preset").count();
       assert(presets === 4, `expected 4 shortcut presets in Settings, got ${presets}`);
+      // The app draws again each second. That takes no keyboard from a suggested shortcut, and moves no page scrolled to its end.
+      const still = () => p.evaluate(() => ({ top: document.querySelector("main").scrollTop, preset: document.activeElement?.matches("#launcher-shortcut-setting .shortcut-preset") }));
+      await p.locator("#launcher-shortcut-setting .shortcut-preset").first().focus();
+      const settled = await p.evaluate(() => { const main = document.querySelector("main"); main.scrollTop = main.scrollHeight; return main.scrollTop; });
+      assert(settled > 0, "Settings has something to scroll in this window");
+      await p.waitForTimeout(2300);
+      const later = await still();
+      assert(later.preset && later.top === settled, `Settings stays as it was between drawings: ${JSON.stringify({ settled, later })}`);
       await p.locator("#launcher-shortcut-button").click();
       const recording = await p.locator("#launcher-shortcut-setting [data-launcher-field]").getAttribute("data-recording");
       assert(recording === "true", `expected shortcut field to enter recording mode (got ${recording})`);

@@ -1,6 +1,6 @@
 import { defaultLauncherShortcut, desktop, type LauncherShortcut, type LauncherShortcutStatus } from "../bridge/desktop";
 import type { Message } from "../i18n/messages";
-import { h, setAttribute, setDisabled } from "../ui/dom";
+import { h, setAttribute, setDisabled, setText } from "../ui/dom";
 import { setHidden } from "../ui/motion";
 import { formatShortcut, heldModifierParts, isModifierKey, shortcutFromEvent, shortcutParts } from "../ui/shortcut";
 import type { SettingsHost } from "./settings";
@@ -24,6 +24,18 @@ export function mountShortcutRecorder(host: SettingsHost, key: ShortcutKey, choo
   let status: LauncherShortcutStatus | undefined;
   let shortcutError: Message | undefined;
   let shortcutVerified = false;
+  const drawn = new WeakMap<HTMLElement, string>();
+
+  /**
+   * Builds what is inside `box` only when `content` says something else. The app draws again every few seconds, and new nodes
+   * each time would take the keyboard from a suggested shortcut and move a page that is scrolled to its end.
+   */
+  function draw(box: HTMLElement, content: unknown, build: () => HTMLElement[]): void {
+    const signature = JSON.stringify(content);
+    if (drawn.get(box) === signature) return;
+    drawn.set(box, signature);
+    box.replaceChildren(...build());
+  }
 
   function sameShortcut(a: LauncherShortcut, b: LauncherShortcut): boolean {
     return a.alt === b.alt && a.cmd === b.cmd && a.ctrl === b.ctrl && a.shift === b.shift && a.key.toLowerCase() === b.key.toLowerCase();
@@ -57,20 +69,13 @@ export function mountShortcutRecorder(host: SettingsHost, key: ShortcutKey, choo
       else delete field.dataset.disabled;
 
       if (button) {
-        if (active) {
-          if (heldModifiers.length > 0) {
-            button.replaceChildren(
-              ...heldModifiers.map(glyph => h("kbd", { class: "shortcut-kbd" }, glyph)),
-              h("span", { class: "shortcut-ellipsis" }, "…"),
-            );
-          } else {
-            button.replaceChildren(h("span", { class: "shortcut-listening" }, host.translate("launcherShortcutPress")));
-          }
-        } else if (showAssignedKey) {
-          button.replaceChildren(...parts.map(glyph => h("kbd", { class: "shortcut-kbd" }, glyph)));
-        } else {
-          button.replaceChildren(h("span", { class: "shortcut-placeholder" }, host.translate("launcherShortcutSet")));
-        }
+        const caps = (glyphs: string[]): HTMLElement[] => glyphs.map(glyph => h("kbd", { class: "shortcut-kbd" }, glyph));
+        const words = (look: string, text: string): void => draw(button, [look, text], () => [h("span", { class: look }, text)]);
+        if (active && heldModifiers.length > 0) {
+          draw(button, ["held", heldModifiers], () => [...caps(heldModifiers), h("span", { class: "shortcut-ellipsis" }, "…")]);
+        } else if (active) words("shortcut-listening", host.translate("launcherShortcutPress"));
+        else if (showAssignedKey) draw(button, ["keys", parts], () => caps(parts));
+        else words("shortcut-placeholder", host.translate("launcherShortcutSet"));
         button.title = host.translate("launcherShortcutClickHint");
         setAttribute(button, "aria-label", showAssignedKey ? formatted : host.translate("launcherShortcutSet"));
       }
@@ -90,41 +95,42 @@ export function mountShortcutRecorder(host: SettingsHost, key: ShortcutKey, choo
     for (const container of presetLists) {
       if (controlsDisabled) container.dataset.disabled = "true";
       else delete container.dataset.disabled;
-      if (presets.length === 0) {
-        container.replaceChildren();
-        continue;
-      }
-      const presetLabel = h("span", { class: "shortcut-presets-label" }, host.translate("launcherSuggestedLabel"));
-      const presetButtons = presets.map(entry => {
-        const label = formatShortcut(entry.shortcut, spaceWord);
-        const selected = shortcut.enabled && showAssignedKey && sameShortcut(entry.shortcut, shortcut);
-        const conflicted = entry.conflict !== undefined;
-        const tag = entry.conflict === "system"
+      const rows = presets.map(entry => ({
+        shortcut: entry.shortcut,
+        label: formatShortcut(entry.shortcut, spaceWord),
+        selected: shortcut.enabled && showAssignedKey && sameShortcut(entry.shortcut, shortcut),
+        conflicted: entry.conflict !== undefined,
+        tag: entry.conflict === "system"
           ? host.translate("launcherConflictTag")
           : entry.conflict === "inUse"
             ? host.translate("launcherConflictInUseTag")
-            : undefined;
-        const btn = h(
-          "button",
-          {
-            type: "button",
-            class: "shortcut-preset",
-            "aria-pressed": String(selected),
-            ...(conflicted ? { "data-conflict": "true" } : {}),
-            disabled: controlsDisabled,
-          },
-          h("span", {}, label),
-          tag ? h("span", { class: "shortcut-preset-tag" }, tag) : undefined,
-        ) as HTMLButtonElement;
-        btn.addEventListener("click", () => {
-          stopShortcutRecording();
-          shortcutError = undefined;
-          shortcutVerified = false;
-          applyShortcut({ ...entry.shortcut, enabled: true });
-        });
-        return btn;
-      });
-      container.replaceChildren(presetLabel, ...presetButtons);
+            : undefined,
+      }));
+      const title = host.translate("launcherSuggestedLabel");
+      draw(container, [title, controlsDisabled, rows], () => rows.length === 0 ? [] : [
+        h("span", { class: "shortcut-presets-label" }, title),
+        ...rows.map(row => {
+          const btn = h(
+            "button",
+            {
+              type: "button",
+              class: "shortcut-preset",
+              "aria-pressed": String(row.selected),
+              ...(row.conflicted ? { "data-conflict": "true" } : {}),
+              disabled: controlsDisabled,
+            },
+            h("span", {}, row.label),
+            row.tag ? h("span", { class: "shortcut-preset-tag" }, row.tag) : undefined,
+          );
+          btn.addEventListener("click", () => {
+            stopShortcutRecording();
+            shortcutError = undefined;
+            shortcutVerified = false;
+            applyShortcut({ ...row.shortcut, enabled: true });
+          });
+          return btn;
+        }),
+      ]);
     }
 
     // Inline status / conflict / verification message with reserved height so toggling never jumps.
@@ -156,7 +162,7 @@ export function mountShortcutRecorder(host: SettingsHost, key: ShortcutKey, choo
     }
 
     for (const note of statusNotes) {
-      note.textContent = statusText;
+      setText(note, statusText);
       if (statusTone) note.dataset.tone = statusTone;
       else note.removeAttribute("data-tone");
       if (controlsDisabled && !statusTone) note.dataset.disabled = "true";

@@ -99,6 +99,8 @@ export const releases: readonly Release[] = [
       { en: "When you use an app of this device from another one and then come back to this device, the app returns to your screen as soon as you move the pointer or type, where you had it, and you can use it at once. The other device shows In use, with Resume to take it again.",
         es: "Cuando usas una app de este dispositivo desde otro y vuelves a este, la app regresa a tu pantalla en cuanto mueves el puntero o escribes, donde la tenías, y puedes usarla de inmediato. El otro dispositivo muestra En uso, con Retomar para llevársela otra vez.",
         on: "macos" },
+      { en: "Settings no longer moves by itself when you scroll down to the shortcut of the Quick launcher, and the keyboard stays on the suggested shortcut you reached.",
+        es: "Ajustes ya no se mueve solo al bajar hasta el atajo del Buscador rápido, y el teclado se queda en el atajo sugerido al que llegaste." },
       { en: "In a meeting, the tabs stay in place when you change to a shorter one, so a quick second click is no longer lost. What you type as Take notes without recording opens is kept.",
         es: "En una reunión, las pestañas se quedan en su sitio al pasar a una más corta, y un segundo clic rápido ya no se pierde. Lo que escribes mientras se abre Tomar notas sin grabar se conserva.",
         on: "macos" },
