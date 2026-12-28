@@ -124,7 +124,8 @@ fn the_helper_runs_the_shell_in_a_terminal_of_its_own_with_job_control_signals_a
     assert_eq!(frames_of(&shell.sink).0, "{\"ok\":\"shell\"}\n");
     // It is a terminal, with the type that the helper sets and the size that a resize sends.
     shell.input.write_all(&Frame::Resize { rows: 41, cols: 132 }.encode()).unwrap();
-    type_keys(&mut shell.input, b"tty -s && echo is-$TERM-$(stty size | tr ' ' x)\n");
+    // `tty` is no check of it: on macOS it looks for the name in `/dev`, which can fail while other terminals open and close.
+    type_keys(&mut shell.input, b"test -t 0 && echo is-$TERM-$(stty size | tr ' ' x)\n");
     wait_for_screen(&shell.sink, "is-xterm-256color-41x132");
     // A fake key changes nothing and gets one small answer.
     shell.input.write_all(&Frame::Keys(Vec::new()).encode()).unwrap();
@@ -133,9 +134,11 @@ fn the_helper_runs_the_shell_in_a_terminal_of_its_own_with_job_control_signals_a
         assert!(Instant::now() < until, "no answer to a fake key");
         thread::sleep(Duration::from_millis(10));
     }
-    // Job control: a job in the background comes to the foreground, and Ctrl-C reaches it.
-    type_keys(&mut shell.input, b"sleep 60 & echo job=$!\n");
+    // Job control: a job in the background comes to the foreground, and Ctrl-C reaches it. The job says so itself, because
+    // `$?` after `fg` is now and then 1 in the bash of macOS when the key comes as soon as the job is in front.
+    type_keys(&mut shell.input, b"sh -c 'trap \"echo int-\\$((40+2)); exit\" INT; echo up-$((40+2)); while :; do sleep 1; done' & echo job=$!\n");
     let job = number_after(&shell.sink, "job=");
+    wait_for_screen(&shell.sink, "up-42");
     assert!(!in_foreground(job), "a background job is not in the foreground");
     type_keys(&mut shell.input, b"fg\n");
     let until = Instant::now() + crate::test_support::WAIT_BOUND;
@@ -145,8 +148,9 @@ fn the_helper_runs_the_shell_in_a_terminal_of_its_own_with_job_control_signals_a
     }
     type_keys(&mut shell.input, b"\x03");
     assert!(process_gone(job), "Ctrl-C did not reach the foreground job");
-    type_keys(&mut shell.input, b"echo after-$?\n");
-    wait_for_screen(&shell.sink, "after-130");
+    wait_for_screen(&shell.sink, "int-42");
+    type_keys(&mut shell.input, b"echo after-$((40+2))\n");
+    wait_for_screen(&shell.sink, "after-42");
     // Its exit code comes back as the last frame.
     type_keys(&mut shell.input, b"exit 7\n");
     assert_eq!(shell.result.recv_timeout(crate::test_support::WAIT_BOUND).unwrap(), 7);
