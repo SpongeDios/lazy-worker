@@ -29,7 +29,7 @@ Use `npm run dev` to open the interface in a browser. Browser mode simulates mod
 
 To run and test on Windows from a Mac, follow [Testing on Windows from a Mac](agents/windows-vm.md).
 
-Run the [contributor checks](../CONTRIBUTING.md#workflow) before opening a pull request. For Rust changes, run `npm run check:rust` to check the app with Clippy. For changes to threads, locks, waits, child processes, or the order of events, and to tests that wait, `npm run test:stress` runs three suites at once for eight rounds: run it once before the commit. For changes to capture window titles or speaker colors, `npm run test:capture` exercises the Swift classification rules.
+Run the [contributor checks](../CONTRIBUTING.md#workflow) before opening a pull request. For Rust changes, run `npm run check:rust` to check the app with Clippy. `npm run test:stress` runs three suites at once for eight rounds, which takes 10 to 15 minutes. Run it once before the commit only when the change alters threads, locks, channels, waits, or child processes in the Rust code of the app and a wrong order there could do harm. A change that only touches tests, the interface, text, or docs does not need it. For changes to capture window titles or speaker colors, `npm run test:capture` exercises the Swift classification rules.
 
 For a change to how Meetings follows calls, `npm run test:calls` drives the real capture helper with a simulated call program (`CallSimulator.swift`): a call that starts, ends, and gives way to another one. It needs no meeting and no account. Before a release, repeat it with the official test calls of Zoom and Teams.
 
