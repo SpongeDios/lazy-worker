@@ -56,6 +56,8 @@ impl crate::remote::hub::HubServices for Held {
     }
 }
 
+const WORDS: crate::platform::MirrorWords = crate::platform::MirrorWords::ENGLISH;
+
 fn run(service: &Service, line: &Value) -> Result<Value, &'static str> {
     let text = |name: &str| line[name].as_str().unwrap_or_default();
     match text("do") {
@@ -75,6 +77,20 @@ fn run(service: &Service, line: &Value) -> Result<Value, &'static str> {
         "shell" => service.shell_command(text("id")).map(Value::from),
         // The viewer of the system opens on the screen of the device.
         "screen" => service.open_screen(text("id")).map(|()| Value::Null),
+        // A window here on an application there, as the app opens it. It stays open for the next lines.
+        "use" => service.use_application(text("id"), text("bundle"), crate::platform::system().app_mirror, WORDS, Arc::new(|| ())).map(|()| Value::Null),
+        "mirrors" => Ok(json!({
+            "live": service.app_mirrors(),
+            "kept": service.running()?.open_apps.as_ref().map_err(|code| *code)?.list(),
+            "waits": service.running()?.quick_pending.devices(),
+        })),
+        "end" => service.end_app_mirror(text("id"), text("bundle")).map(|()| Value::Null),
+        // The app ends its windows as it quits, and opens them as it starts.
+        "restart" => {
+            service.running()?.mirrors.end_all(None);
+            service.arm_applications(false);
+            Ok(Value::Null)
+        }
         "log" => service.log().map(|entries| json!(entries)),
         _ => Err("badRequest"),
     }
@@ -101,6 +117,18 @@ fn a_device_by_hand() {
     let _links = service.running().ok().and_then(|running| running.device_streams.clone()).filter(|_| dials).map(|streams| {
         crate::remote::hub::Hub::start(SshOpener(streams), Held(Arc::downgrade(&service)), crate::remote::hub::LIMITS)
     });
+    // What the app does every moment: the windows that wait open.
+    let turns = service.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(TICK);
+        for (id, bundles) in turns.take_waiting() {
+            for bundle in bundles {
+                let code = turns.open_waiting(&id, &bundle, crate::platform::system().app_mirror, WORDS, Arc::new(|| ()));
+                eprintln!("{}", json!({ "again": bundle, "code": code }));
+            }
+        }
+    });
+    crate::platform::system().app_mirror.keep_log(layout.remote_dir().join("mirror.log"));
     println!("ready {:?}", service.0.as_ref().map(|_| ()));
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let answer = serde_json::from_str(&line).map_err(|_| "badMessage").and_then(|line| run(&service, &line));

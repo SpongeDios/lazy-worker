@@ -119,6 +119,8 @@ impl Here {
 pub enum Reason {
     Idle = 1,
     Hidden = 2,
+    /// The app has no window any more. A viewer that does not know it ignores it.
+    Over = 3,
 }
 
 /// Whether nobody used the mirror, or saw it, for the time that the viewer set. No time is never.

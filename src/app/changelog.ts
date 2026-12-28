@@ -96,6 +96,8 @@ export const releases: readonly Release[] = [
       { en: "In Quick launcher and in Search, Return on an app of another device that is already in a window here brings that window back, also when it is minimized. Close here is the button beside it.",
         es: "En el Buscador rápido y en Buscar, Enter sobre una app de otro dispositivo que ya está en una ventana aquí trae esa ventana al frente, también si está minimizada. Cerrar aquí es el botón de al lado.",
         on: "macos" },
+      { en: "On a Mac and on Ubuntu, the windows of apps of your other devices open again by themselves after an update, a restart of either device or a lost connection, where you left them. Close one and it stays closed.",
+        es: "En Mac y en Ubuntu, las ventanas de apps de tus otros dispositivos vuelven a abrirse solas tras una actualización, un reinicio de cualquiera de los dos dispositivos o una conexión perdida, donde las dejaste. Si cierras una, se queda cerrada." },
       { en: "When you use an app of this device from another one and then come back to this device, the app returns to your screen as soon as you move the pointer or type, where you had it, and you can use it at once. The other device shows In use, with Resume to take it again.",
         es: "Cuando usas una app de este dispositivo desde otro y vuelves a este, la app regresa a tu pantalla en cuanto mueves el puntero o escribes, donde la tenías, y puedes usarla de inmediato. El otro dispositivo muestra En uso, con Retomar para llevársela otra vez.",
         on: "macos" },

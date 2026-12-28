@@ -190,12 +190,12 @@ func runHost(bundle: String, path: String?, size: (Int, Int)) {
     _ = session
 }
 
-func runView(title: String?, waiting: String?, spanish: Bool, closeAfter: Int) {
+func runView(title: String?, waiting: String?, spanish: Bool, closeAfter: Int, place: URL?, quiet: Bool) {
     // The mirror forwards input as it comes: the system must not put its timers together while it is in the background.
     let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "mirror")
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
-    let viewer = Viewer(wire: Wire(), title: title, waiting: waiting, spanish: spanish, closeAfter: closeAfter)
+    let viewer = Viewer(wire: Wire(), title: title, waiting: waiting, spanish: spanish, closeAfter: closeAfter, place: place, quiet: quiet)
     app.delegate = viewer
     app.run()
     _ = awake
@@ -203,7 +203,7 @@ func runView(title: String?, waiting: String?, spanish: Bool, closeAfter: Int) {
 
 func usage() -> Never {
     fail("""
-    usage: mirror status | mirror badges | mirror request screenRecording|accessibility | mirror host --bundle <bundle id> [--path <absolute path>] [--size WxH] | mirror view [--title <text>] [--waiting <text>] [--language en|es] [--close-after <minutes>]
+    usage: mirror status | mirror badges | mirror request screenRecording|accessibility | mirror host --bundle <bundle id> [--path <absolute path>] [--size WxH] | mirror view [--title <text>] [--waiting <text>] [--language en|es] [--close-after <minutes>] [--place <file>] [--quiet yes]
     """, code: 2)
 }
 
@@ -236,7 +236,7 @@ case "view":
     // The app says its language; alone, the system's first language decides.
     let spanish = arg("language").map { $0 == "es" } ?? (Locale.preferredLanguages.first?.hasPrefix("es") ?? false)
     let closeAfter = min(max(arg("close-after").flatMap(Int.init) ?? 0, 0), 24 * 60)
-    runView(title: arg("title"), waiting: arg("waiting"), spanish: spanish, closeAfter: closeAfter)
+    runView(title: arg("title"), waiting: arg("waiting"), spanish: spanish, closeAfter: closeAfter, place: arg("place").map(URL.init(fileURLWithPath:)), quiet: arg("quiet") == "yes")
 default:
     usage()
 }

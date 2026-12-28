@@ -8,7 +8,18 @@ enum Exit {
     static let failed: Int32 = 1
     static let unsupported: Int32 = 3
     static let permission: Int32 = 4
+    // How a viewer ended, for the app that opens its window again (`MirrorEnd` in `platform/app_mirror.rs`). 0 is that
+    // the other device or the app ended it, and nobody said why.
+    /// The person closed the window, or nobody used it for the time they chose.
+    static let closed: Int32 = 10
+    /// The system closes every application: it shuts down, restarts, or the person logs out.
+    static let system: Int32 = 11
+    /// The application there is over, which also happens when that device shuts down.
+    static let gone: Int32 = 12
 }
+
+/// The exit code of a program that is asked to end, or whose other end left.
+var endCode: Int32 = 0
 
 /// One diagnostic line on standard error. Standard output carries frames and nothing else.
 /// Written with `write(2)` and its errors ignored: once the app that reads the lines is gone, a write fails with EPIPE

@@ -84,12 +84,7 @@ fn clean_bundle_name(title: &str) -> String {
 /// Stable reverse-DNS identifier for a viewer shim of `name`, so distinct mirrored apps get distinct identities
 /// while reopening the same app reuses its LaunchServices entry.
 fn viewer_bundle_id(name: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("com.rendis.lazyworker.mirror.v{hash:016x}")
+    format!("com.rendis.lazyworker.mirror.v{:016x}", mirror_process::stable_hash(name))
 }
 
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
@@ -219,7 +214,8 @@ impl AppMirror for Helper {
         // Each text is one argument of its own after its option, so it can never become an option.
         let helper = program()?;
         let close_after = words.close_after_minutes.to_string();
-        let arguments = [
+        let place = mirror_process::place(title);
+        let mut arguments = vec![
             "view",
             "--title",
             title,
@@ -230,6 +226,12 @@ impl AppMirror for Helper {
             "--close-after",
             &close_after,
         ];
+        if let Some(place) = place.as_ref().and_then(|place| place.to_str()) {
+            arguments.extend(["--place", place]);
+        }
+        if words.quiet {
+            arguments.extend(["--quiet", "yes"]);
+        }
         if let Some(dir) = mirror_process::folder().map(|dir| dir.join("viewers")) {
             match prepare_viewer_bundle(&dir, &helper, title) {
                 Ok(bundle) => return mirror_process::start("view", bundle.executable, &arguments, Some(bundle.root)),
@@ -242,6 +244,7 @@ impl AppMirror for Helper {
     fn keep_log(&self, path: PathBuf) {
         if let Some(dir) = path.parent() {
             sweep_viewers(&dir.join("viewers"));
+            mirror_process::sweep_places(dir);
         }
         mirror_process::keep_log(path);
     }

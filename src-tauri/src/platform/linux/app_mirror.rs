@@ -71,7 +71,8 @@ pub fn run_if_requested() -> Option<i32> {
         "host" => option("--bundle").filter(|app| valid_bundle_id(app)).zip(option("--path")).zip(size()).map(|((app, entry), size)| host::run(app, Path::new(entry), size)),
         "view" => option("--title").map(|title| {
             let close_after = option("--close-after").and_then(|minutes| minutes.parse().ok()).unwrap_or(0);
-            view::run(title, option("--waiting").unwrap_or_default(), option("--language") == Some("es"), close_after)
+            let look = view::Look { spanish: option("--language") == Some("es"), close_after, place: option("--place").map(PathBuf::from), quiet: option("--quiet") == Some("yes") };
+            view::run(title, option("--waiting").unwrap_or_default(), look)
         }),
         _ => None,
     };
@@ -119,7 +120,15 @@ impl AppMirror for Ends {
 
     fn show(&self, title: &str, words: MirrorWords) -> Result<MirrorSession, Code> {
         let close_after = words.close_after_minutes.to_string();
-        start("view", &["--title", title, "--waiting", words.waiting, "--language", words.language, "--close-after", &close_after])
+        let place = mirror_process::place(title);
+        let mut options = vec!["--title", title, "--waiting", words.waiting, "--language", words.language, "--close-after", &close_after];
+        if let Some(place) = place.as_ref().and_then(|place| place.to_str()) {
+            options.extend(["--place", place]);
+        }
+        if words.quiet {
+            options.extend(["--quiet", "yes"]);
+        }
+        start("view", &options)
     }
 
     fn runs_commands(&self, bundle_id: &str) -> bool {
@@ -127,6 +136,7 @@ impl AppMirror for Ends {
     }
 
     fn keep_log(&self, path: PathBuf) {
+        path.parent().into_iter().for_each(mirror_process::sweep_places);
         mirror_process::keep_log(path);
         dock::sweep();
         // The counts are only the ones that are said from now on.

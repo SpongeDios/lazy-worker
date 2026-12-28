@@ -20,6 +20,8 @@ case ${1:-help} in
     rm -rf "$run" "$home/Library"; mkdir -p "$run"; chmod 700 "$home" "$run"; mkfifo "$run/in"
     # Copies, so building again does not change the ones that run.
     cp "$source/target/debug/lazy-worker" "$run/lazy-worker"; cp "$source/$test" "$run/device"
+    # The windows on applications of the other device (`use`).
+    cp "$source/target/debug/app-mirror-helper" "$run/" 2>/dev/null || true
     printf '#!/bin/sh\nHOME=%q exec %q "$@"\n' "$home" "$run/lazy-worker" > "$run/helper"; chmod 700 "$run/helper"
     (exec 3<> "$run/in"; HOME=$home LAZY_WORKER_BY_HAND=$home LAZY_WORKER_TEST_PROGRAM=$run/lazy-worker LAZY_WORKER_TEST_HELPER=$run/helper \
       nohup "$run/device" a_device_by_hand --ignored --nocapture <&3 > "$run/out" 2>&1 & echo $! > "$run/pid")

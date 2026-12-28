@@ -741,10 +741,9 @@ fn main() {
             launcher::set_host(app.handle(), Arc::new(remote::launcher_host::AppHost(app.handle().clone())));
             // The desktop apps of AI clients that another device opens here open by their saved routes.
             app.manage(apps::Routes(Box::new(remote::app_route::Routes(app.handle().clone()))));
-            // The marked applications of devices open, each once, when its device first answers in this run.
-            if open_applications {
-                app.state::<remote::service::Service>().arm_quick_applications();
-            }
+            // The applications of devices that were in use when the app ended open again, and the marked ones with Quick
+            // start, each once its device answers.
+            app.state::<remote::service::Service>().arm_applications(open_applications);
             // The engine of Meetings may leave through the Pass-through of a paired device or a hub (Conexión):
             // its way out is a listener of that call, which ends with it.
             {
@@ -887,6 +886,12 @@ fn main() {
         RunEvent::ExitRequested { api, code, .. } if code != Some(tauri::RESTART_EXIT_CODE)
             && whiteboard::exit::defer(app, code.unwrap_or_default()) => {
             api.prevent_exit();
+        }
+        // Only the person quits with this code. A restart, or the system that shuts down, brings the windows back.
+        RunEvent::ExitRequested { code: Some(0), .. } => {
+            if let Some(service) = app.try_state::<remote::service::Service>() {
+                service.forget_open_applications();
+            }
         }
         RunEvent::Exit => {
             launcher::stop(app);

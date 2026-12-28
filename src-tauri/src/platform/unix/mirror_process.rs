@@ -1,6 +1,6 @@
 //! The programs behind mirrors, which the adapters of each system start: how they are started, asked to end and logged.
 
-use crate::platform::{Code, MirrorProcess, MirrorSession, MIRROR_FAILED, MIRROR_NOT_ALLOWED, MIRROR_UNSUPPORTED};
+use crate::platform::{Code, MirrorEnd, MirrorProcess, MirrorSession, MIRROR_FAILED, MIRROR_NOT_ALLOWED, MIRROR_UNSUPPORTED};
 use std::{
     path::{Path, PathBuf},
     process::{Child, Stdio},
@@ -11,6 +11,21 @@ use std::{
 pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_UNSUPPORTED: i32 = 3;
 pub const EXIT_NOT_ALLOWED: i32 = 4;
+/// How a viewer ended (`MirrorEnd`; `Exit` in `native/mirror/Support.swift`). 0 is a lost connection.
+pub const EXIT_CLOSED: i32 = 10;
+/// The system shuts down: only the viewer of the Mac hears it.
+#[cfg(test)]
+const EXIT_SYSTEM: i32 = 11;
+pub const EXIT_GONE: i32 = 12;
+
+fn end_kind(code: Option<i32>) -> MirrorEnd {
+    match code {
+        Some(0) => MirrorEnd::Lost,
+        Some(EXIT_CLOSED) => MirrorEnd::Closed,
+        Some(EXIT_GONE) => MirrorEnd::Gone,
+        _ => MirrorEnd::Other,
+    }
+}
 
 /// Why the helper ended, from its exit code.
 fn reason(code: Option<i32>) -> Result<(), Code> {
@@ -31,6 +46,7 @@ struct Running {
     child: Child,
     role: &'static str,
     exit: Option<String>,
+    ended: MirrorEnd,
     /// What names the window of a viewer in the desktop, a folder that goes once its process has ended.
     shim: Option<PathBuf>,
 }
@@ -50,6 +66,31 @@ pub fn keep_log(path: PathBuf) {
 /// The private folder of the app where the lines are.
 pub fn folder() -> Option<&'static Path> {
     LOG.get()?.parent()
+}
+
+/// A number that stays the same for a text on every run.
+pub fn stable_hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// How long the place of a window that nobody opens is kept.
+const PLACE_AGE: Duration = Duration::from_secs(180 * 24 * 60 * 60);
+
+/// The file where the viewer with this title keeps where the person left its window. Its name says nothing of the title.
+pub fn place(title: &str) -> Option<PathBuf> {
+    let places = folder()?.join("places");
+    crate::preferences::prepare(&places).ok()?;
+    Some(places.join(format!("{:016x}.json", stable_hash(title))))
+}
+
+/// Removes the places of the windows that nobody arranged for `PLACE_AGE`.
+pub fn sweep_places(folder: &Path) {
+    for entry in std::fs::read_dir(folder.join("places")).into_iter().flatten().flatten() {
+        let old = entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > PLACE_AGE));
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Adds one line to the log, keeping it under `LOG_MAX` with one older file beside it.
@@ -94,6 +135,7 @@ impl Running {
             let text = describe(status);
             log_line(&format!("{} exit {text}", self.role));
             self.exit = Some(text);
+            self.ended = end_kind(status.code());
         }
         self.cleanup_shim();
     }
@@ -143,6 +185,10 @@ impl MirrorProcess for Running {
 
     fn exit(&self) -> Option<String> {
         self.exit.clone()
+    }
+
+    fn end_kind(&self) -> MirrorEnd {
+        self.ended
     }
 }
 
@@ -199,7 +245,7 @@ pub fn start(role: &'static str, executable: PathBuf, arguments: &[&str], shim: 
         cleanup(shim);
         return Err(MIRROR_FAILED);
     };
-    Ok(MirrorSession { input: Box::new(input), output: Box::new(output), process: Box::new(Running { child, role, exit: None, shim }) })
+    Ok(MirrorSession { input: Box::new(input), output: Box::new(output), process: Box::new(Running { child, role, exit: None, ended: MirrorEnd::Other, shim }) })
 }
 
 #[cfg(test)]
@@ -213,6 +259,29 @@ mod tests {
         assert_eq!(reason(Some(EXIT_NOT_ALLOWED)), Err(MIRROR_NOT_ALLOWED));
         assert_eq!(reason(Some(1)), Err(MIRROR_FAILED));
         assert_eq!(reason(None), Err(MIRROR_FAILED));
+    }
+
+    #[test]
+    fn an_exit_code_says_whether_the_window_opens_again() {
+        assert_eq!(end_kind(Some(0)), MirrorEnd::Lost);
+        assert_eq!(end_kind(Some(EXIT_CLOSED)), MirrorEnd::Closed);
+        assert_eq!(end_kind(Some(EXIT_GONE)), MirrorEnd::Gone);
+        for other in [Some(EXIT_SYSTEM), Some(EXIT_FAILED), None] {
+            assert_eq!(end_kind(other), MirrorEnd::Other);
+        }
+    }
+
+    #[test]
+    fn only_the_places_of_windows_long_unused_go() {
+        let base = std::env::temp_dir().join(format!("mirror-places-{}", std::process::id()));
+        let places = base.join("places");
+        std::fs::create_dir_all(&places).unwrap();
+        let old = std::fs::File::create(places.join("old.json")).unwrap();
+        old.set_modified(std::time::SystemTime::now() - PLACE_AGE - Duration::from_secs(60)).unwrap();
+        std::fs::write(places.join("new.json"), "[]").unwrap();
+        sweep_places(&base);
+        assert!(!places.join("old.json").exists() && places.join("new.json").exists());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

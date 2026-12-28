@@ -24,6 +24,7 @@ use crate::{
     platform::{AppMirror, Code, MirrorProcess, MirrorSession, MirrorSize, MirrorWords, MIRROR_FAILED, MIRROR_NEEDS_SHELL, MIRROR_NOT_ALLOWED, MIRROR_UNSUPPORTED},
     providers::DeviceStream,
 };
+pub use crate::platform::MirrorEnd;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -175,6 +176,11 @@ impl Ends {
     /// How the program ended, once it has (`code 0`, `signal 15`).
     pub fn exit(&self) -> Option<String> {
         self.process.lock().ok().and_then(|process| process.exit())
+    }
+
+    /// How the window ended, once it has.
+    pub fn end_kind(&self) -> MirrorEnd {
+        self.process.lock().map_or(MirrorEnd::Other, |process| process.end_kind())
     }
 
     pub fn end(&self) {

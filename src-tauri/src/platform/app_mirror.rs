@@ -26,11 +26,13 @@ pub struct MirrorWords {
     pub language: &'static str,
     /// Minutes of idleness before the mirror closes itself, or `0` to stay open until closed.
     pub close_after_minutes: u32,
+    /// The window comes back by itself: it opens behind what the person uses now.
+    pub quiet: bool,
 }
 
 impl MirrorWords {
-    pub const ENGLISH: Self = Self { waiting: "Opening…", language: "en", close_after_minutes: 0 };
-    pub const SPANISH: Self = Self { waiting: "Abriendo…", language: "es", close_after_minutes: 0 };
+    pub const ENGLISH: Self = Self { waiting: "Opening…", language: "en", close_after_minutes: 0, quiet: false };
+    pub const SPANISH: Self = Self { waiting: "Abriendo…", language: "es", close_after_minutes: 0, quiet: false };
 
     pub const fn with_close_after(mut self, minutes: u32) -> Self {
         self.close_after_minutes = minutes;
@@ -111,6 +113,19 @@ pub fn valid_bundle_id(id: &str) -> bool {
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
+/// How the window of a mirror ended, which says whether it opens again by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorEnd {
+    /// The person closed it, or nobody used it for the time they chose.
+    Closed,
+    /// The connection with the other device ended, and nobody closed anything.
+    Lost,
+    /// The application there is over. It also ends first when its device shuts down.
+    Gone,
+    /// The system here shuts down, or the window failed.
+    Other,
+}
+
 /// A running end of a mirror.
 pub trait MirrorProcess: Send {
     /// Ends it now. Ending twice does nothing.
@@ -120,6 +135,10 @@ pub trait MirrorProcess: Send {
     /// How it ended (`code 1`, `signal 9`), once it has: for the log, so a close always has a reason.
     fn exit(&self) -> Option<String> {
         None
+    }
+    /// How a viewer ended, once it has.
+    fn end_kind(&self) -> MirrorEnd {
+        MirrorEnd::Other
     }
 }
 

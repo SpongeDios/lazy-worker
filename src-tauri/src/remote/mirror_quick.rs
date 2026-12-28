@@ -1,5 +1,6 @@
-//! The applications of devices that startup Quick start opens in a window here (`mirror-quick.json`), and the rule
-//! that opens each one once in a run of the app.
+//! The applications of devices that open in a window here by themselves: the ones that startup Quick start marks
+//! (`mirror-quick.json`), the windows that were open when the app ended (`mirror-open.json`), and the rule that opens
+//! each one once.
 //!
 //! A mark is a device that this Mac controls and the bundle id of one of its applications. The person here sets it
 //! (`SetAppMirrorQuickStart`, Local-only). Forgetting a device drops its marks.
@@ -10,6 +11,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Mutex, MutexGuard},
+    time::{Duration, Instant},
 };
 
 /// The most marks that are kept.
@@ -20,7 +22,7 @@ pub const FULL: &str = "appMirrorQuickFull";
 pub const DEVICE_FULL: &str = "appMirrorQuickDeviceFull";
 use crate::remote::server::MAX_MIRRORS_PER_PEER;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Mark {
     pub id: String,
@@ -109,6 +111,18 @@ impl Marks {
         })
     }
 
+    pub fn has(&self, mark: &Mark) -> bool {
+        self.lock().marks.contains(mark)
+    }
+
+    /// Drops every mark.
+    pub fn clear(&self) -> Result<(), &'static str> {
+        self.change(|marks| {
+            marks.clear();
+            Ok(())
+        })
+    }
+
     /// Drops every mark of a device that is not controlled any more.
     pub fn drop_device(&self, id: &str) -> Result<(), &'static str> {
         self.change(|marks| {
@@ -122,50 +136,163 @@ fn valid(id: &str, bundle_id: &str) -> bool {
     DeviceId::parse(id).is_ok() && crate::platform::valid_bundle_id(bundle_id)
 }
 
-/// What startup Quick start still has to open: the marks of the launch, by device, until their device answers.
-/// A device is handed out once, so closing its windows never opens them again in the same run.
+/// The applications that open by themselves once their device answers: at launch the marks of Quick start and the windows
+/// that were open when the app last ended, and later a window whose connection was lost. A device is handed out once for
+/// each time that something is added, so closing its windows never opens them again in the same run.
 #[derive(Default)]
-pub struct Pending(Mutex<HashMap<String, Vec<String>>>, Mutex<Option<std::time::Instant>>);
+pub struct Pending(Mutex<Waiting>);
 
-/// How long after launch the app looks for a marked device on its own. After that, the device opens its
+#[derive(Default)]
+struct Waiting {
+    /// By device, with the moment before which each application is not tried.
+    devices: HashMap<String, Vec<(String, Instant)>>,
+    /// Applications that ended at their device: `Pending::ended`.
+    ended: HashMap<Mark, Instant>,
+    /// When the app last had a reason to look for the devices on its own.
+    armed: Option<Instant>,
+}
+
+/// How long after that the app looks for a device that waits on its own. After that, the device opens its
 /// applications when something else finds that it answers (the Devices list, a call to it).
-pub const LOOK_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+pub const LOOK_FOR: Duration = Duration::from_secs(10 * 60);
+/// How old an answer of a device can be (`controlled::CHECK_EVERY`, and the check itself): one that is read this long
+/// after an application ended was given after it.
+const FRESH: Duration = Duration::from_secs(45);
+/// How long a device has to go away after an application ended there, for that end to be the device shutting down.
+const SHUTS_DOWN: Duration = Duration::from_secs(150);
 
 impl Pending {
-    /// Takes the marks of this launch, in place of any earlier ones.
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Takes what this launch opens, in place of anything earlier.
     pub fn arm(&self, marks: &[Mark]) {
-        let mut pending: HashMap<String, Vec<String>> = HashMap::new();
+        *self.lock() = Waiting::default();
         for mark in marks {
-            pending.entry(mark.id.clone()).or_default().push(mark.bundle_id.clone());
+            self.add(mark, Duration::ZERO);
         }
-        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = pending;
-        *self.1.lock().unwrap_or_else(|error| error.into_inner()) = Some(std::time::Instant::now());
     }
 
-    /// The devices that have not answered yet.
+    /// Opens it again once its device answers, `after` at the earliest, and looks for that device.
+    pub fn add(&self, mark: &Mark, after: Duration) {
+        let mut waiting = self.lock();
+        waiting.armed = Some(Instant::now());
+        waiting.put(mark, after);
+    }
+
+    /// Tries it again later. The time that the app looks for the device goes on.
+    pub fn again(&self, mark: &Mark, after: Duration) {
+        self.lock().put(mark, after);
+    }
+
+    /// The application ended at its device. A device that shuts down closes its applications first, so `settle` says
+    /// later which of the two it was.
+    pub fn ended(&self, mark: &Mark) {
+        self.lock().ended.insert(mark.clone(), Instant::now());
+    }
+
+    /// It does not open by itself any more: the person opened it, closed it or no longer controls its device.
+    pub fn forget(&self, id: &str, bundle_id: Option<&str>) {
+        let gone = |bundle: &str| bundle_id.is_none_or(|one| one == bundle);
+        let mut waiting = self.lock();
+        waiting.ended.retain(|mark, _| mark.id != id || !gone(&mark.bundle_id));
+        if let Some(bundles) = waiting.devices.get_mut(id) {
+            bundles.retain(|(bundle, _)| !gone(bundle));
+        }
+        waiting.devices.retain(|_, bundles| !bundles.is_empty());
+    }
+
+    /// Decides about the applications that ended at their devices. One whose device went away after it opens again
+    /// when the device is back. The others are over, and are given back. `answers` is the last answer of a device.
+    pub fn settle(&self, answers: impl Fn(&str) -> Option<bool>) -> Vec<Mark> {
+        let ended: Vec<(Mark, Duration)> = self.lock().ended.iter().map(|(mark, at)| (mark.clone(), at.elapsed())).collect();
+        let mut over = Vec::new();
+        for (mark, age) in ended {
+            let away = age >= FRESH && answers(&mark.id) == Some(false);
+            if !away && age < SHUTS_DOWN {
+                continue;
+            }
+            // Opened or closed by the person meanwhile: there is nothing to decide.
+            if self.lock().ended.remove(&mark).is_none() {
+                continue;
+            }
+            if away {
+                self.add(&mark, Duration::ZERO);
+            } else {
+                over.push(mark);
+            }
+        }
+        over
+    }
+
+    /// The devices that have not answered yet, and the ones that `settle` asks about.
     pub fn devices(&self) -> Vec<String> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner()).keys().cloned().collect()
+        let waiting = self.lock();
+        let mut devices: Vec<String> = waiting.ended.keys().map(|mark| &mark.id).chain(waiting.devices.keys()).cloned().collect();
+        devices.sort();
+        devices.dedup();
+        devices
     }
 
-    /// True while the app still looks for those devices on its own: for `within` after the marks were taken.
-    pub fn looking(&self, within: std::time::Duration) -> bool {
-        self.1.lock().unwrap_or_else(|error| error.into_inner()).is_some_and(|armed| armed.elapsed() < within)
+    /// True while the app still looks for those devices on its own: for `within` after the last reason to.
+    pub fn looking(&self, within: Duration) -> bool {
+        let waiting = self.lock();
+        !waiting.ended.is_empty() || waiting.armed.is_some_and(|armed| armed.elapsed() < within)
     }
 
-    /// True while some device has not answered yet.
+    /// True while something waits for its device.
     pub fn waiting(&self) -> bool {
-        !self.0.lock().unwrap_or_else(|error| error.into_inner()).is_empty()
+        let waiting = self.lock();
+        !waiting.devices.is_empty() || !waiting.ended.is_empty()
     }
 
     /// The devices that answer now with their applications, each handed out once. A device that is not controlled
     /// any more (`known` says no) is dropped without being handed out.
     pub fn take(&self, answers: impl Fn(&str) -> bool, known: impl Fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
-        let mut pending = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        pending.retain(|id, _| known(id));
-        let ready: Vec<String> = pending.keys().filter(|id| answers(id)).cloned().collect();
-        let mut taken: Vec<_> = ready.into_iter().filter_map(|id| pending.remove(&id).map(|bundles| (id, bundles))).collect();
+        let mut waiting = self.lock();
+        waiting.devices.retain(|id, _| known(id));
+        let now = Instant::now();
+        let mut taken = Vec::new();
+        for (id, bundles) in &mut waiting.devices {
+            if bundles.iter().all(|(_, at)| *at > now) || !answers(id) {
+                continue;
+            }
+            let (ready, later): (Vec<_>, Vec<_>) = std::mem::take(bundles).into_iter().partition(|(_, at)| *at <= now);
+            *bundles = later;
+            taken.push((id.clone(), ready.into_iter().map(|(bundle, _)| bundle).collect()));
+        }
+        waiting.devices.retain(|_, bundles| !bundles.is_empty());
         taken.sort();
         taken
+    }
+}
+
+impl Waiting {
+    fn put(&mut self, mark: &Mark, after: Duration) {
+        self.ended.remove(mark);
+        let bundles = self.devices.entry(mark.id.clone()).or_default();
+        bundles.retain(|(bundle, _)| *bundle != mark.bundle_id);
+        bundles.push((mark.bundle_id.clone(), Instant::now() + after));
+    }
+}
+
+/// What to do after a window could not open by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retry {
+    After(Duration),
+    GiveUp,
+}
+
+/// `looking` says whether the app still looks for devices on its own (`Pending::looking`).
+pub fn retry(code: &str, looking: bool) -> Retry {
+    match code {
+        // The device answered and does not share it: only a person changes that.
+        "useApplicationsNotAllowed" | "notPermitted" | "notPaired" | "appNotFound" | "appRouteOff" | "badRequest"
+        | crate::platform::MIRROR_NEEDS_SHELL | crate::platform::MIRROR_UNSUPPORTED => Retry::GiveUp,
+        // A device that has just started, or whose screen is locked, may share it in a moment.
+        "appRouteFailed" | "busy" | crate::platform::MIRROR_FAILED | crate::platform::MIRROR_NOT_ALLOWED if !looking => Retry::GiveUp,
+        _ => Retry::After(Duration::from_secs(if looking { 30 } else { 120 })),
     }
 }
 
@@ -290,8 +417,64 @@ mod tests {
         let pending = Pending::default();
         assert!(!pending.looking(LOOK_FOR));
         pending.arm(&[mark(A, TEXT), mark(B, TEXT)]);
-        assert!(pending.looking(LOOK_FOR) && !pending.looking(std::time::Duration::ZERO));
+        assert!(pending.looking(LOOK_FOR) && !pending.looking(Duration::ZERO));
         pending.take(|id| id == B, |_| true);
         assert_eq!(pending.devices(), vec![A.to_owned()]);
+    }
+
+    /// Moves the end of every application back in time.
+    fn age(pending: &Pending, by: Duration) {
+        for at in pending.lock().ended.values_mut() {
+            *at -= by;
+        }
+    }
+
+    #[test]
+    fn a_lost_window_opens_again_after_its_pause_and_not_once_the_person_closed_it() {
+        let pending = Pending::default();
+        let known = |_: &str| true;
+        pending.add(&mark(A, TEXT), Duration::from_secs(60));
+        assert!(pending.waiting() && pending.looking(LOOK_FOR));
+        assert!(pending.take(|_| true, known).is_empty(), "it waits for its pause");
+        pending.again(&mark(A, TEXT), Duration::ZERO);
+        pending.again(&mark(A, "com.apple.Notes"), Duration::from_secs(60));
+        assert_eq!(pending.take(|_| true, known), vec![(A.to_owned(), vec![TEXT.to_owned()])], "each has its own pause, and is there once");
+        assert!(pending.waiting());
+        pending.forget(A, Some("com.apple.Notes"));
+        assert!(!pending.waiting());
+    }
+
+    #[test]
+    fn an_application_that_ended_opens_again_only_when_its_device_went_away_after_it() {
+        let pending = Pending::default();
+        pending.ended(&mark(A, TEXT));
+        // An answer from before the end says nothing.
+        assert!(pending.settle(|_| Some(false)).is_empty());
+        assert!(pending.take(|_| true, |_| true).is_empty() && pending.looking(Duration::ZERO));
+        age(&pending, FRESH);
+        assert!(pending.settle(|_| Some(true)).is_empty() && pending.settle(|_| None).is_empty());
+        assert!(pending.settle(|_| Some(false)).is_empty());
+        assert_eq!(pending.take(|_| true, |_| true), vec![(A.to_owned(), vec![TEXT.to_owned()])]);
+
+        // The device stayed: someone quit the application there.
+        pending.ended(&mark(A, TEXT));
+        age(&pending, SHUTS_DOWN);
+        assert_eq!(pending.settle(|_| Some(true)), vec![mark(A, TEXT)]);
+        assert!(!pending.waiting());
+
+        // The person opened it again meanwhile.
+        pending.ended(&mark(A, TEXT));
+        pending.forget(A, None);
+        age(&pending, SHUTS_DOWN);
+        assert!(pending.settle(|_| Some(false)).is_empty() && !pending.waiting());
+    }
+
+    #[test]
+    fn only_what_time_can_change_is_tried_again() {
+        assert_eq!(retry("appMirrorNeedsShell", true), Retry::GiveUp);
+        assert_eq!(retry("useApplicationsNotAllowed", true), Retry::GiveUp);
+        assert_eq!(retry("appMirrorFailed", true), Retry::After(Duration::from_secs(30)));
+        assert_eq!(retry("appMirrorFailed", false), Retry::GiveUp);
+        assert_eq!(retry("sshUnreachable", false), Retry::After(Duration::from_secs(120)));
     }
 }

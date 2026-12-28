@@ -182,7 +182,7 @@ pub use screen::{ScreenHost, ScreenSharing, ScreenState, SeenScreen};
 pub use screen_cover::{Cover, Report as CoverReport, ScreenCover, Watching};
 pub use secrets::{Secret, SecretName, SecretStore};
 pub use session_activity::SessionActivity;
-pub use app_mirror::{valid_bundle_id, AppMirror, MirrorPermission, MirrorProcess, MirrorSession, MirrorSize, MirrorStatus, MirrorWords, MIRROR_FAILED, MIRROR_NEEDS_SHELL, MIRROR_NOT_ALLOWED, MIRROR_UNSUPPORTED};
+pub use app_mirror::{valid_bundle_id, AppMirror, MirrorEnd, MirrorPermission, MirrorProcess, MirrorSession, MirrorSize, MirrorStatus, MirrorWords, MIRROR_FAILED, MIRROR_NEEDS_SHELL, MIRROR_NOT_ALLOWED, MIRROR_UNSUPPORTED};
 pub use settings::{Pane, SystemSettings};
 pub use shell_host::{HostedShell, ShellHost};
 #[cfg(any(windows, test))]

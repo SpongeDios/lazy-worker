@@ -311,6 +311,8 @@ impl Host {
             "device": device_info::adapter().name().unwrap_or_default(),
             "system": "linux",
             "terminal": self.terminal,
+            // This version says when the app is over, so an end with no reason is a lost connection.
+            "why": true,
         })
         .to_string();
         let mut body = (about.len() as u32).to_be_bytes().to_vec();
@@ -370,6 +372,9 @@ impl Host {
     /// What is looked at four times a second.
     fn look(&mut self, now: Instant) -> Result<(), End> {
         if self.no_window.is_some_and(|since| now - since > NO_WINDOW) {
+            if self.reads_reason {
+                self.wire.send(Kind::Reason, &[pace::Reason::Over as u8]);
+            }
             return Err(End(0, "the app has no window any more".into()));
         }
         if self.pace.keeps_up(now) {

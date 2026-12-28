@@ -5,18 +5,19 @@ use super::{
     super::{session_activity, window},
     dock::Place,
     keys::{self, Key, Keys, Way},
-    pace::LEVELS,
+    pace::{Reason, LEVELS},
     video::{Decoder, Failed},
     wire::{self, Kind, Wire},
 };
-use crate::platform::unix::mirror_process::EXIT_FAILED;
+use crate::platform::unix::mirror_process::{EXIT_CLOSED, EXIT_FAILED, EXIT_GONE};
 use gtk::{gdk, gdk_pixbuf::Pixbuf, glib, prelude::*};
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     rc::Rc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Our own icon, which marks the one of the app.
@@ -28,6 +29,8 @@ const MOST_ICON: usize = 512 << 10;
 const LAST_WORDS: Duration = Duration::from_secs(4);
 /// How long after the last input the person still looks at the window.
 const LOOKING: Duration = Duration::from_secs(300);
+/// The desktop puts a new window in its place in this time. A move after it is one of the person.
+const SETTLES: Duration = Duration::from_secs(3);
 /// The distance of one step of a wheel, which each system counts its own way.
 const STEP_ON_MAC: f64 = 40.0;
 const STEP_ON_LINUX: f64 = 10.0;
@@ -67,8 +70,33 @@ enum Told {
     Leave,
 }
 
+/// How the window looks and behaves, as the app asked.
+pub struct Look {
+    pub spanish: bool,
+    pub close_after: u32,
+    /// The file where the window keeps where the person left it.
+    pub place: Option<PathBuf>,
+    /// The window comes back by itself: it does not take the keys from what the person uses now.
+    pub quiet: bool,
+}
+
+/// Where the person left a window: its corner and its size.
+type Frame = [i32; 4];
+
+/// The place that a file keeps, when it is one that a window can have.
+fn read_place(text: &str) -> Option<Frame> {
+    let frame: Frame = serde_json::from_str(text).ok()?;
+    (frame.iter().all(|side| side.abs() < 100_000) && frame[2] >= 100 && frame[3] >= 100).then_some(frame)
+}
+
+/// Whether enough of the bar of a window is on a screen to take it by.
+fn reachable([x, y, width, _]: Frame, room: (i32, i32, i32, i32)) -> bool {
+    let across = (x + width).min(room.0 + room.2) - x.max(room.0);
+    across >= 80 && (room.1..room.1 + room.3 - 28).contains(&y)
+}
+
 /// Runs until the mirror ends, and gives its exit code. For the main thread.
-pub fn run(title: &str, waiting: &str, spanish: bool, close_after: u32) -> i32 {
+pub fn run(title: &str, waiting: &str, look: Look) -> i32 {
     let wire = match Wire::open() {
         Ok(wire) => wire,
         Err(error) => {
@@ -85,7 +113,7 @@ pub fn run(title: &str, waiting: &str, spanish: bool, close_after: u32) -> i32 {
         eprintln!("mirror: no desktop");
         return EXIT_FAILED;
     }
-    let viewer = match Viewer::new(wire, title, waiting, if spanish { &SPANISH } else { &ENGLISH }, close_after, dock) {
+    let viewer = match Viewer::new(wire, title, waiting, look, dock) {
         Ok(viewer) => viewer,
         Err(error) => {
             eprintln!("mirror: {error}");
@@ -145,7 +173,7 @@ struct Viewer {
     levels: Vec<gtk::RadioButton>,
     /// The size of the app, in points of the other device.
     size: Cell<(f64, f64)>,
-    placed: Cell<bool>,
+    placed: Cell<Option<Instant>>,
     keys: RefCell<Keys>,
     /// The button that is down, with where and when, for a drag of the window.
     pressed: Cell<Option<(i32, i32, u32)>>,
@@ -159,6 +187,9 @@ struct Viewer {
     chosen: Cell<usize>,
     /// The levels change by themselves, and not by the person.
     setting: Cell<bool>,
+    /// The file that keeps where the person left the window, and the place that this program gave it or kept last.
+    kept: Option<PathBuf>,
+    ours: Cell<Option<Frame>>,
     /// How this program ends.
     code: Cell<i32>,
 }
@@ -216,7 +247,8 @@ fn style(widget: &impl IsA<gtk::Widget>, css: &str) {
 }
 
 impl Viewer {
-    fn new(wire: Wire, title: &str, waiting: &str, words: &'static Words, close_after: u32, dock: Place) -> Result<Rc<Self>, Failed> {
+    fn new(wire: Wire, title: &str, waiting: &str, look: Look, dock: Place) -> Result<Rc<Self>, Failed> {
+        let words = if look.spanish { &SPANISH } else { &ENGLISH };
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title(title);
         window.set_default_size(640, 440);
@@ -295,14 +327,21 @@ impl Viewer {
             covered: Cell::default(),
             ended: Cell::default(),
             greeted: Cell::default(),
-            close_after: Cell::new(close_after),
+            close_after: Cell::new(look.close_after),
+            kept: look.place,
+            ours: Cell::default(),
             chosen: Cell::default(),
             setting: Cell::default(),
             code: Cell::default(),
         });
         viewer.hear_window(&place);
         viewer.hear_pointer(&place);
-        window::present(&viewer.window);
+        if look.quiet {
+            viewer.window.set_focus_on_map(false);
+            viewer.window.show_all();
+        } else {
+            window::present(&viewer.window);
+        }
         viewer.cover.hide();
         // The window comes to the front again later, which shows all that has not said otherwise. What is in the cover is
         // shown from here on.
@@ -353,7 +392,7 @@ impl Viewer {
 
     fn beat(self: &Rc<Self>) {
         let wire = self.wire.clone();
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         thread::spawn(move || {
             while wire.send(Kind::Pulse, &u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX).to_be_bytes()) {
                 thread::sleep(wire::PULSE);
@@ -367,7 +406,18 @@ impl Viewer {
     }
 
     fn hear_window(self: &Rc<Self>, place: &gtk::EventBox) {
+        // The person closed it. Every other end leaves by `leave`.
+        let own = self.clone();
+        self.window.connect_delete_event(move |_, _| {
+            own.code.set(EXIT_CLOSED);
+            glib::Propagation::Proceed
+        });
         self.window.connect_destroy(|_| gtk::main_quit());
+        let own = self.clone();
+        glib::timeout_add_seconds_local(1, move || {
+            own.keep_place();
+            glib::ControlFlow::Continue
+        });
         for down in [true, false] {
             let own = self.clone();
             let key = move |_: &gtk::Window, event: &gdk::EventKey| {
@@ -563,7 +613,12 @@ impl Viewer {
         let side = |name: &str| message[name].as_f64().filter(|side| (1.0..=20_000.0).contains(side));
         let (Some(width), Some(height)) = (side("w"), side("h")) else { return };
         self.size.set((width, height));
-        if self.placed.replace(true) {
+        if self.placed.replace(Some(Instant::now())).is_some() {
+            return;
+        }
+        if let Some([x, y, width, height]) = self.last_place() {
+            self.window.resize(width, height);
+            self.window.move_(x, y);
             return;
         }
         let Some(room) = window::work_area() else { return };
@@ -575,10 +630,38 @@ impl Viewer {
         self.window.move_(room.x() + (room.width() - width) / 2, room.y() + (room.height() - height - bar) / 2);
     }
 
+    /// Where the person left this window the last time, on a screen that is still there.
+    fn last_place(&self) -> Option<Frame> {
+        let frame = read_place(&std::fs::read_to_string(self.kept.as_ref()?).ok()?)?;
+        let display = gdk::Display::default()?;
+        let rooms = (0..display.n_monitors()).filter_map(|index| display.monitor(index)).map(|screen| screen.workarea());
+        rooms.into_iter().any(|room| reachable(frame, (room.x(), room.y(), room.width(), room.height()))).then_some(frame)
+    }
+
+    /// Keeps where the person leaves the window. The desktop needs a moment to put it where this program asked.
+    fn keep_place(&self) {
+        let state = self.window.window().map(|window| window.state()).unwrap_or(gdk::WindowState::WITHDRAWN);
+        let whole = gdk::WindowState::ICONIFIED | gdk::WindowState::MAXIMIZED | gdk::WindowState::FULLSCREEN | gdk::WindowState::WITHDRAWN;
+        let Some(kept) = self.kept.as_ref().filter(|_| !state.intersects(whole)) else { return };
+        let Some(placed) = self.placed.get() else { return };
+        let ((x, y), (width, height)) = (self.window.position(), self.window.size());
+        let now = [x, y, width, height];
+        if self.ours.replace(Some(now)) == Some(now) || placed.elapsed() < SETTLES {
+            return;
+        }
+        if let Err(error) = std::fs::write(kept, json!(now).to_string()) {
+            eprintln!("mirror: the place of the window was not kept: {error}");
+        }
+    }
+
     fn set_info(&self, body: &[u8]) {
         let Some((length, rest)) = body.split_first_chunk::<4>() else { return };
         let Some((about, picture)) = rest.split_at_checked(u32::from_be_bytes(*length) as usize) else { return };
         let about: Value = serde_json::from_slice(about).unwrap_or_default();
+        // An older version there ends without a word when the app is over.
+        if about["why"] != true {
+            self.code.set(EXIT_GONE);
+        }
         let device: String = about["device"].as_str().unwrap_or_default().chars().filter(|letter| !letter.is_control()).take(80).collect();
         self.cover_words.set_text(&format!("{}{}", self.words.in_use, if device.is_empty() { self.words.other } else { &device }));
         self.keys.borrow_mut().way = match (about["system"].as_str(), about["terminal"] == true) {
@@ -605,6 +688,10 @@ impl Viewer {
 
     /// The other device ended the mirror and says why.
     fn set_ended(&self, body: &[u8]) {
+        if body.first() == Some(&(Reason::Over as u8)) {
+            return self.code.set(EXIT_GONE);
+        }
+        self.code.set(EXIT_CLOSED);
         let Some(why) = body.first().and_then(|reason| self.words.unused.get(usize::from(*reason).wrapping_sub(1))) else { return };
         let minutes = body.get(1..3).map_or(30, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
         let time = if minutes == 60 { "1 h".to_owned() } else { format!("{minutes} min") };
@@ -633,6 +720,17 @@ mod tests {
     fn a_picture_keeps_its_shape_inside_the_window() {
         assert_eq!(area((1440.0, 900.0), (1440.0, 900.0)), (0.0, 0.0, 1440.0, 900.0));
         assert_eq!(area((1000.0, 1000.0), (200.0, 100.0)), (0.0, 250.0, 1000.0, 500.0));
+    }
+
+    #[test]
+    fn a_window_goes_back_only_to_a_place_that_can_be_reached() {
+        let screen = (0, 32, 1920, 1048);
+        assert_eq!(read_place("[60, 90, 500, 340]"), Some([60, 90, 500, 340]));
+        for bad in ["", "{}", "[1,2,3]", "[0,0,10,10]", "[0,0,900000,500]"] {
+            assert_eq!(read_place(bad), None, "{bad}");
+        }
+        assert!(reachable([60, 90, 500, 340], screen) && reachable([-400, 90, 500, 340], screen));
+        assert!(!reachable([-450, 90, 500, 340], screen) && !reachable([1900, 90, 500, 340], screen) && !reachable([60, 1070, 500, 340], screen));
     }
 
     #[test]

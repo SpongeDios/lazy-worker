@@ -148,6 +148,11 @@ impl Layout {
         self.remote.join("mirror-quick.json")
     }
 
+    /// The applications of devices whose windows are open here, which open again at the next launch.
+    pub fn mirror_open_file(&self) -> PathBuf {
+        self.remote.join("mirror-open.json")
+    }
+
     /// The fixed pairing key, written before a pairing because ssh wants a private file.
     pub fn pairing_key_file(&self) -> PathBuf {
         self.remote.join("pairing_key")

@@ -146,16 +146,42 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// The words come from the app, in its language (`--waiting`). Alone, the system language decides.
     let spanish: Bool
+    /// Where the person left this window the last time is kept in this file.
+    let kept: URL?
+    /// The window comes back by itself: it opens behind what the person uses now.
+    let quiet: Bool
+    /// The person moved or resized the window in this run.
+    var arranged = false
+    /// This program moves the window, not the person.
+    var placing = false
+    var fullScreen = false
+    var keeping: DispatchWorkItem?
+    /// The system told every application that it shuts down or that the person logs out.
+    var systemEnds = false
 
-    init(wire: Wire, title: String?, waiting words: String?, spanish: Bool, closeAfter: Int = 0) {
+    init(wire: Wire, title: String?, waiting words: String?, spanish: Bool, closeAfter: Int = 0, place: URL? = nil, quiet: Bool = false) {
         self.wire = wire
         self.title = title
         self.spanish = spanish
         self.closeAfter = max(0, closeAfter)
+        kept = place
+        self.quiet = quiet
         waiting.stringValue = words.flatMap { $0.isEmpty ? nil : $0 } ?? (spanish ? "Abriendo…" : "Opening…")
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Quitting is the person closing the window, unless the system asks every application to quit: that one says why.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == AEEventID(kAEQuitApplication) {
+            let reason = AEKeyword(kAEQuitReason)
+            if event.attributeDescriptor(forKeyword: reason) != nil || event.paramDescriptor(forKeyword: reason) != nil { systemEnds = true }
+        }
+        return .terminateNow
+    }
+
+    /// The app reads the exit code to know whether to open this window again (`Exit`).
+    func applicationWillTerminate(_ notification: Notification) { exit(systemEnds ? Exit.system : Exit.closed) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let panel = NSWindow(
@@ -173,6 +199,9 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         accessory.view = badge
         panel.addTitlebarAccessoryViewController(accessory)
         menus()
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.systemEnds = true
+        }
         view.wantsLayer = true
         view.layer?.contentsGravity = .resizeAspect
         view.layer?.backgroundColor = NSColor.black.cgColor
@@ -209,8 +238,12 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         buildInUse()
         panel.acceptsMouseMovedEvents = true
         panel.makeFirstResponder(view)
-        panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if quiet {
+            panel.orderFront(nil)
+        } else {
+            panel.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         self.panel = panel
 
         wire.onFrame { [weak self] kind, body in
@@ -300,6 +333,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard length <= body.count - 4,
               let about = try? JSONSerialization.jsonObject(with: body.subdata(in: body.startIndex + 4..<body.startIndex + 4 + length)) as? [String: Any]
         else { return dropped("info") }
+        // An older version there ends without a word when the application is over.
+        if about["why"] as? Bool != true { endCode = Exit.gone }
         // The icon comes from another device: only a PNG of at most 256 points a side and 512 KiB is decoded.
         let picture = body.subdata(in: body.startIndex + 4 + length..<body.endIndex)
         let signature: [UInt8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
@@ -424,12 +459,14 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// (the program waits a few seconds when it is ended after this).
     func setEnded(_ body: Data) {
         guard let reason = body.first.flatMap(Reason.init(rawValue:)) else { return }
+        endCode = reason == .over ? Exit.gone : Exit.closed
         let minutes = body.count >= 3 ? Int(readBE(body, 1, UInt16.self)) : (reason == .hidden ? 10 : 30)
         let span = minutes == 60 ? "1 h" : "\(minutes) min"
         let text: String
         switch reason {
         case .idle: text = spanish ? "Se cerró tras \(span) sin uso" : "Closed after \(span) without use"
         case .hidden: text = spanish ? "Se cerró tras \(span) fuera de vista" : "Closed after \(span) out of sight"
+        case .over: return
         }
         onCleanup { sleep(4) }
         DispatchQueue.main.async {
@@ -530,29 +567,70 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard size != self.remote else { return }
             self.remote = size
             panel.contentAspectRatio = size
-            guard !panel.styleMask.contains(.fullScreen), panel.contentLayoutRect.size != size else { return }
+            guard !panel.styleMask.contains(.fullScreen) else { return }
+            guard !self.placed || panel.contentLayoutRect.size != size else { return }
             self.place(panel, size, first: !self.placed)
             self.placed = true
         }
     }
 
     /// Gives the window the size of the application, whole inside the screen: smaller with the same shape when the
-    /// application is larger than the room, centered the first time, and afterwards where the person put it.
+    /// application is larger than the room, centered the first time, and afterwards where the person put it. A window
+    /// that the person arranged the last time goes back to that place and width.
     func place(_ panel: NSWindow, _ size: NSSize, first: Bool) {
-        guard let room = (panel.screen ?? NSScreen.main)?.visibleFrame else { return panel.setContentSize(size) }
+        let last = arranged ? nil : lastPlace()
+        guard let room = last?.room ?? (panel.screen ?? NSScreen.main)?.visibleFrame else { return panel.setContentSize(size) }
+        placing = true
+        defer { placing = false }
         let bars = panel.frame.height - panel.contentLayoutRect.height
-        let scale = min(1, room.width / size.width, (room.height - bars) / size.height)
+        let scale = min(last.map { $0.frame.width / size.width } ?? 1, room.width / size.width, (room.height - bars) / size.height)
         let frame = NSSize(width: (size.width * scale).rounded(.down), height: (size.height * scale).rounded(.down) + bars)
         var origin = first
             ? NSPoint(x: room.midX - frame.width / 2, y: room.midY - frame.height / 2)
             : NSPoint(x: panel.frame.minX, y: panel.frame.maxY - frame.height)
+        if let last { origin = NSPoint(x: last.frame.minX, y: last.frame.maxY - frame.height) }
         origin.x = max(room.minX, min(origin.x, room.maxX - frame.width))
         origin.y = max(room.minY, min(origin.y, room.maxY - frame.height))
         panel.setFrame(NSRect(origin: origin, size: frame), display: true)
     }
 
+    /// The place of this window the last time, on a screen that is still there: enough of its title bar to take it by.
+    func lastPlace() -> (frame: NSRect, room: NSRect)? {
+        guard let kept, let data = try? Data(contentsOf: kept), data.count < 1024,
+              let sides = (try? JSONSerialization.jsonObject(with: data)) as? [Double], sides.count == 4,
+              sides.allSatisfy({ $0.isFinite && abs($0) < 100_000 }), sides[2] >= 100, sides[3] >= 100
+        else { return nil }
+        let frame = NSRect(x: sides[0], y: sides[1], width: sides[2], height: sides[3])
+        let bar = NSRect(x: frame.minX, y: frame.maxY - 28, width: frame.width, height: 28)
+        let rooms = NSScreen.screens.map(\.visibleFrame).filter { $0.intersection(bar).width >= 80 }
+        return rooms.max { $0.intersection(frame).width < $1.intersection(frame).width }.map { (frame, $0) }
+    }
+
+    func windowDidMove(_ notification: Notification) { keepPlace() }
+    func windowDidResize(_ notification: Notification) { keepPlace() }
+
+    /// Keeps the place that the person gives the window, once they stop moving it.
+    func keepPlace() {
+        guard let kept, placed, !placing, !fullScreen, let panel, !panel.isMiniaturized else { return }
+        arranged = true
+        keeping?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.fullScreen, !panel.isMiniaturized else { return }
+            let frame = panel.frame
+            guard let data = try? JSONSerialization.data(withJSONObject: [frame.minX, frame.minY, frame.width, frame.height].map(Double.init)) else { return }
+            do { try data.write(to: kept, options: .atomic) } catch { note("the place of the window was not kept") }
+        }
+        keeping = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { fullScreen = true }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreen = false }
     func windowDidEnterFullScreen(_ notification: Notification) { view.send?(["t": "window", "full": true]) }
-    func windowDidExitFullScreen(_ notification: Notification) { view.send?(["t": "window", "full": false]) }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        fullScreen = false
+        view.send?(["t": "window", "full": false])
+    }
 
     /// A frame is [captured ns u64][sent ns u64][flags u8][H.264 data]; the two times are for latency measures only.
     func decode(_ body: Data) {

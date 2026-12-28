@@ -181,6 +181,36 @@ impl Handler for Dispatcher {
     }
 }
 
+/// How long a window must have been open to open again after its connection is lost.
+const LIVED: Duration = Duration::from_secs(60);
+/// How long a lost window waits before the first try: a device that restarts Lazy Worker needs a moment.
+const COMES_BACK: Duration = Duration::from_secs(5);
+
+/// The bell says that a window that was open did not come back, and why.
+fn tell_not_back(app: &AppHandle, name: &str, bundle_id: &str, device: &Controlled, code: &str) {
+    let detail = match code {
+        "appMirrorNeedsShell" | "appNotFound" => code,
+        "useApplicationsNotAllowed" | "notPermitted" => "appUseNotAllowed",
+        "appMirrorUnsupported" => "appMirrorUnsupportedNote",
+        "appMirrorNotAllowed" => "appMirrorMissing",
+        _ => "appMirrorNotBackDetail",
+    };
+    // `name` is the device in the words of these codes.
+    let params = [("app", name), ("name", device.name.as_str()), (crate::inbox::ITEM_PARAM, bundle_id), ("detail", detail)];
+    crate::inbox::record(
+        app,
+        crate::inbox::NewEntry {
+            kind: crate::inbox::Kind::Info,
+            key: "appMirrorNotBack".into(),
+            params: params.into_iter().map(|(key, value)| (key.to_owned(), value.to_owned())).collect(),
+            route: Some(format!("device:{}", device.id)),
+            live: false,
+        },
+        crate::inbox::Alert::No,
+        crate::inbox::Repeat::Replace,
+    );
+}
+
 /// What the window of an application says until its first picture, in the language of the app, plus its idle auto-close setting.
 pub fn waiting_words(app: &AppHandle) -> crate::platform::MirrorWords {
     let (spanish, close_after) = app
@@ -451,8 +481,11 @@ struct Running {
     served: Arc<mirror::Served>,
     /// The applications of devices that startup Quick start opens. An error code when the file could not be opened.
     quick_apps: Result<mirror_quick::Marks, &'static str>,
-    /// What startup Quick start still has to open in this run of the app.
-    quick_pending: mirror_quick::Pending,
+    /// The applications whose windows are open here now, kept for the next launch. Only a person closing one takes it
+    /// out, so an update, a restart of this device or a crash brings them back.
+    open_apps: Result<Arc<mirror_quick::Marks>, &'static str>,
+    /// What opens by itself once its device answers.
+    quick_pending: Arc<mirror_quick::Pending>,
     /// Holds the system's side links while an application is shown, when the person asked for it.
     smooth: std::sync::OnceLock<Arc<Smooth>>,
     /// The screen listener of each device this Mac controls, while a screen of it is open.
@@ -474,6 +507,13 @@ struct Running {
 }
 
 impl Running {
+    /// This window does not open again at the next launch.
+    fn not_open(&self, id: &str, bundle_id: &str) {
+        if let Ok(open) = &self.open_apps {
+            let _ = open.set(id, bundle_id, false, |_| true);
+        }
+    }
+
     /// A mirror started or ended here: the side links follow.
     fn mirrors_changed(&self) {
         if let Some(smooth) = self.smooth.get() {
@@ -769,7 +809,8 @@ impl Service {
             mirrors: Arc::default(),
             served: Arc::default(),
             quick_apps: mirror_quick::Marks::open(layout.mirror_quick_file()),
-            quick_pending: mirror_quick::Pending::default(),
+            open_apps: mirror_quick::Marks::open(layout.mirror_open_file()).map(Arc::new),
+            quick_pending: Arc::default(),
             smooth: std::sync::OnceLock::new(),
             screens: Mutex::default(),
             tailnet_asked: Mutex::default(),
@@ -1766,15 +1807,32 @@ impl Service {
         let mirror::Connected { live, splice } = mirror::connect(stream, id, bundle_id, &title, waiting, &*viewer)?;
         running.mirrors.insert(live.clone(), waiting.close_after_minutes);
         running.mirrors_changed();
+        let opened = Instant::now();
+        running.quick_pending.forget(id, Some(bundle_id));
+        let open = running.open_apps.as_ref().ok().cloned();
+        if let Some(open) = &open {
+            let _ = open.set(id, bundle_id, true, |id| self.device(id).is_some());
+        }
         let entry = |request: &str, outcome: &str| Entry::new(Some(id), Some(&device.name), request, outcome).with_detail(bundle_id);
         let _ = running.log.append(&entry("appMirrorStart", "ok"));
         changed();
         let (log, mirrors, shown) = (running.log.clone(), running.mirrors.clone(), live.clone());
         let (name, ends, peer, bundle) = (device.name.clone(), splice.ends.clone(), id.to_owned(), bundle_id.to_owned());
         let smooth = running.smooth.get().cloned();
+        let pending = running.quick_pending.clone();
         let spawned = std::thread::Builder::new().name("app-mirror".into()).spawn(move || {
             mirror::run(splice);
-            mirrors.remove(&shown);
+            // One that is not listed any more was ended by the app: it quits, or the person asked for it.
+            if mirrors.remove(&shown) {
+                let mark = mirror_quick::Mark { id: peer.clone(), bundle_id: bundle.clone() };
+                match ends.end_kind() {
+                    mirror::MirrorEnd::Closed => drop(open.map(|open| open.set(&peer, &bundle, false, |_| true))),
+                    // One that is lost again and again waits for the next launch.
+                    mirror::MirrorEnd::Lost if opened.elapsed() >= LIVED => pending.add(&mark, COMES_BACK),
+                    mirror::MirrorEnd::Gone => pending.ended(&mark),
+                    mirror::MirrorEnd::Lost | mirror::MirrorEnd::Other => {}
+                }
+            }
             if let Some(smooth) = smooth {
                 smooth.recompute();
             }
@@ -1839,49 +1897,92 @@ impl Service {
         }
     }
 
-    /// Startup Quick start: takes the marks of this launch. Each device with marks is opened once, when it first
-    /// answers in this run of the app (`open_quick_applications`).
-    pub fn arm_quick_applications(&self) {
-        if let Ok(running) = self.running() {
-            if let Ok(marks) = &running.quick_apps {
-                running.quick_pending.arm(&marks.list());
-            }
+    /// Takes what opens by itself in this launch: the windows that were open when the app ended, and with `quick` the
+    /// marks of startup Quick start. Each opens when its device first answers (`open_quick_applications`).
+    pub fn arm_applications(&self, quick: bool) {
+        let Ok(running) = self.running() else { return };
+        let mut marks = running.open_apps.as_ref().map(|open| open.list()).unwrap_or_default();
+        if quick {
+            let more = running.quick_apps.as_ref().map(mirror_quick::Marks::list).unwrap_or_default();
+            marks.extend(more.into_iter().filter(|mark| !marks.contains(mark)).collect::<Vec<_>>());
+        }
+        running.quick_pending.arm(&marks);
+    }
+
+    /// The person quits the app, which closes its windows for good.
+    pub fn forget_open_applications(&self) {
+        if let Some(open) = self.running().ok().and_then(|running| running.open_apps.as_ref().ok()) {
+            let _ = open.clear();
         }
     }
 
-    /// Opens the marked applications of each device that answers now and was not opened in this run. For
-    /// `mirror_quick::LOOK_FOR` after launch it starts the reach checks of the devices that wait, and of those
-    /// only (they never run on their own while nothing looks at the list); later a device opens when something
-    /// else finds that it answers. Each device opens on a thread of its own, because an application may need time
-    /// to open there. A failure goes to the log; nothing is shown.
+    /// Opens the applications that wait of each device that answers now, each device on a thread of its own, because an
+    /// application may need time to open there.
     fn open_quick_applications(&self, app: &AppHandle) {
-        let Ok(running) = self.running() else { return };
-        let Ok(store) = &running.controlled else { return };
-        if !running.quick_pending.waiting() {
-            return;
-        }
-        if running.quick_pending.looking(mirror_quick::LOOK_FOR) {
-            let waiting: Vec<Controlled> = running.quick_pending.devices().iter().filter_map(|id| store.get(id)).collect();
-            store.online(&waiting);
-        }
-        let answers = |id: &str| running.clients.connected(id) || (store.known_online(id) && store.refusal(id).is_none());
-        for (id, bundles) in running.quick_pending.take(answers, |id| store.get(id).is_some()) {
+        for (id, bundles) in self.take_waiting() {
             let handle = app.clone();
             let _ = std::thread::Builder::new().name("app-mirror-quick".into()).spawn(move || {
                 let Some(service) = handle.try_state::<Service>() else { return };
                 let Some(system) = handle.try_state::<crate::platform::System>() else { return };
-                let name = service.device(&id).map(|device| device.name);
+                let notify = handle.clone();
+                let changed: Arc<dyn Fn() + Send + Sync> =
+                    Arc::new(move || drop(tauri::Emitter::emit_to(&notify, "main", mirror::CHANGED_EVENT, ())));
                 for bundle_id in bundles {
-                    let notify = handle.clone();
-                    let changed: Arc<dyn Fn() + Send + Sync> =
-                        Arc::new(move || drop(tauri::Emitter::emit_to(&notify, "main", mirror::CHANGED_EVENT, ())));
-                    let outcome = service.use_application(&id, &bundle_id, system.app_mirror.clone(), waiting_words(&handle), changed);
-                    if let (Err(code), Ok(running)) = (outcome, service.running()) {
-                        let _ = running.log.append(&Entry::new(Some(&id), name.as_deref(), "appMirrorQuickStart", code).with_detail(&bundle_id));
+                    let not_back = service.open_waiting(&id, &bundle_id, system.app_mirror.clone(), waiting_words(&handle), changed.clone());
+                    if let Some((code, device)) = not_back.and_then(|code| Some((code, service.device(&id)?))) {
+                        tell_not_back(&handle, &service.application_name(&device, &bundle_id), &bundle_id, &device, code);
                     }
                 }
             });
         }
+    }
+
+    /// The applications that wait (`mirror_quick::Pending`) of each device that answers now. For
+    /// `mirror_quick::LOOK_FOR` it starts the reach checks of the devices that wait, and of those
+    /// only (they never run on their own while nothing looks at the list); later a device opens when something
+    /// else finds that it answers.
+    fn take_waiting(&self) -> Vec<(String, Vec<String>)> {
+        let Ok(running) = self.running() else { return Vec::new() };
+        let Ok(store) = &running.controlled else { return Vec::new() };
+        if !running.quick_pending.waiting() {
+            return Vec::new();
+        }
+        if running.quick_pending.looking(mirror_quick::LOOK_FOR) {
+            let waiting: Vec<Controlled> = running.quick_pending.devices().iter().filter_map(|id| store.get(id)).collect();
+            let answers: std::collections::HashMap<_, _> = waiting.iter().map(|device| device.id.clone()).zip(store.online(&waiting)).collect();
+            for over in running.quick_pending.settle(|id| answers.get(id).copied().flatten()) {
+                running.not_open(&over.id, &over.bundle_id);
+            }
+        }
+        let answers = |id: &str| running.clients.connected(id) || (store.known_online(id) && store.refusal(id).is_none());
+        running.quick_pending.take(answers, |id| store.get(id).is_some())
+    }
+
+    /// Opens one application that waited. A failure of a mark goes to the log. A window that was open is tried again
+    /// while time can help (`mirror_quick::retry`), and this gives why when it does not come back.
+    fn open_waiting(
+        &self,
+        id: &str,
+        bundle_id: &str,
+        viewer: Arc<dyn crate::platform::AppMirror>,
+        mut words: crate::platform::MirrorWords,
+        changed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<&'static str> {
+        let running = self.running().ok()?;
+        let mark = mirror_quick::Mark { id: id.to_owned(), bundle_id: bundle_id.to_owned() };
+        let was_open = running.open_apps.as_ref().is_ok_and(|open| open.has(&mark));
+        words.quiet = was_open;
+        let code = self.use_application(id, bundle_id, viewer, words, changed).err()?;
+        if was_open {
+            if let mirror_quick::Retry::After(pause) = mirror_quick::retry(code, running.quick_pending.looking(mirror_quick::LOOK_FOR)) {
+                running.quick_pending.again(&mark, pause);
+                return None;
+            }
+            running.not_open(id, bundle_id);
+        }
+        let name = self.device(id).map(|device| device.name);
+        let _ = running.log.append(&Entry::new(Some(id), name.as_deref(), "appMirrorQuickStart", code).with_detail(bundle_id));
+        was_open.then_some(code)
     }
 
     /// The person chose to hold the side links while an application is shown, or not.
@@ -1900,6 +2001,8 @@ impl Service {
     pub fn end_app_mirror(&self, id: &str, bundle_id: &str) -> Result<(), &'static str> {
         DeviceId::parse(id)?;
         let running = self.running()?;
+        running.not_open(id, bundle_id);
+        running.quick_pending.forget(id, Some(bundle_id));
         running.mirrors.end(id, bundle_id);
         running.mirrors_changed();
         Ok(())
@@ -2093,9 +2196,10 @@ impl Service {
         Self::end_screens(running, Some(id));
         running.mirrors.end_all(Some(id));
         running.mirrors_changed();
-        if let Ok(marks) = &running.quick_apps {
+        for marks in [running.quick_apps.as_ref().ok(), running.open_apps.as_deref().ok()].into_iter().flatten() {
             let _ = marks.drop_device(id);
         }
+        running.quick_pending.forget(id, None);
         if let Some(streams) = &running.device_streams {
             streams.cut(id);
         }

@@ -302,7 +302,7 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     /// A window that was minimized or hidden from the mirror comes back, because nobody could bring it back from here.
     func watchApp() {
         guard live else { return }
-        if kill(pid, 0) != 0, errno == ESRCH { finish("the application quit") }
+        if kill(pid, 0) != 0, errno == ESRCH { finish("the application quit", reason: .over) }
         // While the person here has the window, what they hide, minimize, close or take to another Space is theirs:
         // a resume finds the window again (`takeAgain`), and only then does one that is gone end the mirror.
         if paused {
@@ -342,7 +342,7 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             return
         }
         goneTicks += 1
-        if goneTicks >= 12 { finish("the application has no window any more") }
+        if goneTicks >= 12 { finish("the application has no window any more", reason: .over) }
     }
 
     /// What the Dock there shows on the application's icon goes to the viewer, which shows it on its own icon.
@@ -375,7 +375,8 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     /// The name and icon of the app and the name of this device, for the mirror's title bar.
     func info() {
         let app = NSRunningApplication(processIdentifier: pid)
-        let about: [String: Any] = ["name": app?.localizedName ?? "", "device": Foundation.Host.current().localizedName ?? ""]
+        // `why`: this version says when the application is over, so an end with no reason is a lost connection.
+        let about: [String: Any] = ["name": app?.localizedName ?? "", "device": Foundation.Host.current().localizedName ?? "", "why": true]
         guard let json = try? JSONSerialization.data(withJSONObject: about) else { return }
         var body = be(UInt32(json.count))
         body.append(json)
