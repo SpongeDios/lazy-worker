@@ -255,13 +255,14 @@ struct Linked {
 
 fn link_to(setup: &Setup, id: &str, name: crate::remote::stream::StreamName) -> Linked {
     let (ours, theirs) = LocalStream::pair().unwrap();
+    // Before the helper runs: a refused link closes its end at once, and macOS then refuses the option.
+    ours.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let output = crate::remote::wire::Output::new(theirs.try_clone().unwrap());
     let (socket, peer) = (setup.socket.clone(), DeviceId::parse(id).unwrap());
     let (done, code) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let _ = done.send(helper::stream_session(&socket, &peer, &name, theirs, &output));
     });
-    ours.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
     while (&ours).read(&mut byte).is_ok_and(|read| read == 1) {
