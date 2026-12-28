@@ -330,9 +330,10 @@
   background: transparent;
   color: inherit;
   text-align: start;
-  transition: background-color var(--motion-fast) ease;
+  transition: background-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
 }
-.lib-row:hover, .lib-table-line:hover > .lib-row { background: var(--glass); }
+/* The words start at the edge of the row, so the wash of the pointer goes 8px past each side. */
+.lib-row:hover, .lib-table-line:hover > .lib-row { background: var(--glass); box-shadow: -8px 0 0 var(--glass), 8px 0 0 var(--glass); }
 .lib-row-text { display: grid; gap: 2px; min-width: 0; }
 .lib-row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-l); font-weight: 700; }
 .lib-row-when { font-weight: 500; color: var(--secondary); }

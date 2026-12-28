@@ -89,6 +89,11 @@ export function mountKnownVoices(host: Host) {
       await load();
       dialog.open(from, document.getElementById("meetings-voices-close") ?? undefined);
     },
+    /** The vault locked: no name stays on the page. */
+    close(): void {
+      voices = [];
+      if (dialog.isOpen()) dialog.close();
+    },
     retranslate(): void {
       const title = document.getElementById("meetings-voices-title");
       if (title) setText(title, t("meetingsKnownVoices"));

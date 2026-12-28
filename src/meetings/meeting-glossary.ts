@@ -2,7 +2,7 @@ import { desktop } from "../bridge/desktop";
 import { fill, h, labels, note as makeNote } from "../ui/dom";
 import { actionButton, iconButton, settingRow } from "../ui/ui";
 import { messages, type Message } from "../i18n/messages";
-import { durations, reducedMotion, still } from "../ui/motion";
+import { durations, only, reducedMotion, still } from "../ui/motion";
 
 /**
  * "Palabras de tus reuniones" (Ajustes > General): the words that the person adds (names, products, terms) which their
@@ -15,6 +15,8 @@ type Host = {
   refreshIcons(): void;
   fail(error: unknown): void;
   enabled(): boolean;
+  /** Opens the vault, explained first. False when the person declines. */
+  openVault(from: HTMLElement): Promise<boolean>;
 };
 
 /** As `glossary::MAX_WORDS` and `MAX_WORD_CHARS` of the app. */
@@ -34,7 +36,12 @@ export function mountGlossary(host: Host) {
   const note = bind(h("span", { class: "setting-note" }), "meetingsGlossaryNote");
   const input = h("input", { type: "text", class: "meetings-glossary-input", maxlength: String(MAX_WORD_CHARS), spellcheck: "false", autocomplete: "off", "aria-labelledby": "meetings-glossary-label" });
   const add = actionButton({ icon: "plus", label: bind(h("span"), "meetingsGlossaryAddButton") });
-  const row = settingRow({ icon: "message-square-text", label, note, class: "meetings-row meetings-glossary-row", control: h("span", { class: "meetings-end" }, input, add) });
+  // While the vault is locked the row has one control: the one that opens it.
+  const unlock = actionButton({
+    icon: "lock-keyhole-open", label: bind(h("span"), "libUnlock"), attributes: { hidden: true },
+    onClick: () => void host.openVault(unlock).catch((error: unknown) => host.fail(error)),
+  });
+  const row = settingRow({ icon: "message-square-text", label, note, class: "meetings-row meetings-glossary-row", control: h("span", { class: "meetings-end" }, input, add, unlock) });
   const chips = h("div", { class: "meetings-glossary-chips", role: "list" });
   const empty = makeNote();
   const root = h("div", { class: "meetings-glossary" }, row, h("div", { class: "meetings-glossary-body" }, chips, empty.root));
@@ -80,6 +87,8 @@ export function mountGlossary(host: Host) {
   function render(): void {
     const ready = host.enabled() && words !== undefined && !saving;
     const full = (words?.length ?? 0) >= MAX_WORDS;
+    only([input, add, unlock], blocked === "meetingsLocked" ? [unlock] : [input, add]);
+    unlock.disabled = !host.enabled();
     input.disabled = !ready || full;
     add.disabled = !ready || full || input.value.trim() === "";
     input.placeholder = full ? fill(t("meetingsGlossaryFull"), { n: MAX_WORDS }) : t("meetingsGlossaryAdd");
@@ -125,6 +134,8 @@ export function mountGlossary(host: Host) {
         blocked = undefined;
       } catch (error) {
         blocked = typeof error === "string" ? error : "meetingsLocked";
+        words = undefined;
+        input.value = "";
       }
       render();
     },

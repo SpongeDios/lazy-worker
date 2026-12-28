@@ -110,9 +110,9 @@ export function mountHome(host: HomeHost): { render: (translate: Translate) => v
       if (recordButton) setHidden(recordButton, state.recording !== null || !state.supported);
       if (!state.supported) { meetingsGap = "unsupported"; meetings = undefined; }
       // Reading an empty vault would make it; the library makes it with the first meeting.
-      else if (!state.vault.exists) { meetingsGap = "none"; meetings = []; }
+      else if (!state.vault.exists) { meetingsGap = "none"; meetings = []; syncMeetingFavorites([], readAt); return; }
       else if (state.vault.locked) { meetingsGap = "locked"; meetings = undefined; }
-      if (state.vault.locked || !state.vault.exists || !state.supported) clearMeetingFavorites();
+      if (state.vault.locked || !state.supported) clearMeetingFavorites();
       else if (view.hidden) { meetingsGap = undefined; meetings = undefined; }
       else {
         const items = (await desktop.listMeetings()).meetings;

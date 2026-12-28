@@ -210,6 +210,45 @@ fn the_vault_locks_when_the_screen_locks_or_after_the_idle_time_but_not_during_a
 }
 
 #[test]
+fn a_vault_with_no_lock_opens_by_itself_after_a_launch() {
+    let mut f = Fixture::new("by-itself");
+    f.vault.open_by_itself();
+    assert!(!f.vault.state().exists, "it never makes a vault");
+    f.vault.unlock(false).unwrap();
+    f.restart();
+    assert!(f.vault.state().locked);
+    f.vault.open_by_itself();
+    assert!(!f.vault.state().locked);
+
+    // Open for a recording only, and then the lock is turned off.
+    f.vault.lock();
+    let recording = f.vault.recording();
+    f.vault.unlock_to_record(true).unwrap();
+    assert!(f.vault.state().locked);
+    f.vault.open_by_itself();
+    assert!(!f.vault.state().locked);
+    drop(recording);
+}
+
+#[test]
+fn a_vault_that_cannot_open_by_itself_waits_for_the_person() {
+    let mut f = Fixture::new("by-itself-fails");
+    f.vault.unlock(false).unwrap();
+    f.restart();
+    let key = f.secrets.get(KEY_NAME).unwrap().unwrap();
+    f.secrets.delete(KEY_NAME).unwrap();
+    f.vault.open_by_itself();
+    assert!(f.vault.state().locked);
+    f.secrets.set(KEY_NAME, &key).unwrap();
+    f.vault.open_by_itself();
+    assert!(f.vault.state().locked, "it is not tried again at every read");
+    f.vault.unlock(false).unwrap();
+    f.vault.lock();
+    f.vault.open_by_itself();
+    assert!(!f.vault.state().locked, "once the person opened it, it opens by itself again");
+}
+
+#[test]
 fn old_transcripts_go_after_the_time_the_person_chose_and_the_summary_stays() {
     let f = Fixture::new("retention");
     assert!(!f.vault.expire(Retention::Days7, 1_000_000_000), "a locked vault is never opened by it");

@@ -14,6 +14,7 @@ import { previewQuery } from "./base";
 import { previewGate } from "./gate";
 import { type Language, messages } from "../../i18n/messages";
 import { loadPreviewPreferences, savePreview } from "./preferences";
+import { recordNotification } from "./system";
 import type { MeetingSource } from "../meeting-types";
 import type { MeetingSpeakerTarget } from "../desktop";
 import { sampleSegments, sampleSummary, sampleVoices } from "../meeting-sample";
@@ -125,6 +126,8 @@ export async function refreshMeetingPlanUsage(): Promise<MeetingsPlans> {
 
 export async function saveMeetingsSettings(settings: MeetingsSettings): Promise<void> {
   previewGate("saveMeetingsSettings");
+  // As the app does: the lock is not turned off while the vault is locked.
+  if (previewLocked && loadPreviewPreferences().meetings.requireTouchId && !settings.requireTouchId) throw "meetingsLocked";
   savePreview(current => ({ ...current, meetings: settings }));
 }
 
@@ -180,6 +183,7 @@ export async function joinMeetings(id: string, other: string): Promise<void> {
 
 export async function getMeetingsState(): Promise<MeetingsState> {
   const reason = previewMeetingReason();
+  if (!previewKeyMissing && !loadPreviewPreferences().meetings.requireTouchId) previewLocked = false;
   return {
     supported: reason === null, reason, detecting: previewStatus("meetings").mode !== "off",
     recording: previewRecording === undefined ? null : {
@@ -482,6 +486,18 @@ export async function unlockMeetings(): Promise<void> {
   // `?meetings=key-missing` is a vault whose key is gone from the Keychain: only the recovery phrase opens it.
   if (previewKeyMissing) throw "vaultKeyMissing";
   previewLocked = false;
+  // `&lock-older` is a device whose lock an older version turned on: the first unlock turns it off and says so.
+  if (!previewLockOlder) return;
+  previewLockOlder = false;
+  savePreview(current => ({ ...current, meetings: { ...current.meetings, requireTouchId: false } }));
+  previewLockOff?.();
+  await recordNotification("info", "meetingsLockOff", { detail: "meetingsLockOffDetail" }, "meetings:privacy");
+}
+
+let previewLockOlder = previewQuery.has("lock-older");
+let previewLockOff: (() => void) | undefined;
+export function onMeetingsLockOff(off: () => void): void {
+  previewLockOff = off;
 }
 
 export async function lockMeetings(): Promise<void> {
@@ -547,6 +563,7 @@ export async function exportMeeting(): Promise<boolean> {
 }
 
 export async function listMeetingVoices(): Promise<MeetingVoice[]> {
+  if (previewLocked) throw "meetingsLocked";
   return previewKnownVoices.map(voice => ({ ...voice }));
 }
 
@@ -563,6 +580,7 @@ export async function deleteMeetingVoice(id: string): Promise<void> {
 }
 
 export async function getMyMeetingVoice(): Promise<boolean> {
+  if (previewLocked) throw "meetingsLocked";
   return previewMyVoice.enrolled;
 }
 
@@ -651,6 +669,7 @@ export async function deleteMyMeetingVoice(): Promise<void> {
 }
 
 export async function getMeetingGlossary(): Promise<string[]> {
+  if (previewLocked) throw "meetingsLocked";
   return [...previewGlossary];
 }
 

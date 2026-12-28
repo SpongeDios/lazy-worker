@@ -14,6 +14,7 @@ export type RouterHost = {
   showPermissions(peer: string, focus?: "files" | "shell"): void;
   showMeetingsDownloads(): void;
   showMeetingsSummaries(): void;
+  showMeetingsPrivacy(): void;
   showMeetingsModels(role: "format" | "summary" | "slides"): void;
   selectSettings(tab: "general" | "notifications" | "permissions" | "about"): void;
   /** Opens Help, at an article when given. */
@@ -234,6 +235,12 @@ export function createRouter(host: RouterHost) {
     if (route === "meetings:summaries" && !host.remote) {
       host.openView("meetings");
       window.setTimeout(() => host.showMeetingsSummaries(), 320);
+      return;
+    }
+    // `meetings:privacy` opens the settings of Meetings on who can open them.
+    if (route === "meetings:privacy" && !host.remote) {
+      host.openView("meetings");
+      window.setTimeout(() => host.showMeetingsPrivacy(), 320);
       return;
     }
     // `meetings:models-<job>` opens the AI models page on that job, where its model is chosen.

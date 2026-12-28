@@ -116,6 +116,11 @@ export const systemBridge = {
   async onStoppedHiding(stopped: () => void): Promise<void> {
     if (native) await listen("stopped-hiding", stopped);
   },
+  /** Meetings turned "Ask for Touch ID" off by itself, once, after an unlock (an older version had turned it on). */
+  async onMeetingsLockOff(off: () => void): Promise<void> {
+    if (native) await listen("meetings-lock-off", off);
+    else preview.meetings.onMeetingsLockOff(off);
+  },
   async saveNotifications(settings: NotificationSettings): Promise<void> {
     if (native) return call("setNotificationPreferences", settings);
     return preview.preferences.saveNotifications(settings);

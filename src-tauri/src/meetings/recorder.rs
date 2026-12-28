@@ -1173,7 +1173,15 @@ impl Engine {
 
     /// Looks after the question that waits, or asks the next one.
     fn settle_offer(&mut self, now: Instant) {
-        let offer = self.recorder.shared.lock().unwrap().offer;
+        let offer = {
+            let shared = self.recorder.shared.lock().unwrap();
+            // The person just started a recording, and its `Control::Capture` is on the way: that one takes the place of the
+            // question, so a count that ends in between never records over it.
+            if shared.recording.is_some() && self.live.is_none() {
+                return;
+            }
+            shared.offer
+        };
         if let Some(offer) = offer {
             if !self.book.sounds(offer.call.key) {
                 self.withdraw();

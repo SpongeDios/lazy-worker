@@ -108,6 +108,11 @@ fn banner(entry: &Entry, spanish: bool) -> Option<(String, String)> {
         } else {
             ("Lazy Worker updates in 1 min".into(), "The app restarts, not the device.".into())
         }),
+        "meetingsLockOff" => Some(if spanish {
+            ("Reuniones ya se abre sin preguntar".into(), "Siguen cifradas. Haz clic si otras personas usan este dispositivo.".into())
+        } else {
+            ("Meetings now opens without asking".into(), "They stay encrypted. Click if other people use this device.".into())
+        }),
         // The device name and the text came from another device. A banner shows them as plain text.
         "mailboxText" => Some((param("device").to_owned(), param("item").to_owned())),
         // A secret never shows what it holds: only who sent it.

@@ -449,10 +449,7 @@ fn id(id: &str) -> Result<(), &'static str> {
 pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Value, &'static str> {
     use Request::*;
     {
-        let (vault, settings) = vault_of(controller)?;
-        if vault.shut() && !settings.require_touch_id {
-            vault.unlock(false)?;
-        }
+        let vault = readable(controller)?;
         let recorder = controller.lock().map_err(|_| "workerUnavailable")?.meetings.recorder();
         if vault.shut() && !passes_shut(&request, recorder.recording().map(|recording| recording.id).as_deref()) {
             return Err(vault::LOCKED);
@@ -462,6 +459,8 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         GetMeetingsState => json(controller.lock().map_err(|_| "workerUnavailable")?.meetings.state()),
         SaveMeetingsSettings { mut settings } => {
             settings.validate()?;
+            let (vault, current) = vault_of(controller)?;
+            keeps_lock(&vault, &current, &settings)?;
             // Only base criteria that differ from ours are kept.
             settings.organize_criteria = settings.organize_criteria.take().and_then(organize::reorganize::clean_criteria);
             let resume = (settings.summaries_enabled && settings.summary.engine != settings::Engine::Unset)
@@ -571,34 +570,29 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         UpdateMeetingSummary { id: meeting } => {
             id(&meeting)?;
             let summaries = controller.lock().map_err(|_| "workerUnavailable")?.meetings.summaries();
-            readable(controller)?;
             summaries.update(&meeting)?;
             Ok(Value::Null)
         }
         RegenerateMeetingSummary { id: meeting, engine, model, effort } => {
             id(&meeting)?;
             let (summaries, profile) = run_profile(controller, engine, model, effort)?;
-            readable(controller)?;
             summaries.regenerate(&meeting, profile)?;
             Ok(Value::Null)
         }
         TryMeetingSummary { id: meeting, engine, model, effort } => {
             id(&meeting)?;
             let (summaries, profile) = run_profile(controller, engine, model, effort)?;
-            readable(controller)?;
             summaries.try_summary(&meeting, profile)?;
             Ok(Value::Null)
         }
         GetMeetingTrial { id: meeting } => {
             id(&meeting)?;
             let summaries = controller.lock().map_err(|_| "workerUnavailable")?.meetings.summaries();
-            readable(controller)?;
             json(summaries.trial(&meeting))
         }
         KeepMeetingTrial { id: meeting } => {
             id(&meeting)?;
             let summaries = controller.lock().map_err(|_| "workerUnavailable")?.meetings.summaries();
-            readable(controller)?;
             summaries.keep_trial(&meeting)?;
             Ok(Value::Null)
         }
@@ -611,16 +605,15 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         ProcessMeetingAgain { id: meeting, engine, model, effort, summary, classify, title } => {
             id(&meeting)?;
             let (summaries, profile) = run_profile(controller, engine, model, effort)?;
-            readable(controller)?;
             let redo = summary::Redo { summary: summary.unwrap_or(true), classify: classify.unwrap_or(true), title: title.unwrap_or(true) };
             summaries.process_again_with(&meeting, profile, redo)?;
             Ok(Value::Null)
         }
-        GetMeetingOrganization => json(readable(controller)?.organization_view()?),
+        GetMeetingOrganization => json(made(controller)?.organization_view()?),
         OrganizeMeetings { op } => {
             op.validate()?;
             let organizer = controller.lock().map_err(|_| "workerUnavailable")?.meetings.summaries().organizer();
-            let reply = readable(controller)?.organize(&op)?;
+            let reply = made(controller)?.organize(&op)?;
             // A type that the person named gets its other language from the engine, once, in the background.
             if let Some((key, typed, language)) = reply.translate.clone() {
                 organizer.translate_kind(key, typed, language);
@@ -630,7 +623,6 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         ReorganizeMeetings { step } => {
             step.validate()?;
             let organizer = controller.lock().map_err(|_| "workerUnavailable")?.meetings.summaries().organizer();
-            readable(controller)?;
             organizer.reorganize(&step)
         }
         DownloadMeetingModel { model } => {
@@ -655,7 +647,7 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         UnlockMeetings => {
             let (vault, settings) = vault_of(controller)?;
             vault.unlock(settings.require_touch_id)?;
-            Ok(Value::Null)
+            json(settle_lock(controller))
         }
         LockMeetings => {
             vault_of(controller)?.0.lock_if_idle()?;
@@ -671,11 +663,13 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
                 return Err("badRequest");
             }
             vault_of(controller)?.0.recover(&phrase)?;
-            Ok(Value::Null)
+            json(settle_lock(controller))
         }
         // The library.
         ListMeetings { filter } => {
-            let mut library = readable(controller)?.list(&filter)?;
+            let vault = vault_of(controller)?.0;
+            // No vault yet: there is nothing to unlock, also for a device that reads this one.
+            let mut library = if vault.state().exists { vault.list(&filter)? } else { model::Library::default() };
             let live = hidden_from(remote, controller)?;
             library.meetings.retain(|item| !live.contains(&item.id));
             json(library)
@@ -684,8 +678,7 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         SearchMeetings { query, filter } => {
             text(&query)?;
             let search = controller.lock().map_err(|_| "workerUnavailable")?.meetings.search();
-            readable(controller)?;
-            let mut answer = search.search(&query, &filter)?;
+            let mut answer = if vault_of(controller)?.0.state().exists { search.search(&query, &filter)? } else { search::Answer::default() };
             let live = hidden_from(remote, controller)?;
             answer.hits.retain(|hit| !live.contains(&hit.item.id));
             json(answer)
@@ -693,27 +686,27 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         GetMeeting { id: meeting } => {
             id(&meeting)?;
             refuse_live(&hidden_from(remote, controller)?, &meeting)?;
-            json(readable(controller)?.read(&meeting)?)
+            json(vault_of(controller)?.0.read(&meeting)?)
         }
         UpdateMeeting { id: meeting, change } => {
             id(&meeting)?;
             change.validate()?;
-            readable(controller)?.update(&meeting, &change)?;
+            vault_of(controller)?.0.update(&meeting, &change)?;
             Ok(Value::Null)
         }
         DeleteMeeting { id: meeting } => {
             id(&meeting)?;
-            readable(controller)?.delete(&meeting)?;
+            vault_of(controller)?.0.delete(&meeting)?;
             Ok(Value::Null)
         }
         KeepOnlyMeetingSummary { id: meeting } => {
             id(&meeting)?;
-            keep_only_summary(&*readable(controller)?, &meeting)?;
+            keep_only_summary(&vault_of(controller)?.0, &meeting)?;
             Ok(Value::Null)
         }
         SplitMeeting { id: meeting, segment } => {
             id(&meeting)?;
-            let vault = readable(controller)?;
+            let vault = vault_of(controller)?.0;
             let second = vault.split(&meeting, segment)?;
             settle_parts(controller, &[&meeting, &second])?;
             json(second)
@@ -721,7 +714,7 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         JoinMeetings { id: meeting, other } => {
             id(&meeting)?;
             id(&other)?;
-            let vault = readable(controller)?;
+            let vault = vault_of(controller)?.0;
             // With no engine nothing writes the summary of the whole again: what the other one said goes to the notes.
             let (language, unset) = {
                 let preferences = controller.lock().map_err(|_| "workerUnavailable")?.activity.preferences();
@@ -736,12 +729,12 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         }
         SaveMeetingFolders { folders } => {
             model::Folder::validate_tree(&folders)?;
-            readable(controller)?.put_folders(folders)?;
+            vault_of(controller)?.0.put_folders(folders)?;
             Ok(Value::Null)
         }
         CopyMeeting { id: meeting, language, part } => {
             id(&meeting)?;
-            let vault = readable(controller)?;
+            let vault = vault_of(controller)?.0;
             let meeting = vault.read(&meeting)?;
             let me = owner_name(controller);
             crate::clipboard::write_concealed(&match part {
@@ -753,21 +746,18 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         // Voices: the known ones that later meetings recognize, and the names of one meeting.
         ListMeetingVoices => {
             let naming = naming_of(controller)?;
-            readable(controller)?;
             json(naming.known()?)
         }
         RenameMeetingVoice { id: voice, name } => {
             id(&voice)?;
             text(&name)?;
             let naming = naming_of(controller)?;
-            readable(controller)?;
             naming.rename_known(&voice, &name)?;
             Ok(Value::Null)
         }
         DeleteMeetingVoice { id: voice } => {
             id(&voice)?;
             let naming = naming_of(controller)?;
-            readable(controller)?;
             naming.delete_known(&voice)?;
             Ok(Value::Null)
         }
@@ -775,7 +765,6 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
             id(&meeting)?;
             id(&voice)?;
             let naming = naming_of(controller)?;
-            readable(controller)?;
             json(naming.assign(&meeting, &voice, target)?)
         }
         NameMeetingSpeaker { meeting, voice, name } => {
@@ -783,18 +772,19 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
             id(&voice)?;
             text(&name)?;
             let naming = naming_of(controller)?;
-            readable(controller)?;
             json(naming.name(&meeting, &voice, &name)?)
         }
         RejectMeetingName { meeting, voice } => {
             id(&meeting)?;
             id(&voice)?;
             let naming = naming_of(controller)?;
-            readable(controller)?;
             json(naming.reject(&meeting, &voice)?)
         }
         // "Tu voz": whether a voiceprint is kept, the reading, and its removal. The voiceprint itself is never answered.
-        GetMyMeetingVoice => json(serde_json::json!({ "enrolled": readable(controller)?.owner_voice()?.is_some() })),
+        GetMyMeetingVoice => {
+            let vault = vault_of(controller)?.0;
+            json(serde_json::json!({ "enrolled": vault.state().exists && vault.owner_voice()?.is_some() }))
+        }
         ListMyMeetingVoiceInputs => {
             let (voice, recorder) = {
                 let tools = controller.lock().map_err(|_| "workerUnavailable")?;
@@ -858,7 +848,7 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
             if test {
                 voice.open_test(device, language, engine)?;
             } else {
-                if readable(controller)?.state().locked {
+                if vault_of(controller)?.0.state().locked {
                     return Err(vault::LOCKED);
                 }
                 voice.open(device, language, engine)?;
@@ -879,14 +869,17 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
             Ok(Value::Null)
         }
         DeleteMyMeetingVoice => {
-            readable(controller)?.delete_owner_voice()?;
+            vault_of(controller)?.0.delete_owner_voice()?;
             Ok(Value::Null)
         }
         // "Palabras de tus reuniones": the words that help the model write what it hears.
-        GetMeetingGlossary => json(readable(controller)?.glossary()?),
+        GetMeetingGlossary => {
+            let vault = vault_of(controller)?.0;
+            json(if vault.state().exists { vault.glossary()? } else { Vec::new() })
+        }
         SaveMeetingGlossary { words } => {
             let words = glossary::clean(&words)?;
-            readable(controller)?.put_glossary(&words)?;
+            made(controller)?.put_glossary(&words)?;
             json(words)
         }
         _ => Err("badRequest"),
@@ -1010,14 +1003,42 @@ fn vault_of(controller: &Controller) -> Result<(Arc<Vault>, Settings), &'static 
     Ok((tools.meetings.vault(), tools.activity.preferences().meetings))
 }
 
-/// The vault for a read or a change of the library. With Touch ID off it opens by itself. With it on, the person
-/// unlocks first (`UnlockMeetings`), and a locked vault answers `meetingsLocked`, also to a device that reads it.
+/// The vault as a request finds it. With "Ask for Touch ID" off it opens by itself, once the Keychain may be read
+/// (`keychain_gate`). With it on, the person unlocks first (`UnlockMeetings`), and a locked vault answers `meetingsLocked`,
+/// also to a device that reads it.
 fn readable(controller: &Controller) -> Result<Arc<Vault>, &'static str> {
     let (vault, settings) = vault_of(controller)?;
-    if !settings.require_touch_id {
-        vault.unlock(false)?;
+    if !settings.require_touch_id && crate::keychain_gate::is_open() {
+        vault.open_by_itself();
     }
     Ok(vault)
+}
+
+/// The vault for what the person sets up before their first meeting (their words, the types and tags). The first of them
+/// makes the vault, as the first meeting does, and an empty vault asks nothing.
+fn made(controller: &Controller) -> Result<Arc<Vault>, &'static str> {
+    let vault = vault_of(controller)?.0;
+    make(&vault)?;
+    Ok(vault)
+}
+
+fn make(vault: &Vault) -> Result<(), &'static str> {
+    if vault.state().exists { Ok(()) } else { vault.unlock(false) }
+}
+
+/// Turning "Ask for Touch ID" off opens the library for whoever is there, so only an open vault takes it: otherwise the
+/// switch would be a way around the question it asks. The view unlocks first (`UnlockMeetings`).
+fn keeps_lock(vault: &Vault, current: &Settings, next: &Settings) -> Result<(), &'static str> {
+    let state = vault.state();
+    if current.require_touch_id && !next.require_touch_id && state.exists && state.locked { Err(vault::LOCKED) } else { Ok(()) }
+}
+
+/// After the person answered the lock: whether "Ask for Touch ID" went off now because an older version had turned it on by
+/// itself (`Preferences::settle_meetings_lock`). A failed save leaves it as it was, for the next unlock.
+fn settle_lock(controller: &Controller) -> bool {
+    let Ok(mut tools) = controller.lock() else { return false };
+    let mut preferences = tools.activity.preferences();
+    preferences.settle_meetings_lock() && tools.activity.save_preferences(preferences).is_ok()
 }
 
 /// What a view may still ask while the vault is open for a recording only (`Vault::shut`): the recorder, the settings, the
@@ -1043,7 +1064,7 @@ fn passes_shut(request: &Request, running: Option<&str>) -> bool {
 fn save(controller: &Controller, change: impl FnOnce(&mut Settings)) -> Result<Value, &'static str> {
     let mut tools = controller.lock().map_err(|_| "saveFailed")?;
     let mut preferences = tools.activity.preferences();
-    change(&mut preferences.meetings);
+    preferences.change_meetings(change);
     tools.activity.save_preferences(preferences)?;
     Ok(Value::Null)
 }
@@ -1060,6 +1081,40 @@ fn keep_only_summary(vault: &Vault, meeting: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lock_is_not_turned_off_while_the_vault_is_locked() {
+        let system = fake::system();
+        let root = crate::test_support::fresh_path("lw-meetings-keep-lock");
+        let vault = Vault::new(root.join("meetings"), system.secrets, system.verification, system.session_activity);
+        let (on, off) = (Settings { require_touch_id: true, ..Settings::default() }, Settings::default());
+        assert!(keeps_lock(&vault, &on, &off).is_ok(), "no vault yet: nothing to protect");
+        vault.unlock(false).unwrap();
+        assert!(keeps_lock(&vault, &on, &off).is_ok(), "the person already opened it");
+        vault.lock();
+        assert_eq!(keeps_lock(&vault, &on, &off), Err(vault::LOCKED));
+        assert!(keeps_lock(&vault, &on, &on).is_ok(), "the other settings save while it is locked");
+        assert!(keeps_lock(&vault, &off, &on).is_ok());
+        let guard = vault.recording();
+        vault.unlock_to_record(true).unwrap();
+        assert_eq!(keeps_lock(&vault, &on, &off), Err(vault::LOCKED), "open for a recording only is locked for the person");
+        drop(guard);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_types_and_tags_open_before_the_first_meeting_and_a_locked_vault_stays_locked() {
+        let system = fake::system();
+        let root = crate::test_support::fresh_path("lw-meetings-made");
+        let vault = Vault::new(root.join("meetings"), system.secrets, system.verification, system.session_activity);
+        assert_eq!(vault.organization_view().err(), Some(vault::LOCKED));
+        make(&vault).unwrap();
+        assert!(!vault.organization_view().unwrap().kinds.is_empty());
+        vault.lock();
+        make(&vault).unwrap();
+        assert_eq!(vault.organization_view().err(), Some(vault::LOCKED), "a vault that exists waits for the person");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn the_transcript_of_a_meeting_that_records_or_improves_is_not_deleted() {

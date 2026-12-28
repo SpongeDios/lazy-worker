@@ -59,6 +59,8 @@ type Device = ExitDevice;
 
 /** How often the way out through a paired device is read again while it is in view. */
 const EXIT_LOOK_MS = 30_000;
+/** How often a page of Meetings other than the library reads whether the vault is still open. */
+const VAULT_LOOK_MS = 3000;
 
 export function mountMeetings(host: Host) {
   const t = host.translate;
@@ -92,6 +94,8 @@ export function mountMeetings(host: Host) {
   let counter = 0;
   const uid = () => `meetings-label-${++counter}`;
   let pollTimer = 0;
+  /** The vault waits for the person. One that does not exist yet reads as locked too, and holds nothing. */
+  const locked = () => !!state && state.vault.exists && state.vault.locked;
 
   /**
    * Changes the settings. Choosing what needs a model starts its download at once (shared screens on, the summaries on
@@ -180,23 +184,20 @@ export function mountMeetings(host: Host) {
     });
   }
 
-  /** A note that sets its text from a value and keeps its place while it has none. */
-  function dynamicNote(node: HTMLElement, key: Message, values: () => Record<string, string | number>) {
-    track(() => setText(node, fill(t(key), values())), false);
-    renders.push(() => setText(node, fill(t(key), values())));
-  }
-
   // --- General -------------------------------------------------------------------------------------------------------
 
   /** The rows of each block of the settings page, by the question it answers. */
   const blocks: Record<"voice" | "during" | "after" | "privacy", HTMLElement[]> = { voice: [], during: [], after: [], privacy: [] };
   const myVoice = mountMyVoice({
     translate: t, refreshIcons: host.refreshIcons, fail: error => host.fail(error), enabled: () => enabled,
-    language: () => host.language(),
-    openVault: async from => openVault(from, (await desktop.getMeetingsState()).vault),
+    language: () => host.language(), locked,
+    openVault: from => openVault(from),
     owner: { value: () => settings.ownerName, save: ownerName => change(current => ({ ...current, ownerName })) },
   });
-  const glossary = mountGlossary({ translate: t, refreshIcons: host.refreshIcons, fail: error => host.fail(error), enabled: () => enabled });
+  const glossary = mountGlossary({
+    translate: t, refreshIcons: host.refreshIcons, fail: error => host.fail(error), enabled: () => enabled,
+    openVault: from => openVault(from),
+  });
   renders.push(() => {
     myVoice.render();
     glossary.render();
@@ -275,8 +276,10 @@ export function mountMeetings(host: Host) {
     ] as const, () => settings.summaryLanguage, summaryLanguage => change(current => ({ ...current, summaryLanguage }))));
 
     const known = row("users", "meetingsKnownVoices", "meetingsKnownVoicesNote");
-    dynamicNote(known.note!, "meetingsKnownVoicesNote", () => ({ n: voices }));
-    const manage: HTMLButtonElement = action("settings", "meetingsManage", () => knownVoices.open(manage));
+    renders.push(() => setText(known.note!, locked() ? t("meetingsLocked") : fill(t("meetingsKnownVoicesNote"), { n: voices })));
+    const manage: HTMLButtonElement = action("settings", "meetingsManage", async () => {
+      if (await openVault(manage)) await knownVoices.open(manage);
+    });
     known.root.append(manage);
     // "Tu voz" and the words of the meetings feed the transcript, so they sit with the languages and the voices.
     blocks.voice.push(spoken.root, pairBox, myVoice.root, glossary.root, known.root);
@@ -791,7 +794,16 @@ export function mountMeetings(host: Host) {
 
   {
     const touch = row("fingerprint", "meetingsTouchId", "meetingsTouchIdNote", undefined, "label");
-    touch.root.append(toggle(touch.label, () => settings.requireTouchId, requireTouchId => change(current => ({ ...current, requireTouchId }))));
+    const asks = toggle(touch.label, () => settings.requireTouchId, requireTouchId => void (async () => {
+      // Turning it off while the meetings are locked would be a way around the question, so it is asked first.
+      try {
+        if (requireTouchId || await openVault(asks, "permVaultWhyOff")) change(current => ({ ...current, requireTouchId }));
+      } finally {
+        for (const apply of renders) apply();
+      }
+    })().catch(host.fail));
+    touch.root.append(asks);
+    touch.root.dataset.lockRow = "";
     const relock = row("lock", "meetingsRelock", "meetingsRelockNote");
     relock.root.classList.add("meetings-sub-row");
     relock.root.append(choice(relock.label, [["screenLock", "meetingsRelockScreenLock", "lock"], ["idle10", "meetingsRelockIdle", "clock"]] as const,
@@ -803,7 +815,9 @@ export function mountMeetings(host: Host) {
     });
 
     const recovery = row("key-round", "meetingsRecovery", "meetingsRecoveryNote");
-    const create = action("plus", "meetingsRecoveryCreate", async () => showPhrase(await desktop.createMeetingRecoveryPhrase(), create));
+    const create = action("plus", "meetingsRecoveryCreate", async () => {
+      if (await openVault(create)) showPhrase(await desktop.createMeetingRecoveryPhrase(), create);
+    });
     const createLabel = create.querySelector<HTMLElement>("span")!;
     renders.push(() => {
       create.disabled = !enabled;
@@ -820,9 +834,13 @@ export function mountMeetings(host: Host) {
     retention.root.append(select(retention.label, [
       ["always", "meetingsRetentionAlways"], ["days30", "meetingsRetention30"], ["days7", "meetingsRetention7"],
     ] as const, () => settings.keepTranscripts, keepTranscripts => change(current => ({ ...current, keepTranscripts }))));
-    const lock = action("lock-keyhole", "libLockNow", async () => { await library.lockNow(); await api.refresh(); });
+    const lock = action("lock-keyhole", "libLockNow", () => library.lockNow());
     const vaultRow = row("lock-keyhole", "meetingVaultTitle", "meetingVaultNote", lock);
-    renders.push(() => { lock.disabled = !state || state.vault.locked || !!state.recording; });
+    renders.push(() => {
+      // Without "Ask for Touch ID" there is nothing to lock: the meetings would open by themselves.
+      setHidden(lock, !settings.requireTouchId);
+      lock.disabled = !state || state.vault.locked || !!state.recording;
+    });
     blocks.privacy.push(vaultRow.root, touch.root, relockBox, recovery.root, retention.root);
   }
 
@@ -1014,9 +1032,10 @@ export function mountMeetings(host: Host) {
     translate: t, language: host.language, refreshIcons: host.refreshIcons, fail: error => host.fail(error), remote: host.remote,
     settings: () => settings, change, live, record: () => record.click(),
     beforeLock: () => pages.prepareNotesForLock(), onLocked: () => pages.clearPrivatePages(),
+    vaultChanged: () => void api.refresh().catch(() => {}),
     summaries: host.remote ? undefined : { chosen: () => !state || summariesChosen(settings), choose: from => jobs.open(from, "summary") },
   });
-  renders.push(() => library.summariesChanged());
+  renders.push(() => library.settingsChanged());
   // The page reads as the Settings view does: its title, the tabs under it, the same gutter at both sides.
   const settingsTitle = bind(h("h2", { class: "meetings-settings-title", tabindex: "-1" }), "meetingsSettingsOpen");
   const settingsPanel = h("div", { class: "meetings-settings", id: "meetings-settings-page" }, settingsTitle, settingsTabs.bar, settingsTabs.panels);
@@ -1356,20 +1375,32 @@ export function mountMeetings(host: Host) {
    * Opens the vault before an action that keeps something in it (a recording, the voice of the person), so the action
    * never ends in "locked". What the system asks (Touch ID or the password) is explained first. False when the person
    * declines. A vault that does not exist yet reads as locked: it is made here with no question, because an empty vault
-   * holds nothing to protect, and a vault without "Require Touch ID" opens without one too.
+   * holds nothing to protect, and a vault without "Require Touch ID" opens without one too. The state is read now: the
+   * screen may have locked since the last read.
    */
-  async function openVault(from: HTMLElement, vault: MeetingsState["vault"]): Promise<boolean> {
+  async function openVault(from: HTMLElement, why: Message = "permVaultWhy"): Promise<boolean> {
+    const { vault } = await desktop.getMeetingsState();
     if (!vault.locked) return true;
     if (vault.exists && settings.requireTouchId) {
       const go = await askPermission({
-        from, glyph: "fingerprint", title: t("permVaultTitle"), why: t("permVaultWhy"),
-        next: t(vault.biometrics ? "permVaultNextTouch" : "permVaultNextPassword"), action: t("permissionRequest"),
+        from, glyph: "fingerprint", title: t("permVaultTitle"), why: t(why),
+        // The line about where to stop the question is for who is not stopping it now.
+        next: t(why === "permVaultWhyOff" ? (vault.biometrics ? "libLockedBody" : "libLockedBodyPassword") : vault.biometrics ? "permVaultNextTouch" : "permVaultNextPassword"), action: t("permissionRequest"),
       });
       if (!go) return false;
     }
     await desktop.unlockMeetings();
+    void api.refresh().catch(() => {});
     return true;
   }
+
+  // The library follows the lock while it shows. Behind it (the settings, the notes, the end of a meeting) this does, so
+  // no page keeps what the vault holds after it locks, and every row says how it stands.
+  if (!host.remote) window.setInterval(() => {
+    if (!state || tabs.selected() === "library" || document.hidden || body.offsetParent === null) return;
+    const known = state.vault.locked;
+    void desktop.getMeetingsState().then(now => { if (now.vault.locked !== known) return api.refresh(); }).catch(() => {});
+  }, VAULT_LOOK_MS);
 
   function focusPage(element: HTMLElement, page: string): void {
     window.setTimeout(() => {
@@ -1409,7 +1440,7 @@ export function mountMeetings(host: Host) {
 
 
   async function startRecording(source: string, watched: boolean, from: HTMLElement): Promise<void> {
-    if (!state || !(await openVault(from, state.vault))) return;
+    if (!state || !(await openVault(from))) return;
     // macOS tells an app nothing about the permission for system audio, and asks for it on the first recording that listens
     // to the device. So the first one says what for before it starts, and the warning of a silent meeting is the way back.
     if (desktop.showsPermissions && source !== "microphone" && !wasExplained("systemAudio")) {
@@ -1435,7 +1466,7 @@ export function mountMeetings(host: Host) {
   }
 
   async function startNotes(from: HTMLElement): Promise<void> {
-    if (!state || !(await openVault(from, state.vault))) return;
+    if (!state || !(await openVault(from))) return;
     await pages.openNotes();
   }
 
@@ -1532,6 +1563,16 @@ export function mountMeetings(host: Host) {
       refreshUsage();
       window.setTimeout(() => spotlight(limit.root), 320);
     },
+    /** Opens the settings on Privacy, from the notification that says that Meetings no longer asks to open. */
+    showPrivacy(): void {
+      if (host.remote || supported === false) return;
+      tabs.select("settings");
+      settingsTabs.select("privacy");
+      window.setTimeout(() => {
+        const row = blocks.privacy.find(block => "lockRow" in block.dataset);
+        if (row) spotlight(row);
+      }, 320);
+    },
     /** Opens the page of the models on a job, from a notification that says its model changed. */
     showModels(role: MeetingRole): void {
       if (host.remote || supported === false) return;
@@ -1551,7 +1592,10 @@ export function mountMeetings(host: Host) {
       if (host.remote) return;
       const [nextState, nextVoices, overview, nextHubs, nextServers, nextAccessibility] = await Promise.all([
         desktop.getMeetingsState().then(current => {
-          if (current.vault.locked) pages.clearPrivatePages();
+          if (current.vault.locked) {
+            pages.clearPrivatePages();
+            knownVoices.close();
+          }
           return current;
         }),
         desktop.listMeetingVoices().catch(() => []),

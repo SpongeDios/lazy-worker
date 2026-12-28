@@ -310,7 +310,8 @@ const onboarding = mountOnboarding({
     read: refreshAccessibility,
   },
   detection: { supported: () => statusesKnown && statuses.meetings.supported, on: () => preferences.quickStart.meetings, records: () => preferences.meetings.onStart === "record" },
-  onClose: ({ detect, record, awake: keepAwake }) => {
+  locksMeetings: () => preferences.meetings.requireTouchId,
+  onClose: ({ detect, record, lock, awake: keepAwake }) => {
     markVersionSeen();
     // The switch of the Keep awake step: on now and at every launch.
     if (keepAwake && canChangeTool("caffeinate", true)) {
@@ -320,6 +321,9 @@ const onboarding = mountOnboarding({
     // What a detected meeting does is saved before detection starts: record by itself after the count, or ask.
     if (record !== undefined && record !== (preferences.meetings.onStart === "record")) {
       updatePreference("meetings", { key: "meetingsSettings", apply: current => ({ ...current, meetings: { ...current.meetings, onStart: record ? "record" : "ask" } }) });
+    }
+    if (lock !== undefined && lock !== preferences.meetings.requireTouchId) {
+      updatePreference("meetings", { key: "meetingsSettings", apply: current => ({ ...current, meetings: { ...current.meetings, requireTouchId: lock } }) });
     }
     // The switch of the first screen decides: only On starts detection.
     if (detect && canChangeTool("meetings", true)) {
@@ -350,6 +354,7 @@ const { openPlace, openRoute, followGuide } = createRouter({
   showPermissions: (peer, focus) => devices.showPermissions(peer, focus),
   showMeetingsDownloads: () => meetings.showDownloads(),
   showMeetingsSummaries: () => meetings.showSummaries(),
+  showMeetingsPrivacy: () => meetings.showPrivacy(),
   showMeetingsModels: role => meetings.showModels(role),
   selectSettings: tab => settings.select(tab),
   openHelp: id => help.open(id),
@@ -363,6 +368,11 @@ if (!remote) {
   void desktop.onStoppedHiding(() => {
     savedPreferences = { ...savedPreferences, hideWhileSharing: false };
     preferences = { ...preferences, hideWhileSharing: false };
+    renderPreferences();
+  });
+  void desktop.onMeetingsLockOff(() => {
+    savedPreferences = { ...savedPreferences, meetings: { ...savedPreferences.meetings, requireTouchId: false } };
+    preferences = { ...preferences, meetings: { ...preferences.meetings, requireTouchId: false } };
     renderPreferences();
   });
   void desktop.onLauncherOpenRoute(route => {

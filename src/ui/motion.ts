@@ -184,18 +184,76 @@ export function hideNow(node: HTMLElement, hide: boolean): void {
   node.hidden = hide;
 }
 
+/** How long a light stays, as its animation in overlays.css. */
+const SPOTLIGHT = 2400;
+/** The room a light leaves at each side of a row whose words start at its very edge. */
+const SPOTLIGHT_ROOM = 10;
+/** What takes the light of each lit row away. */
+const lights = new WeakMap<HTMLElement, () => void>();
+
+/** Whether the words of a row touch its edges: no room inside, and no box of its own that the light should keep to. */
+function isFlush(target: HTMLElement): boolean {
+  if (target.matches("button:not(.setting-row, .disclosure-row, .device-row)")) return false;
+  const style = getComputedStyle(target);
+  return Math.min(parseFloat(style.paddingLeft), parseFloat(style.paddingRight)) < SPOTLIGHT_ROOM
+    && parseFloat(style.borderLeftWidth) === 0 && style.backgroundColor === "rgba(0, 0, 0, 0)" && style.backgroundImage === "none";
+}
+
+/**
+ * Lights a flush row with a layer over the page, a little wider than the row, so the light frames its icon and its switch
+ * instead of touching them. The pane that scrolls the row would cut anything drawn past its edge, so the layer is outside
+ * it: it follows the row, and shows only the part that the pane shows.
+ */
+function lightAround(target: HTMLElement): () => void {
+  const light = document.createElement("div");
+  light.className = "spotlight-around";
+  light.setAttribute("aria-hidden", "true");
+  const panes: HTMLElement[] = [];
+  for (let node = target.parentElement; node && node !== document.body; node = node.parentElement) {
+    if (getComputedStyle(node).overflowY !== "visible") panes.push(node);
+  }
+  let frame = 0;
+  const end = (): void => { cancelAnimationFrame(frame); light.remove(); };
+  const follow = (): void => {
+    if (!target.isConnected || target.getClientRects().length === 0) return end();
+    const row = target.getBoundingClientRect();
+    const left = Math.max(row.left - SPOTLIGHT_ROOM, 2);
+    const right = Math.min(row.right + SPOTLIGHT_ROOM, window.innerWidth - 2);
+    const bounds = panes.map(pane => pane.getBoundingClientRect());
+    const over = Math.max(0, ...bounds.map(pane => pane.top - row.top));
+    const under = Math.max(0, ...bounds.map(pane => row.bottom - pane.bottom));
+    Object.assign(light.style, {
+      left: `${left}px`, top: `${row.top}px`, width: `${right - left}px`, height: `${row.height}px`, clipPath: `inset(${over}px 0 ${under}px)`,
+    });
+    frame = requestAnimationFrame(follow);
+  };
+  document.body.append(light);
+  follow();
+  return end;
+}
+
 /**
  * Leads the eye to what a link opened: scrolls it into view inside its pane, then lights it with a tint that fades
- * (`[data-spotlight]` in style.css). Reduced motion only scrolls, at once, and keeps a still tint for the same time.
+ * (`[data-spotlight]` in overlays.css; a row whose words touch its edges is lit around, `lightAround`). Reduced motion only
+ * scrolls, at once, and keeps a still tint for the same time.
  */
 export function spotlight(...targets: HTMLElement[]): void {
   const shown = targets.filter(target => target.isConnected && target.getClientRects().length > 0);
   if (!shown.length) return;
   shown[0].scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" });
   for (const target of shown) {
+    lights.get(target)?.();
     target.removeAttribute("data-spotlight");
     void target.offsetWidth;
-    target.setAttribute("data-spotlight", "");
-    window.setTimeout(() => target.removeAttribute("data-spotlight"), 2400);
+    const around = isFlush(target) ? lightAround(target) : undefined;
+    target.setAttribute("data-spotlight", around ? "around" : "");
+    const timer = window.setTimeout(() => out(), SPOTLIGHT);
+    const out = (): void => {
+      window.clearTimeout(timer);
+      around?.();
+      target.removeAttribute("data-spotlight");
+      lights.delete(target);
+    };
+    lights.set(target, out);
   }
 }

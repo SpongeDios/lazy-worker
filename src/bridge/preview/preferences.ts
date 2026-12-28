@@ -11,7 +11,8 @@ import { previewGate } from "./gate";
 const previewKey = "lazy-worker-preview-preferences";
 export function loadPreviewPreferences(): Preferences {
   const stored = localStorage.getItem(previewKey);
-  if (!stored) return defaults;
+  // `?meetings=locked` is a device whose person asks for Touch ID: without it the vault opens by itself.
+  if (!stored) return ["locked", "key-missing"].includes(previewQuery.get("meetings") ?? "") ? { ...defaults, meetings: { ...defaults.meetings, requireTouchId: true } } : defaults;
   const saved = JSON.parse(stored) as Omit<Partial<Preferences>, "caffeinate"> & {
     duration?: "minutes15" | "minutes30" | "hour" | "untilStopped";
     caffeinate?: Omit<Partial<CaffeinateSettings>, "mode"> & { mode?: CaffeinateSettings["mode"] | "command" };

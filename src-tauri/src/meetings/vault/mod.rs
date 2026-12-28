@@ -132,6 +132,8 @@ pub struct Vault {
     recordings: Arc<AtomicUsize>,
     /// Open for a recording only: the person did not prove themselves, so it is locked for them.
     shut: AtomicBool,
+    /// The vault could not open by itself (`open_by_itself`): it waits for the person instead of trying at every read.
+    refused: AtomicBool,
     /// A retention or compaction pass runs; a second one waits for the next minute.
     maintaining: AtomicBool,
     /// How many times each meeting lost its transcript (deleted, or kept only its summary) in this process. The end pass reads
@@ -262,7 +264,7 @@ fn stored_key(secrets: &dyn SecretStore, name: SecretName) -> Result<Option<Secr
 impl Vault {
     /// The vault under `dir` (a folder inside the app's config folder, made 0700 at the first unlock).
     pub fn new(dir: PathBuf, secrets: Arc<dyn SecretStore>, verification: Arc<dyn UserVerification>, activity: Arc<dyn SessionActivity>) -> Self {
-        Self { dir, secrets, verification, activity, durable: true, gate: Mutex::new(()), inner: Mutex::new(None), recordings: Arc::new(AtomicUsize::new(0)), shut: AtomicBool::new(false), maintaining: AtomicBool::new(false), search: search::Index::default(), reason: Mutex::new(None), forget: Mutex::new(None), epochs: Mutex::default(), rewrites: Mutex::default() }
+        Self { dir, secrets, verification, activity, durable: true, gate: Mutex::new(()), inner: Mutex::new(None), recordings: Arc::new(AtomicUsize::new(0)), shut: AtomicBool::new(false), refused: AtomicBool::new(false), maintaining: AtomicBool::new(false), search: search::Index::default(), reason: Mutex::new(None), forget: Mutex::new(None), epochs: Mutex::default(), rewrites: Mutex::default() }
     }
 
     /// Where the vault says that the transcript of a meeting goes (`forget`).
@@ -368,7 +370,18 @@ impl Vault {
             *inner = Some(self.open_container()?);
         }
         self.shut.store(false, Ordering::SeqCst);
+        self.refused.store(false, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Opens a vault that exists with no question, for a device whose person did not ask for one ("Ask for Touch ID" is
+    /// off): there, a vault that is only closed, as after a launch, never reads as locked. It never makes a vault. A failure
+    /// (the key is gone, the Keychain said no) is tried once and leaves it closed: the unlock screen says why.
+    pub fn open_by_itself(&self) {
+        let state = self.state();
+        if state.exists && state.locked && !self.refused.load(Ordering::SeqCst) && self.unlock(false).is_err() {
+            self.refused.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Opens the vault for a recording, with no prompt: a call does not wait for one. With `verify` a vault that was locked
@@ -726,6 +739,7 @@ impl Vault {
         self.secrets.delete(NEXT_NAME)?;
         let unlocked = self.finish(container)?;
         *self.guard()? = Some(unlocked);
+        self.refused.store(false, Ordering::SeqCst);
         Ok(())
     }
 

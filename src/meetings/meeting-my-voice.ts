@@ -25,6 +25,8 @@ type Host = {
   language(): "es" | "en";
   /** Opens the vault, explaining first what the system asks. False when the person declines. */
   openVault(from: HTMLElement): Promise<boolean>;
+  /** Whether the vault waits for the person, so the row does not say that no voice is kept. */
+  locked(): boolean;
   /** The name that copies and exports give the person ("Your name in shared summaries"), and how it is kept. */
   owner: { value(): string | null; save(name: string | null): void };
 };
@@ -88,7 +90,7 @@ export function mountMyVoice(host: Host) {
     setText(question, t("meetingsMyVoiceDeleteAsk"));
     setText(detail, t("meetingsMyVoiceDeleteDetail"));
     setText(yesWord, t("meetingsMyVoiceDelete"));
-    setText(noteText, t(enrolled ? "meetingsMyVoiceDone" : "meetingsMyVoiceNote"));
+    setText(noteText, t(host.locked() ? "meetingsLocked" : enrolled ? "meetingsMyVoiceDone" : "meetingsMyVoiceNote"));
     setText(record.querySelector("span")!, t(enrolled ? "meetingsMyVoiceAgain" : "meetingsMyVoiceRecord"));
     removeControl.setLabel(t("meetingsMyVoiceDelete"));
     setText(ownerNote, t("meetingsOwnerNameNote"));

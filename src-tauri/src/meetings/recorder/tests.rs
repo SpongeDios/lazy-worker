@@ -281,6 +281,25 @@ fn a_recording_that_the_person_starts_takes_the_place_of_the_count() {
 }
 
 #[test]
+fn a_count_that_ends_while_the_recording_of_the_person_starts_leaves_it_alone() {
+    let audio = fake::MeetingAudio::scripted(vec![Message::Event(Event::Processes(vec![process("us.zoom.xos", true)]))]);
+    let f = fixture(audio, Settings::default());
+    f.recorder.set_detecting(true);
+    wait_for("the count", || !f.audio.commands.all().is_empty());
+    // `start` in two steps, with the end of the count between them.
+    f.recorder.prepare(&Source::Microphone(None), None, None).unwrap();
+    let recording = f.recorder.recording().unwrap();
+    thread::sleep(COUNTDOWN + Duration::from_millis(400));
+    assert_eq!(f.recorder.recording().map(|now| now.id), Some(recording.id.clone()));
+    f.recorder.send(Control::Capture);
+    wait_for("the capture of the person", || f.audio.commands.all().last() == Some(&Command::Capture(Source::Microphone(None))));
+    assert_eq!(f.recorder.recording().map(|now| now.id), Some(recording.id));
+    assert!(f.recorder.prompt().is_none() && f.recorder.held().is_empty());
+    assert_eq!(f.vault.list(&Filter::default()).unwrap().meetings.len(), 1);
+    f.recorder.stop_and_wait(crate::test_support::WAIT_BOUND);
+}
+
+#[test]
 fn grabar_automaticamente_records_without_asking() {
     let audio = fake::MeetingAudio::scripted(vec![Message::Event(Event::Processes(vec![process("us.zoom.xos", true)]))]);
     let settings = Settings { on_start: OnStart::Record, ..Settings::default() };

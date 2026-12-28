@@ -289,6 +289,9 @@ pub struct Preferences {
     /// The model that each job of Meetings used last while it follows the suggestion of the app (`Engines::follow`). The app
     /// keeps it, and no setting of the person changes it.
     pub meeting_models: Vec<crate::meetings::settings::Followed>,
+    /// Whether "Ask for Touch ID" of Meetings is as this version or the person left it. An older version turned it on by
+    /// itself, so a file without this mark has it turned off once (`settle_meetings_lock`).
+    pub meetings_lock_settled: bool,
     /// What the Mac does with its lid closed while Caffeinate is on.
     pub lid_awake: crate::lid::LidMode,
     /// The tools pinned to the front of Tools, in the order they were pinned.
@@ -332,6 +335,7 @@ impl Default for Preferences {
             proxy: ProxySettings::default(),
             meetings: crate::meetings::Settings::default(),
             meeting_models: Vec::new(),
+            meetings_lock_settled: false,
             lid_awake: crate::lid::LidMode::default(),
             pinned: Vec::new(),
             last_used: LastUsed::default(),
@@ -360,7 +364,26 @@ impl Preferences {
             self.activity_run.mode = RunMode::Schedule;
         }
         self.meetings.migrate();
+        self.meetings_lock_settled |= !self.meetings.require_touch_id;
         self.sync_schedule();
+    }
+
+    /// Changes the settings of Meetings for the person. Whoever moves "Ask for Touch ID" chose it, so it stays as they left it.
+    pub fn change_meetings(&mut self, change: impl FnOnce(&mut crate::meetings::Settings)) {
+        let asked = self.meetings.require_touch_id;
+        change(&mut self.meetings);
+        self.meetings_lock_settled |= asked != self.meetings.require_touch_id;
+    }
+
+    /// Turns off, once, the "Ask for Touch ID" that an older version turned on by itself, and says whether it did. Only for
+    /// a person who just answered it: before that it would open the meetings to whoever is at the device.
+    pub fn settle_meetings_lock(&mut self) -> bool {
+        let turns_off = !self.meetings_lock_settled && self.meetings.require_touch_id;
+        self.meetings_lock_settled = true;
+        if turns_off {
+            self.meetings.require_touch_id = false;
+        }
+        turns_off
     }
 
     /// Keeps the schedule on exactly while Activity runs on it, so an older version reads the same choice.
@@ -381,6 +404,7 @@ pub fn load(path: &Path) -> Result<Preferences, Box<dyn std::error::Error>> {
         // profile has never granted permission to look for slides or speaker names.
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Preferences {
             meetings: crate::meetings::Settings { shared_screens: false, propose_names: false, ..Default::default() },
+            meetings_lock_settled: true,
             ..Preferences::default()
         }),
         Err(error) => Err(error.into()),
@@ -998,6 +1022,35 @@ mod tests {
         let preferences = load(&path).unwrap();
         fs::remove_dir_all(directory).unwrap();
         preferences
+    }
+
+    #[test]
+    fn the_lock_that_an_older_version_turned_on_goes_off_once_and_the_choice_of_the_person_stays() {
+        let mut old = migrated(r#"{"meetings":{"requireTouchId":true,"relock":"idle10"}}"#);
+        assert!(old.meetings.require_touch_id, "reading the file opens nothing: the person answers first");
+        assert!(old.settle_meetings_lock());
+        assert!(!old.meetings.require_touch_id);
+        old.meetings.require_touch_id = true;
+        let mut again = migrated(&serde_json::to_string(&old).unwrap());
+        assert!(!again.settle_meetings_lock(), "turned on again by the person, it stays on");
+        assert!(again.meetings.require_touch_id);
+
+        let mut chosen = migrated(r#"{"meetings":{"requireTouchId":true}}"#);
+        chosen.change_meetings(|meetings| meetings.shared_screens = !meetings.shared_screens);
+        assert!(!chosen.meetings_lock_settled, "another setting says nothing about the lock");
+        chosen.change_meetings(|meetings| meetings.require_touch_id = false);
+        chosen.change_meetings(|meetings| meetings.require_touch_id = true);
+        assert!(!chosen.settle_meetings_lock(), "off and on again before the first unlock is a choice too");
+
+        let mut off = migrated(r#"{"meetings":{"requireTouchId":false}}"#);
+        off.meetings.require_touch_id = true;
+        assert!(!off.settle_meetings_lock(), "who had it off and turns it on chose it");
+
+        let directory = crate::remote::testing::scratch("preferences-lock-new");
+        let mut new = load(&directory.join("preferences.json")).unwrap();
+        new.meetings.require_touch_id = true;
+        assert!(!new.settle_meetings_lock(), "a new device that turns it on in the setup keeps it");
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

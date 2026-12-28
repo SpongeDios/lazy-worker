@@ -747,13 +747,6 @@
               <div data-ui="settingRow" data-ui-as="label" data-ui-icon="power" data-ui-words="loginLaunch">
                 <span data-ui="switch" data-mirror="login-launch"></span>
               </div>
-              <!-- Detect meetings, and record them by itself after a count: both on by default where the device supports it (`onboarding.ts`). -->
-              <div data-ui="settingRow" data-ui-as="label" data-ui-icon="audio-lines" data-ui-words="onboardingDetect" data-ui-note="onboardingDetectNote" id="onboarding-detect-row">
-                <span data-ui="switch" data-onboarding-detect></span>
-              </div>
-              <div data-ui="settingRow" data-ui-as="label" data-ui-icon="circle-dot" data-ui-words="onboardingRecord" data-ui-note="onboardingRecordNote" id="onboarding-record-row">
-                <span data-ui="switch" data-onboarding-record></span>
-              </div>
               <!-- The shortcut of the Quick launcher: the same field, suggestions and status line as Settings (`settings.ts` drives every
                    `data-launcher-*`), so a taken shortcut is flagged here too and a new one can be recorded. -->
               <div class="onboarding-launcher" id="onboarding-launcher" data-local-only data-needs="launcher">
@@ -771,7 +764,23 @@
                 <p class="shortcut-status" data-launcher-status role="status" aria-live="polite"></p>
               </div>
             </div>
-            <!-- Step 2: how Keep awake works when it is turned on, with the usual setup chosen. Each choice drives the same
+            <!-- What Meetings does with a call and who opens it, only where the device has Meetings (`onboarding.ts`). -->
+            <div id="onboarding-meetings-step" hidden>
+              <div class="onboarding-head"><img class="onboarding-mark" src="/src/assets/logo.png" width="40" height="40" alt="" draggable="false" /><h1 id="onboarding-meetings-title" tabindex="-1" data-text="meetings">Meetings</h1></div>
+              <p class="onboarding-lead" data-text="onboardingMeetingsLead">What Lazy Worker does when you have a call. You can change it any time in Meetings settings.</p>
+              <!-- Detect meetings, and record them by itself after a count: both on by default where the device supports it (`onboarding.ts`). -->
+              <div data-ui="settingRow" data-ui-as="label" data-ui-icon="audio-lines" data-ui-words="onboardingDetect" data-ui-note="onboardingDetectNote" id="onboarding-detect-row">
+                <span data-ui="switch" data-onboarding-detect></span>
+              </div>
+              <div data-ui="settingRow" data-ui-as="label" data-ui-icon="circle-dot" data-ui-words="onboardingRecord" data-ui-note="onboardingRecordNote" id="onboarding-record-row">
+                <span data-ui="switch" data-onboarding-record></span>
+              </div>
+              <!-- Off by default: the meetings are encrypted with or without it, and it is for a device that other people use too. -->
+              <div data-ui="settingRow" data-ui-as="label" data-ui-icon="fingerprint" data-ui-words="meetingsTouchId" data-ui-note="meetingsTouchIdNote" id="onboarding-lock-row">
+                <span data-ui="switch" data-onboarding-lock></span>
+              </div>
+            </div>
+            <!-- How Keep awake works when it is turned on, with the usual setup chosen. Each choice drives the same
                  choice in Awake when the setup closes (`onboarding.ts`), so it is saved through the same path. -->
             <div id="onboarding-awake-step" hidden>
               <div class="onboarding-head"><img class="onboarding-mark" src="/src/assets/logo.png" width="40" height="40" alt="" draggable="false" /><h1 id="onboarding-awake-title" tabindex="-1" data-text="awakePreventSleep">Keep awake</h1></div>
@@ -805,7 +814,7 @@
                 </div>
               </div>
             </div>
-            <!-- Step 2: the permissions a person is likely to need, each asked from its own button after its explanation (`onboarding.ts`). -->
+            <!-- The permissions a person is likely to need, each asked from its own button after its explanation (`onboarding.ts`). -->
             <div id="onboarding-permissions-step" hidden>
               <div class="onboarding-head"><img class="onboarding-mark" src="/src/assets/logo.png" width="40" height="40" alt="" draggable="false" /><h1 id="onboarding-permissions-title" tabindex="-1" data-text="onboardingPermissionsTitle">Permissions</h1></div>
               <p class="onboarding-lead" data-text="onboardingPermissionsLead">Allow now what you will use, so nothing interrupts you later.</p>

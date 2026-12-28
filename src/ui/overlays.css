@@ -693,7 +693,9 @@
 .choice-card-foot:empty { display: none; }
 
 /* What a link opened lights for a moment, so the eye finds it (`spotlight` in motion.ts). */
-[data-spotlight] { border-radius: var(--radius-m); animation: spotlight 2.4s ease-in-out; }
+[data-spotlight=""], .spotlight-around { border-radius: var(--radius-m); animation: spotlight 2.4s ease-in-out; }
+/* The light of a row whose words touch its edges: a layer over the page, a little wider than the row (`lightAround`). */
+.spotlight-around { position: fixed; z-index: 20; pointer-events: none; }
 /* It comes on softly, holds, and goes, so the light never cuts in. The ring is drawn inside the element: a ring outside
    is cut wherever a scrolling list or a window clips its edges. */
 @keyframes spotlight {
@@ -702,5 +704,5 @@
   100% { background-color: transparent; box-shadow: inset 0 0 0 2px transparent; }
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-spotlight] { background-color: color-mix(in srgb, var(--accent) 12%, transparent); }
+  [data-spotlight=""], .spotlight-around { background-color: color-mix(in srgb, var(--accent) 12%, transparent); }
 }

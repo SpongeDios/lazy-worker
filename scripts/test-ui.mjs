@@ -333,7 +333,7 @@ async function run() {
         await p.locator(check.expectVisible).first().waitFor({ state: "visible", timeout: 5000 });
       }
       if (check.label === "onboarding") {
-        // The first run is two steps: one screen of choices, then the permissions. No skip and no progress bar.
+        // The first run goes one subject a step: the app, Meetings, Keep awake, the permissions. No skip and no progress bar.
         assert(await p.locator("#onboarding [data-step], #onboarding-skip, #onboarding-progress").count() === 0, "the first run has no skip and no progress bar");
         assert(await p.locator("#onboarding-back").isHidden(), "the first step has no Back");
         assert(await p.locator('#onboarding [data-language], #onboarding [data-theme-choice]').count() >= 6, "the first run offers language and appearance");
@@ -347,16 +347,22 @@ async function run() {
         assert((await p.locator("#onboarding-launcher [data-launcher-status]").innerText()).includes("works"), "pressing the shortcut makes the block say it works");
         // Each step fits the window: nothing to scroll.
         assert(await p.evaluate(() => { const s = document.querySelector(".onboarding-steps"); return s.scrollHeight <= s.clientHeight; }), "the first step fits without scrolling");
-        // Two rows say what happens with a meeting: it is noticed, and recorded after a count that can be cancelled. Both on.
+        // The preview runs a beta version: the foot of the first step says it also gets the test versions.
+        await p.locator("#onboarding-beta").waitFor({ state: "visible", timeout: 5000 });
+        await p.locator("#onboarding-next").click();
+        // Step 2: Meetings.
+        await p.locator("#onboarding-meetings-step").waitFor({ state: "visible", timeout: 5000 });
+        // Two rows say what happens with a meeting: it is noticed, and recorded after a count that can be cancelled. Both on. A third asks who opens them.
         assert(await p.locator("input[data-onboarding-detect]").isChecked(), "Tell me when a meeting starts is on by default where it is supported");
         assert((await p.locator("#onboarding-detect-row").innerText()).includes("opens the microphone"), "the detection row says when");
         assert(await p.locator("input[data-onboarding-record]").isChecked(), "Record it automatically is on by default");
         assert((await p.locator("#onboarding-record-row").innerText()).includes("counts down first, and you can cancel"), "the record row says that it counts down and can be cancelled");
-        // Step two: the permissions, each asked from its own button after its window; Continue is always there.
-        // The preview runs a beta version: the foot of the first step says it also gets the test versions.
-        await p.locator("#onboarding-beta").waitFor({ state: "visible", timeout: 5000 });
+        assert(!(await p.locator("input[data-onboarding-lock]").isChecked()), "Ask for Touch ID to open Meetings is off by default");
+        assert((await p.locator("#onboarding-lock-row").innerText()).includes("always encrypted"), "the lock row says that the meetings are encrypted either way");
+        assert(await p.evaluate(() => { const s = document.querySelector(".onboarding-steps"); return s.scrollHeight <= s.clientHeight; }), "the Meetings step fits without scrolling");
+        await p.locator("input[data-onboarding-lock]").check({ force: true });
         await p.locator("#onboarding-next").click();
-        // Step 2: how Keep awake works, with the usual setup chosen.
+        // Step 3: how Keep awake works, with the usual setup chosen.
         await p.locator("#onboarding-awake-step").waitFor({ state: "visible", timeout: 5000 });
         assert(await p.locator("input[data-onboarding-awake-on]").isChecked(), "Turn on when Lazy Worker opens is on by default");
         assert(await p.locator("#onboarding-beta").isHidden(), "the beta line stays on the first step");
@@ -396,6 +402,7 @@ async function run() {
         await p.locator("#onboarding").waitFor({ state: "hidden", timeout: 5000 });
         assert(await p.locator("#caffeinate-run-mode-timer").isChecked(), "the choice of the Keep awake step reaches Awake");
         assert(await p.locator('#caffeinate-form [data-caffeinate-option="d"]').isChecked(), "Keep the screen on reaches Awake");
+        assert(await p.evaluate(() => JSON.parse(localStorage.getItem("lazy-worker-preview-preferences")).meetings.requireTouchId), "the lock chosen in the setup is saved");
         assert(await p.locator('#caffeinate-form input[value="charger"]').first().isChecked(), "the screen choice leaves Stay awake as it was");
         // Turn on when Lazy Worker opens was left on: Keep awake is on now and marked for every launch.
         await p.waitForSelector('[data-home-tool="caffeinate"] .power[aria-checked="true"]', { timeout: 8000 });
@@ -408,7 +415,7 @@ async function run() {
       await checkNoHorizontalOverflow(p, check.label);
       await ctx.close();
     }
-    console.log("  ok  preview URL states (onboarding in three steps, key-missing, accessibility)");
+    console.log("  ok  preview URL states (onboarding in four steps, key-missing, accessibility)");
 
     // 4a. The Quick launcher shortcut, now only in Settings: presets, recording, clearing and a stable toggle.
     {
@@ -796,6 +803,51 @@ async function run() {
         await p.waitForTimeout(800);
         assert(await p.locator('[data-module-view="meetings"] :is([data-meetings-record], .lib-record):visible').count() === 1, "a locked vault keeps one Record button");
         assert(await p.locator(".meetings-prep:visible").count() === 0, "the strip waits behind the unlock screen");
+      });
+      // The lock that an older version turned on goes off with the first unlock, and the bell leads to its switch.
+      await open("?meetings=locked&lock-older&bell-empty", async p => {
+        await p.locator(".lib-lock .lib-unlock:visible").first().click();
+        await p.locator("[data-meeting-row]").first().waitFor({ state: "visible", timeout: 5000 });
+        assert(await p.evaluate(() => !JSON.parse(localStorage.getItem("lazy-worker-preview-preferences")).meetings.requireTouchId), "the first unlock turns the old lock off");
+        await p.locator("#bell-button").click();
+        await p.getByText("Meetings now opens without asking").first().click();
+        const row = p.locator("[data-lock-row]");
+        await row.waitFor({ state: "visible", timeout: 5000 });
+        assert(!(await row.locator("input").isChecked()), "the switch shows that it is off");
+        await p.locator(".spotlight-around").waitFor({ state: "visible", timeout: 3000 });
+        const room = await p.evaluate(() => {
+          const light = document.querySelector(".spotlight-around").getBoundingClientRect();
+          const lit = document.querySelector("[data-lock-row]").getBoundingClientRect();
+          return Math.min(lit.left - light.left, light.right - lit.right);
+        });
+        assert(room >= 8, `the light leaves room beside the icon and the switch (got ${room})`);
+        await p.waitForFunction(() => !document.querySelector(".spotlight-around, [data-spotlight]"), null, { timeout: 4000 });
+      });
+      // Behind the lock, the settings say so, the lock is not turned off without answering, and opening it brings every row back.
+      await open("?meetings=locked", async p => {
+        await p.locator(".meetings-gear").click();
+        await p.locator("#meetings-settings-tab-voice").click();
+        const glossary = p.locator(".meetings-glossary");
+        await glossary.getByText("Meetings are locked. Open them first.").waitFor({ state: "visible", timeout: 5000 });
+        assert(await p.locator(".meetings-glossary-chip").count() === 0, "no word shows while the vault is locked");
+        assert(await p.locator(".meetings-my-voice").getByText("Meetings are locked").count() === 1, "the voice row does not say that no voice is kept");
+        await p.locator("#meetings-settings-tab-privacy").click();
+        const asks = p.getByRole("checkbox", { name: "Ask for Touch ID to open Meetings" }).or(p.getByRole("switch", { name: "Ask for Touch ID to open Meetings" })).filter({ visible: true });
+        assert(await asks.isChecked(), "the sample device asks for Touch ID");
+        await asks.click({ force: true });
+        const explained = p.locator("#permission-window .action-footer button");
+        await explained.waitFor({ state: "visible", timeout: 5000 });
+        await p.keyboard.press("Escape");
+        await p.waitForFunction(() => !document.querySelector("#permission-window[data-open]"), null, { timeout: 3000 });
+        assert(await asks.isChecked(), "declining leaves the lock on");
+        await asks.click({ force: true });
+        await explained.waitFor({ state: "visible", timeout: 5000 });
+        await explained.click();
+        await p.waitForTimeout(600);
+        assert(!(await asks.isChecked()), "opening the meetings turns the lock off");
+        assert(await p.getByRole("button", { name: "Lock meetings" }).filter({ visible: true }).count() === 0, "with no lock there is no button to lock");
+        await p.locator("#meetings-settings-tab-voice").click();
+        await p.locator(".meetings-glossary-chip").first().waitFor({ state: "visible", timeout: 5000 });
       });
       await open("", async p => {
         await p.locator('[data-meeting-row="0000000000000001"]').click();

@@ -81,7 +81,7 @@ Lazy Worker brings all four into **one calm, native macOS workspace** — sharin
     <td width="50%" valign="top">
       <a href="#meetings"><img src="docs/images/screens/meetings.png" width="100%" alt="Meetings view showing an encrypted meeting summary, source citations, tasks, and side-by-side transcript with captured shared screens"></a>
       <h3>Meetings — Built-in local encrypted notes</h3>
-      <p>Optional on-device meeting companion: transcribes locally with Whisper or Cohere Nano (no audio kept once a meeting is processed), separates voices, captures shared slides, writes cited summaries, and keeps everything encrypted behind Touch ID or your password.</p>
+      <p>Optional on-device meeting companion: transcribes locally with Whisper or Cohere Nano (no audio kept once a meeting is processed), separates voices, captures shared slides, writes cited summaries, and encrypts everything, with Touch ID or your password to open it if you want.</p>
       <p><a href="#meetings">Details</a> · <a href="docs/user-guide.md#meetings">Watch Miga clip →</a></p>
     </td>
   </tr>
@@ -197,7 +197,7 @@ An optional, private meeting notebook built right in — no bots joining your ca
 - Types, tags, and folders by rule when a meeting ends (turn it off for one-tap suggestions); **Reorganize** proposes a new tree from your criteria and can be undone.
 - Learns your voice from a short reading (**Your voice**); the voiceprint stays inside the encrypted store.
 - Keeps favorites in the sidebar, organizes meetings in folders and tags, searches by meaning or words (`⌘K`), tracks tasks across meetings (completable from Home), copies summaries, and exports Markdown.
-- Seals every meeting in one XChaCha20-Poly1305 encrypted vault with its key in the Keychain (the keyring on Ubuntu). Unlocks with Touch ID, or your fingerprint or password on Ubuntu, locks with the screen or after 10 minutes idle, and restores via a 24-word BIP39 recovery phrase.
+- Seals every meeting in one XChaCha20-Poly1305 encrypted vault with its key in the Keychain (the keyring on Ubuntu). If you turn it on, asks for Touch ID, or your fingerprint or password on Ubuntu, to open and locks with the screen or after 10 minutes idle. Restores via a 24-word BIP39 recovery phrase.
 - Configurable retention: keep transcripts indefinitely or auto-remove transcripts and shared pictures after 30 or 7 days while keeping summaries and notes. **Delete the transcript** does the same for one meeting, permanently.
 - Covers its windows while another app captures the screen, and never hides the macOS microphone indicator.
 - Lets a paired device read your meetings only when the Meetings permission is explicitly enabled (off by default).
@@ -312,7 +312,7 @@ Every pillar lives inside the same calm window:
 ## Privacy &amp; architecture
 
 - **No account, no telemetry, no backend:** settings, vault data, and logs stay on your devices. The only external request Lazy Worker initiates on its own is checking GitHub Releases for updates.
-- **Encrypted Meetings, no audio kept:** audio is encrypted with a key held only in memory and deleted once the meeting is processed; transcripts, summaries, notes, and voiceprints are sealed with **XChaCha20-Poly1305**, keyed in the macOS Keychain or the Ubuntu keyring, unlocked with Touch ID, a fingerprint or a password, and recoverable via a 24-word BIP39 phrase.
+- **Encrypted Meetings, no audio kept:** audio is encrypted with a key held only in memory and deleted once the meeting is processed; transcripts, summaries, notes, and voiceprints are sealed with **XChaCha20-Poly1305**, keyed in the macOS Keychain or the Ubuntu keyring, optionally behind Touch ID, a fingerprint or a password, and recoverable via a 24-word BIP39 phrase.
 - **Peer-to-peer SSH everywhere:** all inter-device features run over key-only SSH + `yamux` after a 6-digit SPAKE2 handshake. Every app server binds to `127.0.0.1` only.
 - **Strict permission boundaries:** Accessibility is requested only for Appear active and Hide while sharing; Screen Recording only for shared-slide capture or App Mirror; remote permissions are enforced locally on the target Mac.
 

@@ -147,13 +147,9 @@ fn talk(sink: &Sink, speaker: Speaker, start_ms: u64, seconds: f32, quiet: f32) 
 }
 
 fn wait_done(f: &Fixture) {
-    for _ in 0..500 {
-        if f.events.lock().unwrap().iter().any(|event| matches!(event, Event::State { state: "done" | "incomplete", .. })) {
-            return;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    panic!("the transcription did not end");
+    wait_until("the transcription did not end", || {
+        f.events.lock().unwrap().iter().any(|event| matches!(event, Event::State { state: "done" | "incomplete", .. }))
+    });
 }
 
 #[test]
@@ -907,13 +903,11 @@ fn both_models() -> Files {
 }
 
 fn wait_until(what: &str, ready: impl Fn() -> bool) {
-    for _ in 0..500 {
-        if ready() {
-            return;
-        }
+    let started = std::time::Instant::now();
+    while !ready() {
+        assert!(started.elapsed() < crate::test_support::WAIT_BOUND, "{what}");
         thread::sleep(Duration::from_millis(10));
     }
-    panic!("{what}");
 }
 
 #[test]

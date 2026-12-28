@@ -145,13 +145,35 @@ pub(super) async fn run(
             // The unlock asks for Touch ID or the password. The prompt takes the focus, and the system gives it to
             // another app when it closes, so the panel takes it back (only when the person asked from the panel).
             let prompts = matches!(request, Request::UnlockMeetings | Request::CreateMeetingRecoveryPhrase | Request::AskMeetingMicrophone | Request::AskMeetingSystemAudio) && matches!(origin, Origin::Local);
+            let opens = matches!(request, Request::UnlockMeetings | Request::RecoverMeetings { .. });
             let focused = prompts && app.get_webview_window("main").is_some_and(|main| main.is_focused().unwrap_or(false));
             let result = meetings::run(request, controller, matches!(origin, Origin::Remote(_)));
             if focused {
                 crate::reveal::refocus(app, "main");
             }
+            if opens && matches!(result, Ok(Value::Bool(true))) {
+                tell_lock_off(app);
+            }
             result
         }
         _ => Err("badRequest"),
     }
+}
+
+/// "Ask for Touch ID" went off by itself (`Preferences::settle_meetings_lock`): the main window shows its switch as it is, and
+/// the person hears of it, with the way to turn it on again.
+fn tell_lock_off(app: &AppHandle) {
+    let _ = app.emit_to("main", "meetings-lock-off", ());
+    inbox::record(
+        app,
+        inbox::NewEntry {
+            kind: inbox::Kind::Info,
+            key: "meetingsLockOff".into(),
+            params: [("detail".to_owned(), "meetingsLockOffDetail".to_owned())].into(),
+            route: Some("meetings:privacy".into()),
+            live: false,
+        },
+        inbox::Alert::Yes,
+        inbox::Repeat::Replace,
+    );
 }

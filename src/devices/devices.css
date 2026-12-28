@@ -529,6 +529,8 @@
 .log-count { margin-inline-start: .4em; color: var(--muted); font-variant-numeric: tabular-nums; }
 .found-row { width: 100%; border-inline: 0; border-top: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
 .found-row:hover { background: var(--glass); }
+/* The list clips at its edge, so its rows keep the room for the wash inside. */
+.device-row:is(.found-row, .found-info) { padding-inline: 8px; }
 /* The row that shows the devices without an open pairing window reads quieter than a device. */
 .found-others { min-height: 40px; color: var(--secondary); font-size: 13.5px; font-weight: 600; }
 .found-others > span { flex: 1; }

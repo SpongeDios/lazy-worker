@@ -44,6 +44,8 @@ type Host = {
   summaries?: { chosen(): boolean; choose(from: HTMLElement): void };
   beforeLock?(): Promise<boolean>;
   onLocked?(): void;
+  /** The vault opened or locked: what else shows it reads it again. */
+  vaultChanged?(): void;
   /** The live view of the meeting that runs (`meeting-view.ts`). */
   live: { root: HTMLElement; show(on: boolean): Promise<void>; retranslate(): void };
   /** Starts a recording: the action of the empty library. */
@@ -154,6 +156,7 @@ export function mountLibrary(host: Host) {
       await run();
       lock = null;
       await reload();
+      host.vaultChanged?.();
     } catch (error) {
       if (error === "vaultKeyMissing") lock = "recover";
       else if (typeof error === "string" && error in messages.en) {
@@ -223,6 +226,7 @@ export function mountLibrary(host: Host) {
       lock = "locked";
       await forget();
       render();
+      host.vaultChanged?.();
     } finally {
       root.inert = false;
     }
@@ -433,6 +437,11 @@ export function mountLibrary(host: Host) {
     }));
   }
 
+  /** Without "Ask for Touch ID" there is nothing to lock: the meetings would open by themselves. */
+  function drawLock(): void {
+    setHidden(lockNow, !host.settings().requireTouchId);
+  }
+
   function drawColumn(): void {
     setText(allItem.querySelector<HTMLElement>(".count-badge")!, String(data.meetings.length || ""));
     const pending = data.meetings.reduce((sum, item) => sum + item.tasks.filter(task => !task.done).length, 0);
@@ -440,7 +449,7 @@ export function mountLibrary(host: Host) {
     setHidden(liveItem, !recording);
     setAttribute(sortButton, "aria-pressed", String(sort === "date"));
     sortControl.setLabel(t(sort === "date" ? "libSortFolders" : "libSortDate"));
-    setHidden(lockNow, !host.settings().requireTouchId);
+    drawLock();
     const head = foldersHead.querySelector<HTMLElement>(".lib-head-label")!;
     setText(head, t(sort === "date" ? "libByDate" : "libFolders"));
     syncFolderActions();
@@ -1252,6 +1261,7 @@ export function mountLibrary(host: Host) {
       data = { meetings: [], folders: [], tags: [] };
       loaded = true;
       lock = null;
+      if (!host.remote) syncMeetingFavorites([]);
       drawColumn();
       drawFilters();
       render();
@@ -1342,9 +1352,11 @@ export function mountLibrary(host: Host) {
           lock = "locked";
           await forget();
           render();
+          host.vaultChanged?.();
         }
       } else if (wasLocked && lock === "locked" && !state.vault.locked) {
         await reload();
+        host.vaultChanged?.();
       }
       drawRunning();
       if (view.kind === "search" && answer && !answer.meaning && state.models.embedding.status === "downloading") render();
@@ -1420,7 +1432,10 @@ export function mountLibrary(host: Host) {
     },
     showLibrary(): void { go({ kind: "dashboard" }); },
     showTasks,
-    summariesChanged: () => doc.summariesChanged(),
+    settingsChanged(): void {
+      drawLock();
+      doc.summariesChanged();
+    },
     retranslate(): void {
       retranslate();
       doc.retranslate();

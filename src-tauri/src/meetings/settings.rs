@@ -247,8 +247,8 @@ pub enum Output {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Relock {
-    ScreenLock,
     #[default]
+    ScreenLock,
     Idle10,
 }
 
@@ -337,6 +337,8 @@ pub struct Settings {
     // Conexión
     pub output: Output,
     // Privacidad
+    /// Asks for Touch ID or the password before Meetings shows. The encryption never depends on it. Off by default: it is
+    /// for a device that other people use too.
     pub require_touch_id: bool,
     pub relock: Relock,
     pub keep_transcripts: Retention,
@@ -372,7 +374,7 @@ impl Default for Settings {
             openrouter_zdr: false,
             organize_criteria: None,
             output: Output::default(),
-            require_touch_id: true,
+            require_touch_id: false,
             relock: Relock::default(),
             keep_transcripts: Retention::default(),
             first_use_done: false,
@@ -598,8 +600,8 @@ mod tests {
         assert!(settings.format_enabled && settings.summaries_enabled);
         assert_eq!(settings.summary.engine, Engine::Unset, "nothing leaves the device until the person chooses");
         assert_eq!(settings.output, Output::Direct);
-        assert!(settings.require_touch_id);
-        assert_eq!(settings.relock, Relock::Idle10);
+        assert!(!settings.require_touch_id, "the lock is for who shares the device, and the encryption does not need it");
+        assert_eq!(settings.relock, Relock::ScreenLock);
         assert_eq!(settings.keep_transcripts, Retention::Always);
         assert_eq!(settings.validate(), Ok(()));
     }

@@ -346,6 +346,8 @@ export async function mountLauncher(root: HTMLElement): Promise<void> {
     }
     try {
       snapshot = await desktop.getLauncherSnapshot();
+      // The vault may have locked since the last search: no title stays.
+      if (!snapshot.meetings.vaultUnlocked) meetingHits = [];
       if (snapshot.look) document.documentElement.dataset.look = snapshot.look;
       renderList();
     } catch {
