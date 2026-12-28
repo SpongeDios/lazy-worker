@@ -126,7 +126,7 @@ function* entering(mode, commits) {
 
 /** The media of a list of `mode blob path` entries that no script made and nobody listed. */
 function unseen(entries) {
-  const seen = new Set(existsSync(SEEN) ? readFileSync(SEEN, "utf8").split("\n") : []);
+  const seen = new Set(existsSync(SEEN) ? readFileSync(SEEN, "utf8").split(/\r?\n/) : []);
   return entries.filter(({ blob, file }) => MEDIA.test(file) && !MADE.some(folder => file.startsWith(folder)) && !seen.has(`${blob} ${file}`));
 }
 
@@ -159,7 +159,7 @@ const phrases = readPrivate(join(main, "private"));
 const mode = process.argv[2];
 if (mode === "--seen") {
   const files = process.argv.slice(3);
-  const lines = new Set(readFileSync(SEEN, "utf8").split("\n").filter(Boolean));
+  const lines = new Set(readFileSync(SEEN, "utf8").split(/\r?\n/).filter(Boolean));
   for (const file of files) {
     for (const line of lines) if (line.endsWith(` ${file}`)) lines.delete(line);
     lines.add(`${git(["hash-object", "--", file]).trim()} ${file}`);

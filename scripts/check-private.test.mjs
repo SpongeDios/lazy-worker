@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -117,4 +117,16 @@ test("the pictures that a script takes need no line, and a real one under privat
   write("private/meetings/capture.png", "real");
   git("add", "-f", "private/meetings/capture.png");
   assert.equal(run(["commit", "-qm", "private"]).status, 1);
+});
+
+test("the list of media counts too where Git writes it with the line ends of Windows", t => {
+  const { work, git, write } = repository(t);
+  write("capture.png", "one");
+  const id = git("hash-object", "capture.png").stdout.trim();
+  write("scripts/media-seen.txt", `# seen\r\n${id} capture.png\r\n`);
+  git("add", ".");
+  git("commit", "-qm", "looked at");
+  const listed = spawnSync(process.execPath, ["scripts/check-private.mjs", "--seen", "capture.png"], { cwd: work });
+  assert.equal(listed.status, 0);
+  assert.equal(readFileSync(join(work, "scripts/media-seen.txt"), "utf8"), `# seen\n${id} capture.png\n`);
 });
