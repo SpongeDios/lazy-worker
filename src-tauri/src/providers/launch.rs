@@ -27,7 +27,7 @@
 use super::settings::ProviderServer;
 use crate::platform::{self, Io, Processes, Run};
 use serde::{Deserialize, Serialize};
-use crate::platform::{LocalListener, LocalStream};
+use crate::platform::{Duplex, LocalListener, LocalStream};
 use std::{
     ffi::OsString,
     io::{BufRead, BufReader, Write},
@@ -315,7 +315,10 @@ fn trusted_peer(processes: &dyn Processes, stream: &LocalStream) -> Option<i32> 
 
 /// The starting program's side: takes the plan from the socket.
 pub fn receive(socket: &Path) -> Result<Plan, &'static str> {
-    let stream = LocalStream::connect(socket).map_err(|_| "providerLaunchFailed")?;
+    read_plan(Duplex::new(LocalStream::connect(socket).map_err(|_| "providerLaunchFailed")?))
+}
+
+fn read_plan(stream: Duplex) -> Result<Plan, &'static str> {
     stream.set_read_timeout(Some(Duration::from_secs(10))).map_err(|_| "providerLaunchFailed")?;
     let mut line = Vec::new();
     let mut reader = BufReader::new(stream).take(MAX_PLAN as u64);
@@ -548,6 +551,15 @@ mod tests {
         assert_eq!(late.serve(&crate::platform::fake::Processes::default(), &plan, Duration::from_millis(100)), Err("providerLaunchTimeout"));
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_plan_that_came_before_the_read_began_is_taken() {
+        // The app sends the plan and closes at once, so all of it can happen before the program sets its read limit.
+        let plan = Plan { program: "claude".into(), args: Vec::new(), env: vec![("ANTHROPIC_AUTH_TOKEN".into(), TOKEN.into())] };
+        let (app, program) = LocalStream::pair().unwrap();
+        send(app, &plan).unwrap();
+        assert_eq!(read_plan(Duplex::new(program)).unwrap(), plan);
     }
 
     #[test]

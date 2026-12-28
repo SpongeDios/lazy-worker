@@ -503,6 +503,14 @@ mod tests {
         HubShares { pass_through: true, pass_through_on: true, ..HubShares::default() }
     }
 
+    #[test]
+    fn a_hub_that_refuses_and_closes_at_once_is_still_heard() {
+        let (app, mut hub) = LocalStream::pair().unwrap();
+        hub.write_all(b"{\"error\":\"providerOff\"}\n").unwrap();
+        drop(hub);
+        assert_eq!(read_answer(&Duplex::new(app), Duration::from_secs(5)).unwrap(), b"{\"error\":\"providerOff\"}\n");
+    }
+
     /// Holds one link as the hub would open it, and answers each stream with `answer` and then an echo.
     fn link(channels: &Arc<HubChannels>, answer: &'static str) -> (Arc<mux::Link>, thread::JoinHandle<()>) {
         let (app, hub) = LocalStream::pair().unwrap();

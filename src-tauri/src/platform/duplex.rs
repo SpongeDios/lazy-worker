@@ -47,8 +47,14 @@ impl Duplex {
         end(&self.0);
     }
 
+    /// Limits how long a read waits. macOS refuses it with `EINVAL` once the other end closed. What that end sent is still
+    /// here to read and no read waits any more, so it is not an error.
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.0.set_read_timeout(timeout)
+        match self.0.set_read_timeout(timeout) {
+            // The library refuses a limit of zero with the same kind, and no code of the system.
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput && error.raw_os_error().is_some() => Ok(()),
+            result => result,
+        }
     }
 
     pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
@@ -153,6 +159,18 @@ mod tests {
         duplex.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
         let error = (&duplex).read(&mut [0u8; 8]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn a_read_limit_set_after_the_other_end_closed_still_reads_what_it_sent() {
+        let (duplex, mut other) = pair();
+        other.write_all(b"answer").unwrap();
+        drop(other);
+        duplex.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut answer = Vec::new();
+        (&duplex).read_to_end(&mut answer).unwrap();
+        assert_eq!(answer, b"answer");
+        assert!(duplex.set_read_timeout(Some(Duration::ZERO)).is_err(), "a limit that is not one is still refused");
     }
 
     #[test]
