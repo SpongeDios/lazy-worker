@@ -27,6 +27,21 @@ jobs:
           workspaces: |
             src-tauri
             scripts/release-verifier
+      # The Meetings helpers build on their own (`src-tauri/build.rs`), out of the folder that rust-cache keeps, and compiling
+      # Whisper and llama.cpp again took most of this job. They are kept whole, because rust-cache would delete the libraries
+      # and the patched sources that `build.rs` unpacks in them. llama.cpp builds again when the folders of its sources are
+      # newer, so those stay too.
+      - id: tools
+        run: echo "id=$( (rustc -vV; xcrun clang --version; xcrun swift --version; sysctl -n machdep.cpu.brand_string) 2>/dev/null | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            src-tauri/src/platform/unix/helpers/models/target
+            src-tauri/src/platform/unix/helpers/llm/target
+            src-tauri/src/platform/macos/speakers/helper/.build
+            ~/.cargo/registry/src/*/llama-cpp-sys-2-*
+          key: meetings-helpers-macos-${{ steps.tools.outputs.id }}-${{ hashFiles('src-tauri/build.rs', 'src-tauri/src/platform/unix/helpers/*/Cargo.*', 'src-tauri/src/platform/unix/helpers/*/build.rs', 'src-tauri/src/platform/unix/helpers/*/*.patch', 'src-tauri/src/platform/macos/speakers/helper/Package.swift') }}
+          restore-keys: meetings-helpers-macos-${{ steps.tools.outputs.id }}-
       # The echo canceller of Meetings builds WebRTC from its own sources.
       - run: brew install meson ninja
       - run: npm ci
@@ -74,6 +89,18 @@ jobs:
         with:
           cache-on-failure: true
           workspaces: src-tauri
+      # The Meetings helpers, as in the job of the Mac.
+      - id: tools
+        run: echo "id=$( (rustc -vV; cc --version) | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            src-tauri/src/platform/unix/helpers/models/target
+            src-tauri/src/platform/unix/helpers/llm/target
+            src-tauri/src/platform/linux/speakers/helper/target
+            ~/.cargo/registry/src/*/llama-cpp-sys-2-*
+          key: meetings-helpers-linux-${{ steps.tools.outputs.id }}-${{ hashFiles('src-tauri/build.rs', 'src-tauri/src/platform/unix/helpers/*/Cargo.*', 'src-tauri/src/platform/unix/helpers/*/build.rs', 'src-tauri/src/platform/unix/helpers/*/*.patch', 'src-tauri/src/platform/linux/speakers/helper/Cargo.*', 'src-tauri/src/platform/linux/speakers/helper/*.patch') }}
+          restore-keys: meetings-helpers-linux-${{ steps.tools.outputs.id }}-
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libvulkan-dev glslc spirv-headers libclang-dev pkg-config meson ninja-build
       - run: npm ci
       - run: npm run build
