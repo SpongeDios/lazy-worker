@@ -463,12 +463,12 @@ pub(super) async fn run(
                         inbox::NewEntry {
                             kind: inbox::Kind::Info,
                             key: "peerLeft".into(),
-                            params: [("name".to_owned(), inbox::preview(&name))].into(),
+                            params: [("name".to_owned(), inbox::preview(&name)), (inbox::ITEM_PARAM.to_owned(), id.clone())].into(),
                             route: Some("devices".into()),
                             live: false,
                         },
                         inbox::Alert::No,
-                        inbox::Repeat::Allow,
+                        inbox::Repeat::Replace,
                     );
                 }
                 // The schedules of a device go with its access, even when its line could not be removed.

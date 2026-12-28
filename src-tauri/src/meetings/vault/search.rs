@@ -128,7 +128,9 @@ fn read_texts(unlocked: &Unlocked, meeting: u64) -> Result<Texts, Code> {
         }
     }
     // The people of a summary are tokens; search reads their names as of now, so a rename or a yes changes what is found.
-    let roster = crate::meetings::summary::Roster::of(&voices, None, std::iter::empty::<records::Segment>());
+    let mut voices = voices.view();
+    voices.numbers.clone_from(&meta.numbers);
+    let roster = crate::meetings::summary::Roster::of_view(&voices, None, segments.values());
     let (summary, doc) = (summary_text(&summary, &roster), summary_text(&doc, &roster));
     let mut segments: Vec<records::Segment> = segments.into_values().collect();
     segments.sort_by_key(|segment| (segment.start_ms, segment.id));

@@ -10,6 +10,7 @@ const spokenPairable = ["es", "en", "pt", "fr", "de", "it", "ca", "nl", "pl", "j
 import { mountEnginePicker, OWN_SERVERS, planGlyph, rememberedModel } from "./meetings-engine";
 import { mountJobs } from "./meeting-jobs";
 import { mountMeetingPages } from "./meetings-pages";
+import { modelInUse } from "./meeting-models";
 import { costText, effortMark, effortWord, isLow, mountPlanMeter, planName, usageText, type MeterJob } from "./meeting-plans";
 import { summariesChosen } from "../bridge/meeting-summaries";
 import { engineNoticeClosed, mountBanner } from "./meeting-banner";
@@ -430,7 +431,7 @@ export function mountMeetings(host: Host) {
     const flag = roleFlag[role];
     // One page chooses the service, the model and the effort of the job: it has room for what each list says of its models.
     const chooseLabel = bind(h("span"), "jobsChange");
-    const choose: HTMLButtonElement = actionButton({ icon: "sliders-horizontal", label: chooseLabel, attributes: { "data-models-open": role }, onClick: () => picker.openModels(choose, undefined, role) });
+    const choose: HTMLButtonElement = actionButton({ icon: "sliders-horizontal", label: chooseLabel, attributes: { "data-models-open": role }, onClick: () => picker.openModels(undefined, role) });
     const power = toggle(label, () => settings[flag], on => change(current => ({ ...current, [flag]: on, firstUseDone: true })));
     const removeIcon = iconButton({
       icon: "trash-2", label: t("jobsRemoveModel"),
@@ -450,10 +451,6 @@ export function mountMeetings(host: Host) {
     /** Output key for which an `unlisted` failure was already retried once the exit became usable. */
     let retriedOutput = "";
     const source = (engine: MeetingEngine) => (engine.kind === "plan" ? { plan: engine.plan } : engine.kind === "provider" ? { server: engine.server } : undefined);
-    const current = () => {
-      const engine = settings[role].engine;
-      return engine.kind === "unset" ? undefined : engine.kind === "provider" ? engine.model : engine.model ?? "";
-    };
 
     const render = () => {
       const saved = settings[role];
@@ -506,8 +503,7 @@ export function mountMeetings(host: Host) {
           });
         }
       }
-      // A plan with no model of its own uses the suggested one of this job.
-      const id = current() || (saved.engine.kind === "plan" ? state?.suggested[role][saved.engine.plan] ?? "" : "");
+      const id = modelInUse(role, saved.engine, state?.suggested);
       const model = listed.find(entry => entry.id === id);
       const words = [engineName(saved.engine)];
       if (has) words.push(model?.name ?? id, costText(model, t, host.language()));
@@ -901,6 +897,8 @@ export function mountMeetings(host: Host) {
     },
   });
 
+  renders.push(() => picker.sync());
+
   // What Meetings does and with what: the one place where it is set, as a window and as the first block of this page.
   /** Where the page of the models was opened from, and leads back to. */
   let pageFrom: "settings" | "library" = "settings";
@@ -928,7 +926,7 @@ export function mountMeetings(host: Host) {
     change,
     useEngine(engine, from) {
       // A plan asks which of its models write, and with how much effort: they cost differently.
-      if (engine.kind === "plan") return picker.openModels(from, engine.plan);
+      if (engine.kind === "plan") return picker.openModels(engine.plan);
       if (engine.kind !== "provider") {
         chooseEngine("format", engine);
         chooseEngine("summary", engine);
@@ -938,13 +936,13 @@ export function mountMeetings(host: Host) {
       const format = rememberedModel(engine.server, "format");
       const summary = rememberedModel(engine.server, "summary");
       if (format && summary) {
-        chooseEngine("format", { kind: "provider", server: engine.server, model: format });
-        chooseEngine("summary", { kind: "provider", server: engine.server, model: summary });
+        chooseEngine("format", picker.engineWith("format", engine.server, format));
+        chooseEngine("summary", picker.engineWith("summary", engine.server, summary));
       } else if (server) picker.openServer(from, "summary", server);
     },
     signIn: (from, plan) => picker.openSignIn(from, plan),
-    chooseModels: (from, plan) => picker.openModels(from, plan),
-    chooseRole: (role, from) => picker.openModels(from, undefined, role),
+    chooseModels: (_from, plan) => picker.openModels(plan),
+    chooseRole: role => picker.openModels(undefined, role),
     addProvider: (from, template) => picker.openAdd(from, "summary", template),
     engineProblem,
     refresh: () => api.refresh(),
@@ -1004,7 +1002,7 @@ export function mountMeetings(host: Host) {
       const recording = (await desktop.getMeetingsState()).recording;
       if (!recording) return null;
       const doc = await desktop.getMeeting(recording.id).catch(() => undefined);
-      return { ...recording, title: doc && !doc.titleAuto ? doc.title : null };
+      return { ...recording, title: doc && !doc.titleAuto ? doc.title : null, titleSuggested: doc?.titleSuggested };
     },
     notesChanged: () => {
       pages.drawRecovery();
@@ -1533,6 +1531,11 @@ export function mountMeetings(host: Host) {
       settingsTabs.select("summaries");
       refreshUsage();
       window.setTimeout(() => spotlight(limit.root), 320);
+    },
+    /** Opens the page of the models on a job, from a notification that says its model changed. */
+    showModels(role: MeetingRole): void {
+      if (host.remote || supported === false) return;
+      picker.openModels(undefined, role);
     },
     showTasks(): void {
       tabs.select("library");

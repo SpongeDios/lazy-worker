@@ -245,6 +245,8 @@ export type AppNotification = {
   route: string | null;
   /** True while it states something still true, such as an update that waits. It goes when that ends, not when seen. */
   live?: boolean;
+  /** True for what only informs: it shows below the others in one line and is not counted. */
+  quiet?: boolean;
 };
 export type LauncherShortcut = {
   enabled: boolean;
@@ -416,8 +418,8 @@ export type MeetingPlan = "chatgpt" | "copilot";
 /** The part of a meeting that a copy takes. */
 export type MeetingCopy = "summary" | "transcript";
 
-/** `model` of a plan is left out for the suggested one of the job. `unset`: not chosen yet, so summaries wait and nothing leaves the device. */
-export type MeetingEngine = { kind: "unset" } | { kind: "plan"; plan: MeetingPlan; model?: string } | { kind: "provider"; server: string; model: string };
+/** `model` of a plan is left out for the suggested one of the job, and `suggested` marks one of a provider (OpenRouter): both go on to the newest of its family. `unset`: not chosen yet, so summaries wait and nothing leaves the device. */
+export type MeetingEngine = { kind: "unset" } | { kind: "plan"; plan: MeetingPlan; model?: string } | { kind: "provider"; server: string; model: string; suggested?: boolean };
 export type MeetingEffort = "low" | "medium" | "high";
 /** An engine and how much it thinks (`null`: the model's own). The two jobs each have one: `format` (live formatting) and `summary`. */
 export type MeetingProfile = { engine: MeetingEngine; effort: MeetingEffort | null };
@@ -533,8 +535,10 @@ export type MeetingItem = {
   /** How many voices with something to say have no name yet. */
   unnamed: number;
   tasks: MeetingTask[];
-  /** A title that the summary made from the content. It waits for a yes while the title is the automatic one. */
+  /** The name of the call window. It waits for a yes while the title is the recorder's own. */
   suggestedTitle?: string | null;
+  /** The AI gave the title: it stands, marked until the person says yes to it, changes it, or closes the meeting. */
+  titleSuggested?: boolean;
   /** The title is still the recorder's (program and time): a view names it with `meetingTitle` instead. */
   titleAuto?: boolean;
   /** The one type of the meeting (a key of the list of types), and the series that its window name makes. */
@@ -595,6 +599,8 @@ export type MeetingChange = {
   favorite?: boolean;
   cover?: boolean;
   title?: string; folder?: string; tags?: string[]; people?: string[]; notes?: string;
+  /** The person closed the meeting with this suggested title in front of them: it stands from now on. */
+  seenTitle?: string;
   /** The type of the meeting (a key of the list of types). */
   kind?: string;
   expectedNotes?: string;

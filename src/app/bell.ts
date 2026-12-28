@@ -1,3 +1,4 @@
+import { modelName } from "../ui/model-picker";
 import { desktop, type AppNotification } from "../bridge/desktop";
 import { messages, type Language, type Message } from "../i18n/messages";
 import { age, type AgeUnit } from "../ui/time";
@@ -24,7 +25,7 @@ type Row = { root: HTMLLIElement; title: HTMLElement; detail: HTMLElement; time:
 /**
  * The bell in the title bar and its window. It is live, not a history: an entry that states something still true
  * (`live`) stays until that ends, and news goes once the person has seen it, when the window closes. Text that a
- * device sent is set as text only.
+ * device sent is set as text only. What only informs (`quiet`) shows below in one line and is not counted.
  */
 export function mountBell({ translate, language, refreshIcons, navigate }: {
   translate: (message: Message) => string;
@@ -38,6 +39,8 @@ export function mountBell({ translate, language, refreshIcons, navigate }: {
   const count = document.getElementById("bell-count")!;
   const overlay = document.getElementById("bell-window")!;
   const list = document.getElementById("bell-list")!;
+  const quietGroup = document.getElementById("bell-quiet")!;
+  const quietList = document.getElementById("bell-quiet-list")!;
   const empty = document.getElementById("bell-empty")!;
   const close = document.getElementById("bell-close") as HTMLButtonElement;
   const clear = actionButton({ icon: "list-x", label: h("span", { "data-text": "notificationsClear" }, messages.en.notificationsClear), onClick: () => ask.open(clear) });
@@ -55,13 +58,19 @@ export function mountBell({ translate, language, refreshIcons, navigate }: {
 
   setHidden(tip, false);
 
+  /** The values of an entry as people read them: a model by its name, not its id. */
+  function words(entry: AppNotification): Record<string, string> {
+    if (!entry.key.startsWith("meetingsModelMoved")) return entry.params;
+    return { ...entry.params, model: modelName(entry.params.model ?? "") };
+  }
+
   function title(entry: AppNotification): string {
-    return isMessage(entry.key) ? fill(translate(entry.key), entry.params) : entry.key;
+    return isMessage(entry.key) ? fill(translate(entry.key), words(entry)) : entry.key;
   }
 
   function detail(entry: AppNotification): string {
-    const key = entry.params.detail;
-    return key && isMessage(key) ? fill(translate(key), entry.params) : "";
+    const key = entry.quiet ? undefined : entry.params.detail;
+    return key && isMessage(key) ? fill(translate(key), words(entry)) : "";
   }
 
   function elapsed(at: number): string {
@@ -118,8 +127,8 @@ export function mountBell({ translate, language, refreshIcons, navigate }: {
   }
 
   function renderCount(): void {
-    // Every entry is still new, so the count is the list.
-    const shown = entries.length;
+    // Every entry is still new, so the count is what asks for something.
+    const shown = entries.filter(entry => !entry.quiet).length;
     count.toggleAttribute("data-alert", entries.some(entry => entry.kind === "error"));
     count.toggleAttribute("data-urgent", entries.some(urgent));
     setHidden(count, shown === 0);
@@ -132,7 +141,7 @@ export function mountBell({ translate, language, refreshIcons, navigate }: {
     const languageChanged = renderedLanguage !== language();
     renderedLanguage = language();
     let added = false;
-    const shown = entries.map(entry => {
+    const rowOf = (entry: AppNotification) => {
       let row = rows.get(entry.id);
       if (!row) {
         row = build(entry);
@@ -141,7 +150,9 @@ export function mountBell({ translate, language, refreshIcons, navigate }: {
       }
       update(row, entry);
       return row.root;
-    });
+    };
+    const quiet = entries.filter(entry => entry.quiet).map(rowOf);
+    const shown = entries.filter(entry => !entry.quiet).map(rowOf);
     for (const [id, row] of rows) {
       if (!entries.some(entry => entry.id === id)) {
         row.root.remove();
@@ -149,6 +160,8 @@ export function mountBell({ translate, language, refreshIcons, navigate }: {
       }
     }
     list.replaceChildren(...shown);
+    quietList.replaceChildren(...quiet);
+    setHidden(quietGroup, quiet.length === 0);
     setHidden(empty, entries.length > 0);
     renderCount();
     if (added || languageChanged) refreshIcons();

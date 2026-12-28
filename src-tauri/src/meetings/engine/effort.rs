@@ -40,6 +40,13 @@ pub struct ModelChoice {
     pub sees: Option<bool>,
 }
 
+impl ModelChoice {
+    /// OpenRouter lists an endpoint of the model that keeps no prompt.
+    pub fn keeps_nothing(&self) -> bool {
+        self.router.as_ref().is_some_and(|router| router.zdr)
+    }
+}
+
 /// What OpenRouter says of a model: `free` costs nothing (an id that ends in `:free`, or a price of 0 in and out), and `zdr`
 /// has an endpoint that keeps no prompt (`GET /api/v1/endpoints/zdr`, read 2026-12-19). `context` is the most tokens it reads,
 /// and `about` the first words of OpenRouter's description of it (shown as text only).
@@ -158,15 +165,16 @@ fn family(id: &str) -> Option<(String, Vec<u32>, String)> {
 
 /// The newest model of the family of `tested` that a service lists, so a suggestion follows its family without a release of
 /// the app: the same name with a higher version (never a variant such as `-fast` or a dated copy), at no higher price, and
-/// with zero retention where the tested one has it. Without such a model, `tested` itself.
-pub fn newest(tested: &str, list: &[ModelChoice]) -> String {
+/// with zero retention where the tested one has it, or always when the person asks for it (`zdr`). Without such a model,
+/// `tested` itself.
+pub fn newest(tested: &str, list: &[ModelChoice], zdr: bool) -> String {
     let Some((name, version, rest)) = family(tested) else { return tested.to_owned() };
     let now = list.iter().find(|model| model.id == tested);
     let price = |model: &ModelChoice| model.cost.map(|cost| cost.weight());
     let no_worse = |model: &ModelChoice| {
         let dearer = now.and_then(price).zip(price(model)).is_some_and(|(now, new)| new > now);
-        let keeps = now.and_then(|now| now.router.as_ref()).is_some_and(|router| router.zdr) && !model.router.as_ref().is_some_and(|router| router.zdr);
-        !dearer && !keeps
+        let needs = zdr || now.is_some_and(ModelChoice::keeps_nothing);
+        !dearer && (!needs || model.keeps_nothing())
     };
     list.iter()
         .filter(|model| no_worse(model))
@@ -222,6 +230,22 @@ pub const OPENROUTER_FORMAT: &[&str] = &["anthropic/claude-haiku-5.5", "openai/g
 /// For shared screens, the two that found all 21 real frames of Zoom, Teams and Meet (2026-12-20), the cheap one first.
 pub const OPENROUTER_SLIDES: &[&str] = &["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5"];
 
+/// The models suggested on OpenRouter for a job, as tested.
+pub fn routed_models(role: Role) -> &'static [&'static str] {
+    match role {
+        Role::Format => OPENROUTER_FORMAT,
+        Role::Summary => OPENROUTER_SUMMARY,
+        Role::Slides => OPENROUTER_SLIDES,
+    }
+}
+
+/// The model of a plan that the app suggests for a job, from the list of the plan. Where that list says what each model costs
+/// (Copilot), the formatting takes the cheap, fast one of it (`practical`), never an expensive one.
+pub fn suggested_of(plan: Plan, role: Role, list: &[ModelChoice]) -> String {
+    let cheap = if plan == Plan::Copilot && role == Role::Format { practical(list) } else { None };
+    cheap.map_or_else(|| newest(suggested_model(plan, role), list, false), |model| model.id.clone())
+}
+
 /// The suggested models of one engine for each job, the first one first.
 #[derive(Serialize)]
 pub struct ByJob {
@@ -244,15 +268,15 @@ pub struct Suggested {
 /// `list` gives the models that a service was last seen to offer: each suggestion is the newest of its family there.
 pub fn suggested(list: &dyn Fn(Listed) -> Vec<ModelChoice>) -> Suggested {
     let (chatgpt, copilot, openrouter) = (list(Listed::Plan(Plan::Chatgpt)), list(Listed::Plan(Plan::Copilot)), list(Listed::Openrouter));
-    let by_plan = |role| ByPlan { chatgpt: newest(suggested_model(Plan::Chatgpt, role), &chatgpt), copilot: newest(suggested_model(Plan::Copilot, role), &copilot) };
-    let routed = |tested: &[&str]| tested.iter().map(|id| newest(id, &openrouter)).collect();
+    let by_plan = |role| ByPlan { chatgpt: suggested_of(Plan::Chatgpt, role, &chatgpt), copilot: suggested_of(Plan::Copilot, role, &copilot) };
+    let routed = |role| routed_models(role).iter().map(|id| newest(id, &openrouter, false)).collect();
     let effort = |role| EffortByPlan { chatgpt: suggested_effort(Plan::Chatgpt, role), copilot: suggested_effort(Plan::Copilot, role) };
     Suggested {
         format: by_plan(Role::Format),
         summary: by_plan(Role::Summary),
         slides: by_plan(Role::Slides),
         effort: SuggestedEffort { format: effort(Role::Format), summary: effort(Role::Summary), slides: effort(Role::Slides) },
-        openrouter: ByJob { format: routed(OPENROUTER_FORMAT), summary: routed(OPENROUTER_SUMMARY), slides: routed(OPENROUTER_SLIDES) },
+        openrouter: ByJob { format: routed(Role::Format), summary: routed(Role::Summary), slides: routed(Role::Slides) },
     }
 }
 
@@ -306,20 +330,23 @@ mod tests {
             priced("claude-haiku-5.5", 10.0, 50.0), priced("claude-sonnet-5.5", 200.0, 1000.0), priced("claude-sonnet-5.6", 200.0, 1000.0),
             priced("claude-sonnet-5.7-fast", 200.0, 1000.0), priced("claude-sonnet-4.6", 200.0, 1000.0), priced("claude-opus-5.9", 400.0, 2000.0),
         ];
-        assert_eq!(newest("claude-sonnet-5.5", &list), "claude-sonnet-5.6", "not a variant, not another family");
-        assert_eq!(newest("claude-haiku-5.5", &list), "claude-haiku-5.5");
-        assert_eq!(newest("claude-sonnet-5.5", &[]), "claude-sonnet-5.5", "nothing listed yet");
+        assert_eq!(newest("claude-sonnet-5.5", &list, false), "claude-sonnet-5.6", "not a variant, not another family");
+        assert_eq!(newest("claude-haiku-5.5", &list, false), "claude-haiku-5.5");
+        assert_eq!(newest("claude-sonnet-5.5", &[], false), "claude-sonnet-5.5", "nothing listed yet");
         // Numbers and not words order the versions, and the name may go on after them.
-        assert_eq!(newest("gpt-6.2-sol", &[priced("gpt-6.10-sol", 1.0, 1.0), priced("gpt-6.9-sol", 1.0, 1.0), priced("gpt-7-luna", 1.0, 1.0)]), "gpt-6.10-sol");
+        assert_eq!(newest("gpt-6.2-sol", &[priced("gpt-6.10-sol", 1.0, 1.0), priced("gpt-6.9-sol", 1.0, 1.0), priced("gpt-7-luna", 1.0, 1.0)], false), "gpt-6.10-sol");
         // The tested one is gone from the list: the newest that is there.
-        assert_eq!(newest("claude-sonnet-5.5", &[priced("claude-sonnet-6", 200.0, 1000.0)]), "claude-sonnet-6");
+        assert_eq!(newest("claude-sonnet-5.5", &[priced("claude-sonnet-6", 200.0, 1000.0)], false), "claude-sonnet-6");
         // A dearer one is the person's choice, never the app's.
-        assert_eq!(newest("claude-sonnet-5.5", &[priced("claude-sonnet-5.5", 200.0, 1000.0), priced("claude-sonnet-6", 300.0, 1500.0)]), "claude-sonnet-5.5");
+        assert_eq!(newest("claude-sonnet-5.5", &[priced("claude-sonnet-5.5", 200.0, 1000.0), priced("claude-sonnet-6", 300.0, 1500.0)], false), "claude-sonnet-5.5");
         // A dated copy is not a new version, and one that keeps the prompt does not replace one that does not.
         let routed = |id: &str, zdr| ModelChoice { router: Some(Router { free: false, zdr, context: None, about: None }), ..priced(id, 2.0, 10.0) };
-        assert_eq!(newest("anthropic/claude-sonnet-5.5", &[routed("anthropic/claude-sonnet-5.5", true), routed("anthropic/claude-sonnet-5.6", false), routed("anthropic/claude-sonnet-5.5-20270101", true)]), "anthropic/claude-sonnet-5.5");
-        assert_eq!(newest("anthropic/claude-sonnet-5.5", &[routed("anthropic/claude-sonnet-5.5", true), routed("anthropic/claude-sonnet-5.6", true)]), "anthropic/claude-sonnet-5.6");
-        assert_eq!(newest("own-model", &list), "own-model");
+        assert_eq!(newest("anthropic/claude-sonnet-5.5", &[routed("anthropic/claude-sonnet-5.5", true), routed("anthropic/claude-sonnet-5.6", false), routed("anthropic/claude-sonnet-5.5-20270101", true)], false), "anthropic/claude-sonnet-5.5");
+        assert_eq!(newest("anthropic/claude-sonnet-5.5", &[routed("anthropic/claude-sonnet-5.5", true), routed("anthropic/claude-sonnet-5.6", true)], false), "anthropic/claude-sonnet-5.6");
+        // With zero retention asked, a model that no list shows with it is never taken, whatever is known of the tested one.
+        assert_eq!(newest("anthropic/claude-sonnet-5.5", &[routed("anthropic/claude-sonnet-5.5", false), routed("anthropic/claude-sonnet-5.6", false)], true), "anthropic/claude-sonnet-5.5");
+        assert_eq!(newest("anthropic/claude-sonnet-5.5", &[routed("anthropic/claude-sonnet-5.5", false), routed("anthropic/claude-sonnet-5.6", true)], true), "anthropic/claude-sonnet-5.6");
+        assert_eq!(newest("own-model", &list, false), "own-model");
     }
 
     #[test]

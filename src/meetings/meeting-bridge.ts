@@ -193,26 +193,30 @@ function previewBridge(options: PreviewOptions): Bridge {
       sentFormatted.clear();
       marked.clear();
     }
-    // The summary proposes a title after 20 s of the sample, until the person accepts it.
-    const suggestedTitle = !options.demo && (outside?.seconds ?? seconds()) >= 20 && !titleSettled && !outside?.title ? "Plan de lanzamiento de enero" : null;
-    if (outside) return { ...outside, suggestedTitle: outside.suggestedTitle ?? suggestedTitle, title: outside.title ?? null, warning: outside.warning ?? query.get("warning") };
+    // The first summary names the meeting after 20 s of the sample. With `?title=window` there is no AI: the name of the
+    // call window waits for a yes instead.
+    const proposed = !options.demo && (outside?.seconds ?? seconds()) >= 20 && !titleSettled && !outside?.title ? "Plan de lanzamiento de enero" : null;
+    const named = proposed && query.get("title") === "window" ? { suggestedTitle: proposed } : proposed ? { title: proposed, titleSuggested: true } : {};
+    if (outside) return { ...outside, title: outside.title ?? null, ...named, warning: outside.warning ?? query.get("warning") };
     const interrupted = query.has("interrupted");
     const partial = interrupted || query.has("partial");
     return ended ? null : {
-      id: meeting, seconds: Math.floor(seconds()), paused: paused !== null, warning: query.get("warning"), suggestedTitle, title: ownTitle, app: "teams",
+      id: meeting, seconds: Math.floor(seconds()), paused: paused !== null, warning: query.get("warning"), title: ownTitle, ...named, app: "teams",
       // `?pauses` plays a wait of six minutes after the second line.
       pauses: query.has("pauses") ? [{ startMs: 6000, endMs: 366_000 }] : [], speechModel: SPEECH_MODELS[speech],
       transcriptionInterrupted: interrupted, partial, firstLossMs: partial ? 0 : null,
     };
   };
   // `?chips` plays the three states of a name: Carlos is named, Laura waits for a yes, and Pedro is still being identified.
-  const sampleNamed: Record<string, string> = query.has("chips") ? { v1: "Carlos Vega" } : {};
+  // `?chips=same` has the first voice confirmed as Laura too, so a yes asks to merge the two.
+  const sampleNamed: Record<string, string> = query.has("chips") ? { v1: query.get("chips") === "same" ? "Laura Méndez" : "Carlos Vega" } : {};
+  const sampleMerged: Record<string, string> = {};
   const rejected = new Set<string>();
   const guess = (lines: LiveSegment[]): LiveSegment[] => query.has("chips") ? lines.map(line => line.speaker === "v3" ? { ...line, tentative: true } : line) : lines;
   const voicesNow = (named: boolean): LiveVoices => {
     const base = query.has("chips") ? { names: {}, proposals: { v2: { name: "Laura Méndez", votes: 7, of: 8, program: "zoom" as const } }, known: [], merged: {} } : sampleVoices(named, true);
-    const proposals = Object.fromEntries(Object.entries(base.proposals).filter(([voice]) => !rejected.has(voice) && !sampleNamed[voice]));
-    return { ...base, names: { ...base.names, ...sampleNamed }, proposals };
+    const proposals = Object.fromEntries(Object.entries(base.proposals).filter(([voice]) => !rejected.has(voice) && !sampleNamed[voice] && !sampleMerged[voice]));
+    return { ...base, names: { ...base.names, ...sampleNamed }, merged: { ...base.merged, ...sampleMerged }, proposals };
   };
   const sent = new Set<number>();
   const sentFormatted = new Set<number>();
@@ -369,7 +373,9 @@ function previewBridge(options: PreviewOptions): Bridge {
     async setSpeechModel(engine) { speech = engine; },
     async speechModels() { return ["whisper", "cohereNano"]; },
     async answerName(_meeting, voice, name) {
-      if (name !== null) sampleNamed[voice] = name;
+      const same = Object.keys(sampleNamed).find(other => other !== voice && sampleNamed[other] === name);
+      if (same) sampleMerged[voice] = same;
+      else if (name !== null) sampleNamed[voice] = name;
       else rejected.add(voice);
       const voices = voicesNow(!!options.demo || query.has("names"));
       sink?.voices?.({ kind: "voices", meeting, voices });

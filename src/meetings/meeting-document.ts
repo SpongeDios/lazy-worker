@@ -4,12 +4,13 @@ import { listen } from "@tauri-apps/api/event";
 import { desktop, type MeetingChange, type MeetingCopy, type MeetingDocument, type MeetingItem, type MeetingFolder, type MeetingPicture, type MeetingProfile, type MeetingsSettings, type MeetingTrial } from "../bridge/desktop";
 import type { ContributionKind } from "../bridge/meeting-types";
 import { collapse, disclosure, fill, h, icon, labels, setAttribute, setText, tipped } from "../ui/dom";
-import { actionButton, copyButton, hoverCard, iconButton, notice, suggestionBar, tip } from "../ui/ui";
+import { actionButton, copyButton, hoverCard, iconButton, notice, suggestionBar, suggestionMark, tip } from "../ui/ui";
 import type { EditorHooks } from "./meeting-editor";
 import { fromSummary, saysTheSame, showsAsks } from "./summary-blocks";
 import { assemble, disassemble, SECTIONS, type Layout, type RowKind, type Titles } from "./summary-doc";
 import { mountSummaryPage, type SummaryPage } from "./summary-page";
 import { createPeople } from "./speaker-chips";
+import { personNumbers } from "./voice-names";
 import { voiceOfToken } from "./speaker-tokens";
 import { mountDocumentOrganize } from "./meeting-organize";
 import { failureKey } from "./summary-words";
@@ -20,6 +21,7 @@ import { gapsOf } from "./meeting-losses";
 import { meetingParticipants, participantsOf } from "./meeting-participants";
 import { meetingParts } from "./meeting-parts";
 import { mountVoicePopover, pictureCaption, pictureViewer, quotesOf } from "./meeting-voices";
+import { voiceNaming } from "./voice-join";
 import { moreMenu, mountPopover, type MenuChoice } from "../ui/menus";
 import { modelName } from "../ui/model-picker";
 import { engineLabel } from "./meeting-plans";
@@ -148,6 +150,11 @@ export function mountMeetingDocument(host: Host) {
   function queue(change: MeetingChange): void {
     if (!meeting) return;
     Object.assign(pending, change);
+    // A title that the person accepts or types is theirs at once: nothing about it waits for an answer.
+    if (change.title !== undefined) {
+      Object.assign(meeting, { title: change.title, titleAuto: false, titleSuggested: false, suggestedTitle: null });
+      showSuggestion();
+    }
     window.clearTimeout(timer);
     timer = window.setTimeout(() => void flush(), SAVE_DELAY);
   }
@@ -260,8 +267,26 @@ export function mountMeetingDocument(host: Host) {
     title.setAttribute("aria-label", t("docTitle"));
   });
 
-  // The title that the summary proposed, while the title is still the automatic one: the person accepts it or edits it.
-  // It never replaces a title by itself, and one that the person typed is never offered a replacement.
+  // A title that the AI gave is the title already, with a mark beside it: ✓ keeps it, and typing changes it. Closing the
+  // meeting keeps it too. With no AI, the name of the call window waits in a bar while the title is the recorder's own.
+  const titleMark = suggestionMark({
+    label: bind(h("span"), "titleSuggested"), accept: t("titleSuggestedAccept"), edit: t("titleSuggestedEdit"), class: "doc-title-mark",
+    onAccept: () => {
+      if (!meeting) return;
+      // What the field shows: the title of the AI, or what the person typed over it.
+      queue({ title: title.value.replace(/\s+/g, " ").trim() || meeting.title });
+      void flush();
+    },
+    onEdit: () => {
+      title.focus({ preventScroll: true });
+      title.select();
+    },
+  });
+  track(() => {
+    titleMark.accept.setLabel(t("titleSuggestedAccept"));
+    titleMark.edit.setLabel(t("titleSuggestedEdit"));
+  });
+  hideNow(titleMark.root, true);
   const bar = suggestionBar({ accept: bind(h("span"), "liveTitleAccept"), edit: bind(h("span"), "liveTitleEdit"), class: "doc-suggest" });
   const { text: suggestText, accept: suggestAccept, edit: suggestEdit } = bar;
   const suggestBox = collapse(bar.root);
@@ -285,6 +310,7 @@ export function mountMeetingDocument(host: Host) {
     const suggestion = editable ? meeting?.suggestedTitle ?? null : null;
     setText(suggestText, suggestion ? fill(t("liveTitleSuggested"), { title: suggestion }) : "");
     suggestBox.set(suggestion !== null);
+    setHidden(titleMark.root, !(editable && meeting?.titleSuggested));
   }
 
   const dateValue = h("span", { class: "doc-prop-value" });
@@ -517,6 +543,7 @@ export function mountMeetingDocument(host: Host) {
 
   // The people of the meeting wherever the summary names them are chips with the name that the voice has now. A press names the
   // voice, in the same popover as the transcript.
+  const naming = voiceNaming(t);
   const chips = createPeople({ translate: t, open: editable ? (voice, from) => nameVoice(voice, from) : undefined });
 
   // Regenerate and Process again open one window: the model and effort for this run only (the saved ones first), what is done
@@ -674,7 +701,7 @@ export function mountMeetingDocument(host: Host) {
   const tabEnd = h("div", { class: "doc-tab-end" }, copySlot.root, regenSlot.root, splitSlot.root);
   const tabBar = h("div", { class: "doc-tab-bar" }, tabs.bar, tabEnd);
   const titleLine = h("div", { class: "doc-title-line" }, title,
-    editable && h("div", { class: "doc-title-tools" }, favoriteControl.root, menuBox, copyStatus));
+    editable && h("div", { class: "doc-title-tools" }, titleMark.root, favoriteControl.root, menuBox, copyStatus));
   const page = h("div", { class: "doc-page" }, back, titleLine, parts.note.root, suggestBox.root, organize.card, properties, lossPanel, tabBar, tabs.panels);
   const article = h("article", { class: "doc" }, page);
   // The title and the notes grow with their text, and again when the width of the document changes (the transcript opens beside it).
@@ -890,14 +917,14 @@ export function mountMeetingDocument(host: Host) {
     });
     showMeta();
     drawTranscript(turns, {
-      translate: t, names, proposals, pending: new Set(now ? now.voiceState.known : meeting.voices.known),
+      translate: t, names, proposals, numbers: numbers(), pending: new Set(now ? now.voiceState.known : meeting.voices.known),
       marked: markedIds(lines.values(), now ? now.marks : meeting.marks, now ? now.marked : new Set(meeting.marked)),
       onMark: editable && !meeting.summaryOnly ? markLine : undefined,
       pauses: now ? now.recording?.pauses : meeting.pauses,
       // A voice is named here, in the transcript, by a person at this device. A window that controls another device only reads.
       onVoice: editable ? (turn, head) => nameVoice(turn.speaker, head) : undefined,
       // A name that waits for a yes shows ✓ and ✕ at the first line of its voice, so it is confirmed where it is read.
-      onAnswer: editable && !meeting.summaryOnly ? (turn, name, yes) => answerName(turn, name, yes) : undefined,
+      onAnswer: editable && !meeting.summaryOnly ? answerName : undefined,
       answerAt: turn => turns.find(other => other.speaker === turn.speaker)?.key === turn.key,
       pictures: pictures.length === 0 ? undefined : {
         list: pictures, url: picture => desktop.meetingPictureUrl(meeting!.id, picture.id), caption: picture => pictureCaption(t, picture),
@@ -911,25 +938,25 @@ export function mountMeetingDocument(host: Host) {
 
   /**
    * Yes or no to the name that waits for a voice, from the first line of that voice in the transcript: the same answer as
-   * the popover's. A name that another voice already has would join the two, which only the popover asks about, so it opens.
+   * the popover's. A name that another voice already has joins the two, which a card asks about at the ✓.
    */
-  function answerName(turn: Turn, name: string, yes: boolean): void {
+  function answerName(turn: Turn, name: string, yes: boolean, from: HTMLElement): void {
     if (!meeting || turn.speaker === null) return;
     const voice = turn.speaker;
-    const head = transcriptList.querySelector<HTMLElement>(`[data-turn="${turn.key}"] .turn-head`);
-    const names = live?.model ? live.model.names : new Map(Object.entries(meeting.voices.names));
-    if (yes && [...names].some(([other, taken]) => other !== voice && taken.trim().toLowerCase() === name.trim().toLowerCase())) {
-      if (head) nameVoice(voice, head);
-      return;
-    }
     const id = meeting.id;
-    const request = yes ? desktop.nameMeetingSpeaker(id, voice, name) : desktop.rejectMeetingName(id, voice);
-    void request.then(next => {
+    const send = (request: Promise<MeetingDocument["voices"]>): void => void request.then(next => {
       if (meeting?.id !== id) return;
       live?.model.voicesEvent({ kind: "voices", meeting: id, voices: next });
       return refreshVoices();
     }).catch(failed);
+    if (!yes) return send(desktop.rejectMeetingName(id, voice));
+    naming.give(from, voice, speakerName(voice, t, undefined, numbers()), name, () => (meeting?.id === id ? live?.model.voiceState ?? meeting.voices : undefined), () => send(desktop.nameMeetingSpeaker(id, voice, name)));
   }
+
+  /** The n of "Persona n" of each voice of the meeting. */
+  const numbers = (): ReadonlyMap<string, number> =>
+    live?.model.numbers ?? (!meeting ? new Map() : segments.size === 0 ? new Map(Object.entries(meeting.voices.numbers ?? {}))
+      : personNumbers([...segments.values()].map(line => line.speaker), meeting.voices));
 
   /** The chips of the summary say the names that the voices have now, in the document and in the cards of the sources. */
   function drawPeople(): void {
@@ -937,7 +964,7 @@ export function mountMeetingDocument(host: Host) {
     const now = live?.model;
     chips.update(now ? now.peopleData : {
       names: new Map(Object.entries(meeting.voices.names)), proposals: new Map(Object.entries(meeting.voices.proposals)), merged: meeting.voices.merged,
-      tentative: tentativeVoices(segments.values()), pending: new Set(meeting.voices.known),
+      tentative: tentativeVoices(segments.values()), pending: new Set(meeting.voices.known), numbers: numbers(),
     });
     people.redraw();
     // Two voices that joined, or a name that a voice took, are one person: their tasks share a card.
@@ -979,7 +1006,7 @@ export function mountMeetingDocument(host: Host) {
     const proposals = now ? now.proposals : new Map(Object.entries(meeting.voices.proposals));
     const turns = now ? now.settledTurns : turnsOf(segments.values(), meeting.pauses);
     voices.open(from, {
-      meeting: id, voice, voiceState: now?.voiceState ?? meeting.voices, label: speakerName(voice, t, names), name: names.get(voice) ?? null,
+      meeting: id, voice, voiceState: now?.voiceState ?? meeting.voices, label: speakerName(voice, t, names, numbers()), name: names.get(voice) ?? null,
       proposal: proposals.get(voice) ?? null, quotes: quotesOf(turns, voice),
       applied: next => {
         if (meeting?.id !== id) return;
@@ -1647,12 +1674,19 @@ export function mountMeetingDocument(host: Host) {
     }
   }
 
+  /** The person leaves with the suggested title in front of them: it stands. A pass that still writes may bring a better one. */
+  function keepSeenTitle(): void {
+    if (!editable || !meeting?.titleSuggested || poll !== 0 || starting || classifying) return;
+    desktop.updateMeeting(meeting.id, { seenTitle: meeting.title }).then(() => host.changed()).catch(failed);
+  }
+
   const api = {
     /** Who writes the summaries changed: the line of a meeting without one says what its button does now. */
     summariesChanged: showStatus,
     root,
     /** Opens a meeting after the library has saved the previous one. */
     async open(id: string, tab: MeetingDocumentTab = "summary", current = () => true): Promise<void> {
+      if (meeting?.id !== id) keepSeenTitle();
       root.inert = true;
       window.clearInterval(poll);
       poll = 0;
@@ -1691,6 +1725,7 @@ export function mountMeetingDocument(host: Host) {
         docDirty = false;
       } else if (!(await canLeave())) return false;
       if (closing !== saveEpoch) return true;
+      if (!locked) keepSeenTitle();
       root.inert = true;
       if (!locked) await conceal(root);
       if (closing !== saveEpoch) return true;

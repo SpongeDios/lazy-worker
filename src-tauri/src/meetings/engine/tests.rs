@@ -212,7 +212,7 @@ fn a_provider_of_proxy_gets_chat_completions_with_its_key_and_the_meeting_as_dat
     let rig = rig(plans::Endpoints::default(), |_| Err("unused"));
     rig.servers.lock().unwrap().push(server(&fake_server.base, false));
     give_key(&rig, "p-test", "sk-test-1");
-    choose(&rig, Choice::Provider { server: "p-test".into(), model: "kimi-k3".into() });
+    choose(&rig, Choice::Provider { server: "p-test".into(), model: "kimi-k3".into(), suggested: false });
     let answer = rig.engines.run(Role::Summary, |engine| engine.complete(&prompt())).unwrap();
     assert_eq!(answer, "hecho");
     let seen = &fake_server.requests()[0];
@@ -237,14 +237,14 @@ fn openai_takes_max_completion_tokens_and_a_server_without_key_is_refused() {
     let mut openai = server(&fake_server.base, false);
     openai.template = "openai".into();
     rig.servers.lock().unwrap().push(openai);
-    choose(&rig, Choice::Provider { server: "p-test".into(), model: "gpt-6.2-sol".into() });
+    choose(&rig, Choice::Provider { server: "p-test".into(), model: "gpt-6.2-sol".into(), suggested: false });
     assert_eq!(rig.engines.run(Role::Summary, |engine| engine.complete(&prompt())), Err(KEY_REJECTED), "a server that needs a key and has none sends nothing");
     assert!(fake_server.requests().is_empty());
     give_key(&rig, "p-test", "sk-test-2");
     rig.engines.run(Role::Summary, |engine| engine.complete(&prompt())).unwrap();
     let body = fake_server.requests()[0].json();
     assert!(body.get("max_completion_tokens").is_none() && body.get("max_tokens").is_none(), "OpenAI takes no bound: the limit of the model holds, thoughts included");
-    choose(&rig, Choice::Provider { server: "p-gone".into(), model: "m".into() });
+    choose(&rig, Choice::Provider { server: "p-gone".into(), model: "m".into(), suggested: false });
     assert_eq!(rig.engines.run(Role::Summary, |engine| engine.complete(&prompt())), Err(NO_SERVER));
 }
 
@@ -256,7 +256,7 @@ fn a_server_with_only_an_anthropic_side_gets_messages_with_x_api_key() {
     anthropic.key_header = providers::KeyHeader::XApiKey;
     rig.servers.lock().unwrap().push(anthropic);
     give_key(&rig, "p-test", "sk-ant-test");
-    choose(&rig, Choice::Provider { server: "p-test".into(), model: "claude-sonnet-5-5".into() });
+    choose(&rig, Choice::Provider { server: "p-test".into(), model: "claude-sonnet-5-5".into(), suggested: false });
     assert_eq!(rig.engines.run(Role::Summary, |engine| engine.complete(&prompt())).unwrap(), "listo");
     let seen = &fake_server.requests()[0];
     assert_eq!(seen.path(), "/v1/messages");
@@ -272,7 +272,7 @@ fn a_failure_of_the_engine_is_the_answer_and_no_engine_sends_nothing() {
     let rig = rig(plans::Endpoints::default(), |_| Ok("x".into()));
     rig.servers.lock().unwrap().push(server(&down.base, false));
     give_key(&rig, "p-test", "sk-test-3");
-    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into() });
+    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into(), suggested: false });
     assert_eq!(rig.engines.run(Role::Summary, |engine| engine.complete(&prompt())), Err(FAILED));
     let sent = down.requests().len();
     choose(&rig, Choice::Unset);
@@ -300,7 +300,7 @@ fn the_call_leaves_through_the_device_of_the_setting_and_does_not_leave_without_
     let rig = rig(plans::Endpoints::default(), |_| Err("unused"));
     rig.servers.lock().unwrap().push(server(&direct.base, false));
     give_key(&rig, "p-test", "sk-test-4");
-    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into() });
+    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into(), suggested: false });
     rig.settings.lock().unwrap().output = Output::Device { device: "0123456789abcdef0123456789abcdef".into() };
     // The way out through the device is asked for, and when it cannot open nothing goes out directly.
     assert_eq!(rig.engines.run(Role::Summary, |engine| engine.complete(&prompt())), Err(EXIT_OFFLINE));
@@ -314,7 +314,7 @@ fn a_test_of_the_engine_reports_whether_it_answers() {
     let rig = rig(plans::Endpoints::default(), |_| Ok("local".into()));
     rig.servers.lock().unwrap().push(server(&fake_server.base, false));
     give_key(&rig, "p-test", "sk-test-5");
-    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into() });
+    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into(), suggested: false });
     assert!(rig.engines.test(Role::Summary).is_ok());
     drop(fake_server);
     assert_eq!(rig.engines.test(Role::Summary).err(), Some(UNREACHABLE), "the test shows whether this engine answers");
@@ -514,7 +514,7 @@ fn call_with(status: u16, body: &str, anthropic: bool) -> Result<String, Code> {
     let rig = rig(plans::Endpoints::default(), |_| Err("unused"));
     rig.servers.lock().unwrap().push(server(&fake_server.base, anthropic));
     give_key(&rig, "p-test", "sk-test-7");
-    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into() });
+    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into(), suggested: false });
     rig.engines.run(Role::Summary, |engine| engine.complete(&prompt()))
 }
 
@@ -532,7 +532,7 @@ fn a_service_that_documents_structured_outputs_gets_the_schema_and_one_that_refu
     openai.template = "openai".into();
     rig.servers.lock().unwrap().push(openai);
     give_key(&rig, "p-test", "sk-test-8");
-    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into() });
+    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into(), suggested: false });
     assert_eq!(rig.engines.run(Role::Summary, |engine| engine.complete(&schema_prompt())).unwrap(), "{\"title\":\"x\"}");
     assert_eq!(*formats.lock().unwrap(), vec![true, false]);
     let first = fake_server.requests()[0].json();
@@ -553,7 +553,7 @@ fn the_anthropic_api_gets_its_documented_version_schema_and_a_large_bound() {
     anthropic.key_header = providers::KeyHeader::XApiKey;
     rig.servers.lock().unwrap().push(anthropic);
     give_key(&rig, "p-test", "sk-ant-test-2");
-    choose(&rig, Choice::Provider { server: "p-test".into(), model: "claude-sonnet-5-5".into() });
+    choose(&rig, Choice::Provider { server: "p-test".into(), model: "claude-sonnet-5-5".into(), suggested: false });
     rig.engines.run(Role::Summary, |engine| engine.complete(&schema_prompt())).unwrap();
     let seen = &fake_server.requests()[0];
     assert!(seen.head.contains("anthropic-version: 2026-10-21"), "{}", seen.head);
@@ -716,7 +716,7 @@ fn sent_with_effort(template: &str, model: &str, anthropic: bool, effort: Effort
     found.key_header = if anthropic { providers::KeyHeader::XApiKey } else { providers::KeyHeader::Bearer };
     rig.servers.lock().unwrap().push(found);
     give_key(&rig, "p-test", "sk-test-effort");
-    rig.settings.lock().unwrap().summary = profile(Choice::Provider { server: "p-test".into(), model: model.into() }, Some(effort));
+    rig.settings.lock().unwrap().summary = profile(Choice::Provider { server: "p-test".into(), model: model.into(), suggested: false }, Some(effort));
     rig.engines.run(Role::Summary, |engine| engine.complete(&schema_prompt())).unwrap();
     fake_server.requests()[0].json()
 }
@@ -746,7 +746,7 @@ fn a_model_that_refuses_the_effort_is_asked_again_without_it() {
     openai.template = "openai".into();
     rig.servers.lock().unwrap().push(openai);
     give_key(&rig, "p-test", "sk-test-refuse");
-    rig.settings.lock().unwrap().summary = profile(Choice::Provider { server: "p-test".into(), model: "gpt-6.1-sol".into() }, Some(Effort::Low));
+    rig.settings.lock().unwrap().summary = profile(Choice::Provider { server: "p-test".into(), model: "gpt-6.1-sol".into(), suggested: false }, Some(Effort::Low));
     assert_eq!(rig.engines.run(Role::Summary, |engine| engine.complete(&prompt())).unwrap(), "listo");
     assert_eq!(fake_server.requests().len(), 2);
 }
@@ -763,8 +763,8 @@ fn each_job_has_its_own_profile() {
     }
     {
         let mut settings = rig.settings.lock().unwrap();
-        settings.format = profile(Choice::Provider { server: "p-format".into(), model: "fast".into() }, None);
-        settings.summary = profile(Choice::Provider { server: "p-summary".into(), model: "main".into() }, None);
+        settings.format = profile(Choice::Provider { server: "p-format".into(), model: "fast".into(), suggested: false }, None);
+        settings.summary = profile(Choice::Provider { server: "p-summary".into(), model: "main".into(), suggested: false }, None);
     }
     assert_eq!(rig.engines.run(Role::Format, |engine| engine.complete(&prompt())).unwrap(), "formato");
     assert_eq!(rig.engines.run(Role::Summary, |engine| engine.complete(&prompt())).unwrap(), "resumen");
@@ -831,6 +831,75 @@ fn a_plan_on_the_suggested_model_takes_the_newest_of_its_family_and_a_chosen_one
 }
 
 #[test]
+fn a_job_that_follows_the_suggestion_says_once_that_its_model_changed() {
+    let newest = Arc::new(Mutex::new("gpt-6.2-sol"));
+    let api = Fake::start({
+        let newest = newest.clone();
+        move |_| ok(json!({"models": [{"slug": "gpt-6.2-sol", "visibility": "list"}, {"slug": *newest.lock().unwrap(), "visibility": "list"}, {"slug": "gpt-6-luna", "visibility": "list"}]}).to_string())
+    });
+    let rig = signed_in_chatgpt(&api);
+    let plan = |model: Option<&str>| Choice::Plan { plan: Plan::Chatgpt, model: model.map(str::to_owned) };
+    let summary = |engine: Choice| rig.settings.lock().unwrap().summary = profile(engine, None);
+    // A model that the person chose by its name follows nothing, and no list is read for it.
+    summary(plan(Some("gpt-6.2-sol")));
+    assert_eq!(rig.engines.follow(&[]), (vec![], vec![]));
+    assert!(api.requests().is_empty());
+    // The first look only notes the model.
+    summary(plan(None));
+    let (seen, moved) = rig.engines.follow(&[]);
+    assert_eq!((seen[0].role, seen[0].model.as_str(), moved.len()), (Role::Summary, "gpt-6.2-sol", 0));
+    *newest.lock().unwrap() = "gpt-6.3-sol";
+    assert!(rig.engines.follow(&seen).1.is_empty(), "the list is not read again before its time");
+    rig.engines.list_models(&plan(None)).unwrap();
+    // A job that is off says nothing until it is on again.
+    rig.settings.lock().unwrap().summaries_enabled = false;
+    assert_eq!(rig.engines.follow(&seen), (seen.clone(), vec![]));
+    rig.settings.lock().unwrap().summaries_enabled = true;
+    let (now, moved) = rig.engines.follow(&seen);
+    assert_eq!(moved, vec![super::Moved { role: Role::Summary, from: "gpt-6.2-sol".into(), to: "gpt-6.3-sol".into() }]);
+    assert_eq!(rig.engines.follow(&now), (now.clone(), vec![]), "said once");
+    // What another engine used is no change of this one.
+    let other = vec![crate::meetings::settings::Followed { role: Role::Summary, engine: Choice::Plan { plan: Plan::Copilot, model: None }, model: "claude-sonnet-5.5".into() }];
+    assert_eq!(rig.engines.follow(&other), (now, vec![]));
+}
+
+#[test]
+fn a_suggested_model_of_openrouter_goes_on_to_the_newest_of_its_family_and_a_chosen_one_stays() {
+    let api = Fake::start(|seen| {
+        let model = |id: &str| json!({"id": id, "pricing": {"prompt": "0.000002", "completion": "0.00001"}});
+        match seen.path() {
+            "/models" => ok(json!({"data": [model("anthropic/claude-sonnet-5.5"), model("anthropic/claude-sonnet-5.6")]}).to_string()),
+            "/endpoints/zdr" => ok(json!({"data": []}).to_string()),
+            _ => chat_reply("ok"),
+        }
+    });
+    let rig = rig(plans::Endpoints::default(), |_| Err("unused"));
+    let mut router = server(&api.base, false);
+    router.template = "openrouter".into();
+    rig.servers.lock().unwrap().push(router);
+    give_key(&rig, "p-test", "sk-test-router");
+    let run = |suggested| {
+        rig.settings.lock().unwrap().summary = profile(Choice::Provider { server: "p-test".into(), model: "anthropic/claude-sonnet-5.5".into(), suggested }, None);
+        rig.engines.run(Role::Summary, |engine| engine.complete(&prompt())).unwrap();
+        api.requests().last().unwrap().json()["model"].clone()
+    };
+    assert_eq!(run(false), json!("anthropic/claude-sonnet-5.5"));
+    assert_eq!(run(true), json!("anthropic/claude-sonnet-5.6"));
+    assert_eq!(rig.engines.follow(&[]).0[0].model, "anthropic/claude-sonnet-5.6");
+    // With zero retention on, and no list that says which models have it, the job stays on its model and says nothing.
+    let (seen, _) = rig.engines.follow(&[]);
+    rig.settings.lock().unwrap().openrouter_zdr = true;
+    assert_eq!(run(true), json!("anthropic/claude-sonnet-5.5"));
+    assert_eq!(rig.engines.follow(&seen), (seen.clone(), vec![]));
+    rig.settings.lock().unwrap().openrouter_zdr = false;
+    // A model named for one run is that one.
+    let once = rig.settings.lock().unwrap().summary.clone().chosen(None, Some("anthropic/claude-sonnet-5.5".into()), None);
+    rig.engines.run_metered(Role::Summary, Some(&once), |engine| engine.complete(&prompt())).0.unwrap();
+    assert_eq!(api.requests().last().unwrap().json()["model"], "anthropic/claude-sonnet-5.5");
+    assert_eq!(api.requests().iter().filter(|seen| seen.path() == "/models").count(), 1, "the list is read once");
+}
+
+#[test]
 fn the_models_of_a_plan_and_of_a_server_come_from_the_service_with_their_efforts() {
     let api = Fake::start(|seen| {
         assert_eq!(seen.path(), "/models?client_version=0.177.4");
@@ -853,7 +922,7 @@ fn the_models_of_a_plan_and_of_a_server_come_from_the_service_with_their_efforts
     openai.template = "openai".into();
     rig.servers.lock().unwrap().push(openai);
     give_key(&rig, "p-test", "sk-test-list");
-    let listed = rig.engines.list_models(&Choice::Provider { server: "p-test".into(), model: String::new() }).unwrap();
+    let listed = rig.engines.list_models(&Choice::Provider { server: "p-test".into(), model: String::new(), suggested: false }).unwrap();
     assert_eq!(listed.iter().map(|model| model.efforts.len()).collect::<Vec<_>>(), vec![3, 0]);
 }
 
@@ -1000,7 +1069,7 @@ fn hub_direct_and_bridged_outputs_carry_engine_calls_tests_models_and_plans_with
     let rig = rig(plans::Endpoints::default(), |_| Err("unused"));
     rig.servers.lock().unwrap().push(server(&direct.base, false));
     give_key(&rig, "p-test", "sk-hub-test");
-    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into() });
+    choose(&rig, Choice::Provider { server: "p-test".into(), model: "m".into(), suggested: false });
 
     let channels = Arc::new(HubChannels::with(None, Duration::from_secs(2)));
     let providers = providers::Providers::new(
@@ -1097,7 +1166,7 @@ fn hub_direct_and_bridged_outputs_carry_engine_calls_tests_models_and_plans_with
     rig.settings.lock().unwrap().output = Output::Hub { hub: HUB.into(), via: None };
     assert_eq!(rig.engines.run(Role::Summary, |e| e.complete(&prompt())), Err(EXIT_OFFLINE));
     assert_eq!(rig.engines.test(Role::Summary).err(), Some(EXIT_OFFLINE));
-    assert_eq!(rig.engines.list_models(&Choice::Provider { server: "p-test".into(), model: "m".into() }).err(), Some(EXIT_OFFLINE));
+    assert_eq!(rig.engines.list_models(&Choice::Provider { server: "p-test".into(), model: "m".into(), suggested: false }).err(), Some(EXIT_OFFLINE));
     assert_eq!(rig.engines.plans().start(Plan::Copilot).err(), Some(EXIT_OFFLINE));
     assert!(direct.requests().is_empty(), "zero direct traffic while Hub is unshared");
 
@@ -1114,7 +1183,7 @@ fn hub_direct_and_bridged_outputs_carry_engine_calls_tests_models_and_plans_with
     let (direct_link, direct_held) = start_link(Shared::PassThrough, hub_calls.clone(), refuse_mid_call.clone(), "via-hub");
     assert_eq!(rig.engines.run(Role::Summary, |e| e.complete(&prompt())).unwrap(), "via-hub");
     assert!(rig.engines.test(Role::Summary).is_ok());
-    let listed = rig.engines.list_models(&Choice::Provider { server: "p-test".into(), model: "m".into() }).unwrap();
+    let listed = rig.engines.list_models(&Choice::Provider { server: "p-test".into(), model: "m".into(), suggested: false }).unwrap();
     assert_eq!(listed[0].id, "m");
     assert_eq!(hub_calls.load(Ordering::SeqCst), 3);
     assert!(direct.requests().is_empty(), "every request went through Hub, never directly");
@@ -1145,7 +1214,7 @@ fn hub_direct_and_bridged_outputs_carry_engine_calls_tests_models_and_plans_with
     own.id = "o-local".into();
     own.template = "ollama".into();
     rig.servers.lock().unwrap().push(own);
-    assert!(!rig.engines.leaves(&Choice::Provider { server: "o-local".into(), model: "llama".into() }));
+    assert!(!rig.engines.leaves(&Choice::Provider { server: "o-local".into(), model: "llama".into(), suggested: false }));
 
     direct_link.close();
     bridged_link.close();

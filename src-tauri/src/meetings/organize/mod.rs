@@ -102,6 +102,17 @@ impl Before {
     }
 }
 
+/// The title of a meeting before the last reorganization gave it another (`after`). Undo puts it back while that one stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Named {
+    pub before: String,
+    pub auto: bool,
+    /// The name of the call window that waited for a yes.
+    pub waiting: Option<String>,
+    pub after: String,
+}
+
 /// What a reorganization taught a series: the series before and after, so Undo puts back only what is still as it left it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -123,6 +134,8 @@ pub struct Undo {
     /// The meetings that changed, as they were and as they became.
     pub meetings: BTreeMap<String, Before>,
     pub applied: BTreeMap<String, Before>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub titles: BTreeMap<String, Named>,
     pub series: BTreeMap<String, Learned>,
     /// The tags that the classification of the reorganization added to the registry: Undo takes them out when no meeting
     /// carries them.

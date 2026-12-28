@@ -350,6 +350,7 @@ const { openPlace, openRoute, followGuide } = createRouter({
   showPermissions: (peer, focus) => devices.showPermissions(peer, focus),
   showMeetingsDownloads: () => meetings.showDownloads(),
   showMeetingsSummaries: () => meetings.showSummaries(),
+  showMeetingsModels: role => meetings.showModels(role),
   selectSettings: tab => settings.select(tab),
   openHelp: id => help.open(id),
 });

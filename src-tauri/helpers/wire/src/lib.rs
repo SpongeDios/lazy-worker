@@ -26,6 +26,8 @@ pub const MAX_SAMPLES: usize = MAX_CHUNK_SECONDS * SAMPLE_RATE as usize;
 pub const MAX_FRAME: usize = 4 << 20;
 /// The most phrases and voices one answer may hold.
 pub const MAX_PHRASES: usize = 512;
+/// The most words one phrase may hold. 30 s of the fastest speech is a few hundred.
+pub const MAX_WORDS: usize = 1024;
 pub const MAX_VOICES: usize = 16;
 /// The most face scores one answer may hold.
 pub const MAX_FACES: usize = 256;
@@ -143,6 +145,89 @@ pub struct Phrase {
     pub language: Option<String>,
     /// The voice of the chunk that says it (`Voice::id`). None when the chunk has no voices.
     pub voice: Option<u32>,
+    /// When each word was said, in order. Empty when the model does not say, or the words are not those of the text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<Word>,
+}
+
+/// One word of a phrase, with times counted as those of the phrase.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Word {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+impl Phrase {
+    /// Cuts the phrase where the voice of its words changes, and where the silence between two words lasts `pause` ms. The
+    /// text stays as the model wrote it: a word that has no time goes with the one before it. `voice` says who speaks from
+    /// one moment to another, given who spoke the word before. The first and the last part keep the ends of the phrase, which
+    /// the model knows better than those of a word. A phrase with no words stays whole.
+    pub fn split(self, pause: Option<u64>, voice: impl Fn(u64, u64, Option<u32>) -> Option<u32>) -> Vec<Phrase> {
+        let mut byte = 0;
+        let places: Option<Vec<usize>> = self
+            .words
+            .iter()
+            .map(|word| {
+                let at = byte + self.text.get(byte..)?.find(&word.text)?;
+                byte = at + word.text.len();
+                Some(at)
+            })
+            .collect();
+        let Some(places) = places.filter(|places| !places.is_empty()) else {
+            let voice = voice(self.start_ms, self.end_ms, None);
+            return vec![Phrase { voice, words: Vec::new(), ..self }];
+        };
+        let Phrase { start_ms, end_ms, text, language, words, .. } = self;
+        let mut phrases: Vec<Phrase> = Vec::new();
+        let mut from = 0;
+        for (word, at) in words.into_iter().zip(places) {
+            let before = phrases.last().map(|phrase| (phrase.voice, phrase.end_ms));
+            let speaker = voice(word.start_ms, word.end_ms, before.and_then(|(voice, _)| voice));
+            match phrases.last_mut() {
+                Some(last) if last.voice == speaker && pause.is_none_or(|pause| word.start_ms.saturating_sub(last.end_ms) < pause) => {
+                    last.end_ms = last.end_ms.max(word.end_ms);
+                    last.words.push(word);
+                }
+                last => {
+                    if let Some(last) = last {
+                        last.text = text[from..at].trim().to_owned();
+                        from = at;
+                    }
+                    phrases.push(Phrase { start_ms: word.start_ms, end_ms: word.end_ms, text: String::new(), language: language.clone(), voice: speaker, words: vec![word] });
+                }
+            }
+        }
+        if let Some(last) = phrases.last_mut() {
+            last.text = text[from..].trim().to_owned();
+            last.end_ms = end_ms;
+        }
+        if let Some(first) = phrases.first_mut() {
+            first.start_ms = start_ms;
+        }
+        phrases
+    }
+}
+
+/// Who speaks from one moment to another: the voice whose turns cover it most. A tie (both talk over each other) and a
+/// moment that no turn covers stay with `before`, who spoke the word before, so one word never jumps between two people.
+pub fn speaking<T: Copy + PartialEq>(turns: impl IntoIterator<Item = (u64, u64, T)>, start_ms: u64, end_ms: u64, before: Option<T>) -> Option<T> {
+    // A word that the model gave no length is still said at a moment.
+    let end_ms = end_ms.max(start_ms + 1);
+    let mut covers: Vec<(T, u64)> = Vec::new();
+    for (start, end, voice) in turns {
+        let cover = end.min(end_ms).saturating_sub(start.max(start_ms));
+        if cover == 0 {
+            continue;
+        }
+        match covers.iter_mut().find(|(other, _)| *other == voice) {
+            Some(entry) => entry.1 += cover,
+            None => covers.push((voice, cover)),
+        }
+    }
+    let Some(most) = covers.iter().map(|(_, cover)| *cover).max() else { return before };
+    before.filter(|before| covers.contains(&(*before, most))).or_else(|| covers.iter().find(|(_, cover)| *cover == most).map(|(voice, _)| *voice))
 }
 
 /// One voice of a chunk and how it sounds, as the numbers of a speaker embedding.
@@ -306,7 +391,7 @@ pub fn check_answer(answer: &Answer) -> io::Result<()> {
         let ok = heard.phrases.len() <= MAX_PHRASES
             && heard.voices.len() <= MAX_VOICES
             && heard.voices.iter().all(|voice| voice.embedding.len() <= MAX_EMBEDDING)
-            && heard.phrases.iter().all(|phrase| phrase.text.len() <= 16 * 1024);
+            && heard.phrases.iter().all(|phrase| phrase.text.len() <= 16 * 1024 && phrase.words.len() <= MAX_WORDS && phrase.words.iter().map(|word| word.text.len()).sum::<usize>() <= 16 * 1024);
         if !ok {
             return Err(bad("answer"));
         }
@@ -317,6 +402,41 @@ pub fn check_answer(answer: &Answer) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn said(text: &str, words: &[(&str, u64, u64)]) -> Phrase {
+        let words: Vec<Word> = words.iter().map(|(text, start_ms, end_ms)| Word { text: (*text).into(), start_ms: *start_ms, end_ms: *end_ms }).collect();
+        Phrase { start_ms: 0, end_ms: 2000, text: text.into(), language: Some("es".into()), voice: None, words }
+    }
+
+    #[test]
+    fn a_phrase_that_two_people_say_is_cut_where_the_voice_changes_and_keeps_every_word() {
+        let turns = [(0, 650, 0), (600, 2000, 1)];
+        let phrase = said("Hola, uh mundo. Sí.", &[("Hola,", 100, 300), ("mundo.", 400, 640), ("Sí.", 660, 1100)]);
+        let parts = phrase.split(None, |start, end, before| speaking(turns, start, end, before));
+        let read: Vec<_> = parts.iter().map(|part| (part.text.as_str(), part.voice, part.start_ms, part.end_ms, part.words.len())).collect();
+        assert_eq!(read, [("Hola, uh mundo.", Some(0), 0, 640, 2), ("Sí.", Some(1), 660, 2000, 1)]);
+    }
+
+    #[test]
+    fn a_phrase_is_cut_at_a_pause_only_when_asked_and_stays_whole_without_times() {
+        let words = [("Uno", 0, 200), ("dos", 900, 1000)];
+        assert_eq!(said("Uno dos", &words).split(Some(300), |_, _, _| None).len(), 2);
+        assert_eq!(said("Uno dos", &words).split(None, |_, _, _| None).len(), 1);
+        for whole in [said("Uno dos", &[]), said("Uno dos", &[("tres", 0, 200)])] {
+            let parts = whole.split(Some(300), |start, end, _| Some((end - start) as u32));
+            assert_eq!((parts.len(), parts[0].text.as_str(), parts[0].voice), (1, "Uno dos", Some(2000)));
+        }
+    }
+
+    #[test]
+    fn a_word_that_two_people_cover_or_nobody_does_stays_with_who_was_speaking() {
+        let turns = [(0, 1000, 'a'), (500, 2000, 'b')];
+        assert_eq!(speaking(turns, 600, 900, Some('b')), Some('b'));
+        assert_eq!(speaking(turns, 600, 900, None), Some('a'));
+        assert_eq!(speaking(turns, 900, 1200, Some('a')), Some('b'), "most of it is the other's");
+        assert_eq!(speaking(turns, 3000, 3100, Some('a')), Some('a'));
+        assert_eq!(speaking(turns, 700, 700, Some('a')), Some('a'), "a word with no length");
+    }
 
     #[test]
     fn a_request_round_trips_with_its_audio() {

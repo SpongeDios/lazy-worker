@@ -1,12 +1,14 @@
 import "./meeting-voices.css";
 import { desktop, type MeetingSpeakerTarget, type MeetingVoice, type MeetingVoices } from "../bridge/desktop";
-import { collapse, fill, h, icon, setText } from "../ui/dom";
+import { fill, h, icon, setText } from "../ui/dom";
 import type { LivePicture, LiveProposal, LiveVoices, Turn } from "./meeting-live";
 import { clock } from "./meeting-live";
 import type { Message } from "../i18n/messages";
 import { durations, setHidden } from "../ui/motion";
-import { actionButton, confirmCard, iconButton, textField, textLink } from "../ui/ui";
+import { actionButton, iconButton, textField, textLink } from "../ui/ui";
 import { mountWindow } from "../ui/windows";
+import { voiceNaming } from "./voice-join";
+import { nameKey } from "./voice-names";
 
 /**
  * Naming voices (storytelling section 8, mockup 03) and looking at the pictures of shared screens (section 5).
@@ -55,50 +57,25 @@ export function quotesOf(turns: readonly Turn[], voice: string): string[] {
     .map(text => (text.length > QUOTE_CHARS ? `${text.slice(0, QUOTE_CHARS).trimEnd()}…` : text));
 }
 
-// Match naming::same_person so typing an existing name asks the same question as picking it.
-const nameKey = (name: string) => name.trim().replace(/\s+/gu, " ").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
-
 // A saved identity is selected by id. A new name and a suggestion go through the same merge check.
 export function voicePicker(host: Host, meeting: string, id: string, label: string, read: () => LiveVoices | undefined,
   applied: (voices: MeetingVoices) => void, showProposal = true) {
   const t = host.translate;
   const input = textField({ attributes: { maxlength: "60", placeholder: t("voiceSearch"), "aria-label": t("voiceSearch"), "data-1p-ignore": "true" } });
   const results = h("div", { class: "voice-results" });
-  const notice = collapse(h("p", { class: "setting-note", role: "status" }, t("voiceConfirmFirst")));
   type Choice = { name: string; target?: MeetingSpeakerTarget };
-  let pending: { from: HTMLElement; target: string; choice: Choice } | undefined;
   let saved: MeetingVoice[] = [];
   let busy = false;
-  const voiceDetail = h("span");
-  const question = confirmCard({
-    question: "", detail: voiceDetail, yes: t("voiceJoin"), yesIcon: "users",
-    onNo: () => clear(),
-    onYes: () => {
-      const state = read();
-      if (!pending || !state || (pending.target !== "you" &&
-        (nameKey(state.names[pending.target] ?? "") !== nameKey(pending.choice.name) || state.known.includes(pending.target)))) {
-        clear();
-        draw();
-        return;
-      }
-      apply(pending.choice);
-    },
-  });
-  const root = h("div", { class: "voice-picker" }, h("label", { class: "voice-search" }, icon("search"), input), notice.root, results);
-
-  function clear(): void {
-    pending = undefined;
-    question.close();
-    notice.set(false);
-  }
+  const naming = voiceNaming(t);
+  const root = h("div", { class: "voice-picker" }, h("label", { class: "voice-search" }, icon("search"), input), results);
 
   function apply({ name, target }: Choice): void {
     if (busy) return;
-    busy = question.yes.disabled = true;
+    busy = true;
     root.setAttribute("aria-busy", "true");
     const request = target ? desktop.assignMeetingSpeaker(meeting, id, target) : desktop.nameMeetingSpeaker(meeting, id, name);
     request.then(applied).catch(error => host.fail(error)).finally(() => {
-      busy = question.yes.disabled = false;
+      busy = false;
       root.removeAttribute("aria-busy");
     });
   }
@@ -106,19 +83,11 @@ export function voicePicker(host: Host, meeting: string, id: string, label: stri
   function submit(choice: Choice, from: HTMLElement): void {
     const state = read();
     if (busy || !state || !choice.name.trim()) return;
-    clear();
-    const self = choice.target?.kind === "self";
-    const matches = Object.keys(state.names).filter(other => other !== id && other !== "you" && nameKey(state.names[other]) === nameKey(choice.name));
-    const target = self ? "you" : matches.find(other => !state.known.includes(other));
-    if (target) {
-      pending = { from, target, choice };
-      setText(question.question, fill(t(self ? "voiceSelfAsk" : "voiceJoinAsk"), { from: label, to: choice.name }));
-      setText(voiceDetail, fill(t(self ? "voiceSelfDetail" : "voiceJoinDetail"), { from: label, to: choice.name }));
-      question.open(from);
-    } else if (matches.length) {
-      notice.set(true);
+    if (choice.target?.kind === "self") {
+      const words = { from: label, to: choice.name };
+      naming.ask(from, fill(t("voiceSelfAsk"), words), fill(t("voiceSelfDetail"), words), () => apply(choice));
     } else {
-      apply(choice);
+      naming.give(from, id, label, choice.name, read, () => apply(choice));
     }
   }
 
@@ -177,7 +146,7 @@ export function voicePicker(host: Host, meeting: string, id: string, label: stri
     results.replaceChildren(...rows);
     host.refreshIcons();
   }
-  input.addEventListener("input", () => { clear(); draw(); });
+  input.addEventListener("input", () => { naming.close(); draw(); });
   draw();
   void desktop.listMeetingVoices().then(voices => {
     if (!root.isConnected || !read()) return;

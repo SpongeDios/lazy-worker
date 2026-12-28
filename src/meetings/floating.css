@@ -135,7 +135,8 @@ button { font: inherit; color: inherit; }
 .float .segments .segment-indicator::before { background: color-mix(in srgb, var(--float-glint) 34%, transparent); box-shadow: inset 0 1px 0 var(--float-glint), 0 1px 3px var(--shadow); }
 .float .format-switch { margin-inline: auto 4px; opacity: 1; visibility: visible; border-color: transparent; background: color-mix(in srgb, var(--text) 9%, transparent); transition: opacity var(--motion-fast) ease; }
 .float .format-switch button { min-height: 24px; min-width: 26px; }
-.float .format-switch[data-shown="false"] [data-format="raw"] { opacity: .45; }
+.float .format-switch [aria-disabled="true"] { cursor: default; }
+.float .format-switch:not([data-working], [data-failed]) [aria-disabled="true"] > span { opacity: .45; }
 .float .format-switch[data-working] [data-format="neat"] > span { animation: float-pulse 1.3s ease-in-out infinite; }
 .float .format-switch[data-failed] [data-format="neat"] { color: var(--warning); }
 /* How many meetings wait, in the pill. */
@@ -205,6 +206,11 @@ button { font: inherit; color: inherit; }
 .float-actions .float-button:is(:last-child, :nth-last-child(2))[data-tip]:is(:hover, :focus-visible)::after { transform: none; }
 .float-indicator[data-tip]::after { left: 0; transform: translate(0, -2px); width: max-content; max-width: 230px; white-space: normal; }
 .float-indicator[data-tip]:is(:hover, :focus-visible)::after { transform: none; }
+.float .format-switch [data-tip]::after { left: auto; right: 0; width: max-content; max-width: 230px; white-space: normal; text-align: start; transform: translate(0, -2px); }
+.float .format-switch [data-tip]:is(:hover, :focus-visible)::after { transform: none; }
+/* Inside the scroll area: a tip past its right edge would let the text scroll sideways, and the button would slide from under the press. */
+.float .turn-mark-button[data-tip]::after { left: auto; right: 0; transform: translate(0, -2px); }
+.float .turn-mark-button[data-tip]:is(:hover, :focus-visible)::after { transform: none; }
 .float-strip [data-tip]::after { top: auto; bottom: calc(100% + 8px); left: auto; right: 0; transform: translate(0, 2px); }
 .float-strip [data-tip]:is(:hover, :focus-visible)::after { transform: none; }
 .float-held-row [data-tip]::after, .float-heading-row [data-tip]::after, .float-suggest-inner .float-button[data-tip]::after { left: auto; right: 0; transform: translate(0, -2px); }
@@ -212,9 +218,14 @@ button { font: inherit; color: inherit; }
 .float[data-size="minimal"] [data-tip]::after { display: none; }
 
 /* --- Which meeting this is, and the ones that wait -------------------------------------------------------------------- */
-.float-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin: 0 0 6px; }
+.float-title { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 0 6px; }
 .float-title strong { min-width: 0; overflow: hidden; font-size: 14px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
-.float-title span { flex: none; color: var(--secondary); font-size: 12.5px; }
+.float-title > span { flex: none; color: var(--secondary); font-size: 12.5px; }
+.float-title-mark { display: inline-flex; align-items: center; gap: 2px; margin-inline-start: auto; }
+.float-title-mark > svg { flex: none; width: 14px; height: 14px; margin-inline-end: 2px; color: var(--choice, #9a5946); }
+.float-title-mark[hidden] { display: none; }
+/* The narrow window gives its line to the title: the program says less than it. */
+.float[data-size="compact"] .float-title:has(> .float-title-mark:not([hidden])) > span:not(.float-title-mark) { display: none; }
 .float-title span:empty, .float-title[hidden], .float-held[hidden] { display: none; }
 .float-held { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: 98px; margin: 0 -6px 6px; overflow: hidden auto; }
 .float-held-row {

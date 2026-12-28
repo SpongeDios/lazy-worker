@@ -254,7 +254,12 @@ pub(super) async fn pass_through_route(
         if mode != Mode::Preview {
             through.check(&service)?;
         }
-        open_through(&service, &providers, &settings, &id, through, mode, permit)
+        let opened = open_through(&service, &providers, &settings, &id, through, mode, permit)?;
+        // The client opened, so the bell no longer says that it could not.
+        if let (Mode::Open, Some(entry)) = (mode, settings.apps.iter().find(|entry| entry.id == id)) {
+            inbox::end(&app, "proxyStartupFailed", |params| params.get("name") == Some(&entry.name));
+        }
+        Ok(opened)
     })
     .await
     .map_err(|_| "proxyLaunchFailed")?
@@ -363,7 +368,7 @@ pub(crate) async fn quick_start_through_devices(app: AppHandle, clients: Vec<(St
         let Err(code) = pass_through_route(&app, &controller, &settings, &id, through, Mode::Open, None).await else {
             continue;
         };
-        inbox::record(&app, startup_failure(&entry.name, &place, code), inbox::Alert::No, inbox::Repeat::Allow);
+        inbox::record(&app, startup_failure(&entry.name, &place, code), inbox::Alert::No, inbox::Repeat::Replace);
     }
 }
 

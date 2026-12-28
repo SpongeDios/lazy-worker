@@ -410,7 +410,7 @@ mod tests {
 
     fn meeting(doc: Option<Value>) -> Meeting {
         Meeting {
-            item: Item { id: "1".into(), title: "Plan  Q1".into(), started_at: 0, seconds: 2700, app: None, folder: None, tags: vec!["q1".into()], people: vec!["Laura".into()], favorite: false, cover: None, waiting: false, unnamed: 0, suggested_title: None, title_auto: false, kind: None, series: None, suggested: None, organized: None, tasks: vec![Task { text: "Review prices".into(), owner: Some("Pedro".into()), done: true, ..Task::default() }] },
+            item: Item { id: "1".into(), title: "Plan  Q1".into(), started_at: 0, seconds: 2700, app: None, folder: None, tags: vec!["q1".into()], people: vec!["Laura".into()], favorite: false, cover: None, waiting: false, unnamed: 0, suggested_title: None, title_auto: false, title_suggested: false, kind: None, series: None, suggested: None, organized: None, tasks: vec![Task { text: "Review prices".into(), owner: Some("Pedro".into()), done: true, ..Task::default() }] },
             summary_only: false,
             transcribing: false,
             improving: false,
@@ -468,7 +468,7 @@ mod tests {
         assert!(text.contains("## Agreements\n\n- Launch on the 15th\n"));
         assert!(text.contains("## Everyone else\n\n### Pedro\n\n- [x] Review prices\n"));
         assert!(text.contains("## Notes\n\nCheck margins"));
-        assert!(text.contains("**Person 2** (01:05): Yes, the 15th"));
+        assert!(text.contains("**Person 1** (01:05): Yes, the 15th"));
         assert!(!markdown(&meeting(None), None, Language::Es, false, None).contains("Transcripción"));
     }
 

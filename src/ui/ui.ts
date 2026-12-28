@@ -750,6 +750,17 @@ export function suggestionBar(options: { accept: Label; edit: Label; before?: Ch
   return { root, text, accept, edit };
 }
 
+/**
+ * The mark of a value that the app gave and that stands already (`.suggest-mark`), beside the value: that it is a
+ * suggestion, ✓ to say yes, and the pencil to change it.
+ */
+export function suggestionMark(options: { label: Label; accept: string; edit: string; onAccept(): void; onEdit(): void; class?: string }) {
+  const accept = iconButton({ icon: "check", label: options.accept, class: "suggest-mark-accept", onClick: options.onAccept });
+  const edit = iconButton({ icon: "pencil", label: options.edit, onClick: options.onEdit });
+  const root = h("div", { class: classes("suggest-mark", options.class), role: "status" }, icon("sparkles"), words(options.label), accept.root, edit.root);
+  return { root, accept, edit };
+}
+
 // --- Fields and controls -------------------------------------------------------------------------------------------------
 
 /** A text field (`.field`): an input, or a text area with `rows`. */

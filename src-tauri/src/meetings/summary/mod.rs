@@ -21,7 +21,7 @@
 //!   person's choice; it never touches the summary that the person edited.
 //! - A summary item cites segment ids. Each cited id is checked against the transcript, and an item left with none is
 //!   marked (`prompt::parse`). The summary is a text that the views show as text.
-//! - Each summary, running or final, proposes a title for the meeting, unless the person changed it first (`Vault::suggest_title`: a proposal that the person accepts).
+//! - Each summary, running or final, gives the meeting a title, unless the person typed or kept one first (`Vault::suggest_title`).
 //! - The end-of-meeting pass replaces the lines (`transcribe::Event::State "improving"`, then `Replaced`): from "improving" on
 //!   no live formatting or running summary starts, and one in flight is dropped when it comes back (`Live::generation`), so
 //!   nothing written over the live words or ids lands after the pass. The live text is whole at "improving": the final
@@ -249,7 +249,7 @@ pub struct Redo {
 
 impl Redo {
     pub const ALL: Redo = Redo { summary: true, classify: true, title: true };
-    /// "Regenerar resumen": the summary and its title proposal, never the classification.
+    /// "Regenerar resumen": the summary and its title, never the classification.
     pub const SUMMARY: Redo = Redo { summary: true, classify: false, title: true };
 }
 
@@ -599,7 +599,7 @@ impl Summaries {
     }
 
     /// "Regenerar resumen": the final summary of a finished meeting, written again over the whole transcript with a profile
-    /// that the person chose. It replaces the model's summary and its title proposal, and leaves the summary that the person
+    /// that the person chose. It replaces the model's summary and its title, and leaves the summary that the person
     /// edited and the items that the person changed as they are.
     pub fn regenerate(self: &Arc<Self>, meeting: &str, profile: Profile) -> Result<(), Code> {
         if self.recording(meeting) {

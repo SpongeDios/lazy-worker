@@ -166,6 +166,7 @@ pub(super) fn preferences_view(preferences: &Preferences, origin: Origin) -> Res
     // The settings of Meetings name an engine and a way out. Only the person here reads them.
     if let (Origin::Remote(_), Some(settings)) = (origin, value.get_mut("meetings")) {
         *settings = json(meetings::Settings::default())?;
+        value["meetingModels"] = Value::Array(Vec::new());
     }
     // A provider server names where its key goes and holds headers. Another device reads what it is only.
     if let (Origin::Remote(_), Some(servers)) = (origin, value.get_mut("providers").and_then(Value::as_array_mut)) {

@@ -95,11 +95,13 @@ pub struct Recording {
     pub app: Option<&'static str>,
     /// The program is a browser, which gives all its audio as one.
     pub browser: bool,
-    /// A title that the summary proposed for the meeting, which waits for the person's yes.
+    /// The name of the call window, which waits for the person's yes.
     pub suggested_title: Option<String>,
-    /// The title that the person accepted or typed while the recording runs, read from the vault, so a view that
-    /// loads again still names the meeting by it. `None` while the title is the recorder's own.
+    /// The title that the person accepted or typed, or that the AI gave, while the recording runs, read from the vault, so a
+    /// view that loads again still names the meeting by it. `None` while the title is the recorder's own.
     pub title: Option<String>,
+    /// The AI gave that title, and the person has not said yes to it yet.
+    pub title_suggested: bool,
     /// The speech model that writes the lines now (`TranscriptionEngine::id`), or the one it is changing to. Meetings::recording
     /// adds it from the writer.
     pub speech_model: Option<&'static str>,
@@ -349,7 +351,7 @@ impl Meetings {
         self.recorder.recording().is_some() || self.transcription.holds_audio()
     }
 
-    /// The recording that runs, with the title that its summary proposed.
+    /// The recording that runs, with its title.
     pub fn recording(&self) -> Option<Recording> {
         self.recorder.recording().map(|recording| self.complete(recording))
     }
@@ -361,10 +363,12 @@ impl Meetings {
 
     /// What the recorder does not know of its own recording.
     fn complete(&self, recording: Recording) -> Recording {
+        let (title, title_suggested) = self.vault.own_title(&recording.id).unzip();
         Recording {
             transcription_interrupted: self.transcription.interrupted(&recording.id),
             suggested_title: self.vault.suggested_title(&recording.id),
-            title: self.vault.own_title(&recording.id),
+            title,
+            title_suggested: title_suggested.unwrap_or(false),
             speech_model: self.transcription.engine_of(&recording.id).map(settings::TranscriptionEngine::id),
             ..recording
         }
@@ -528,7 +532,7 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
             let engine = match (plan, server) {
                 (Some(plan), None) => settings::Engine::Plan { plan, model: None },
                 (None, Some(server)) => {
-                    let engine = settings::Engine::Provider { server, model: "list".into() };
+                    let engine = settings::Engine::Provider { server, model: "list".into(), suggested: false };
                     engine.validate()?;
                     engine
                 }
@@ -538,7 +542,7 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         }
         GetMeetingBalance { server } => {
             let engines = controller.lock().map_err(|_| "workerUnavailable")?.meetings.engines();
-            settings::Engine::Provider { server: server.clone(), model: "list".into() }.validate()?;
+            settings::Engine::Provider { server: server.clone(), model: "list".into(), suggested: false }.validate()?;
             json(engines.balance(&server)?)
         }
         StartMeetingPlanSignIn { plan } => {
@@ -1157,7 +1161,7 @@ mod tests {
         assert_eq!(run_model(&Engine::Unset), None);
         assert_eq!(run_model(&Engine::Plan { plan: Plan::Copilot, model: None }), None);
         assert_eq!(run_model(&Engine::Plan { plan: Plan::Copilot, model: Some("deep".into()) }), Some("deep"));
-        assert_eq!(run_model(&Engine::Provider { server: "s".into(), model: "m".into() }), Some("m"));
+        assert_eq!(run_model(&Engine::Provider { server: "s".into(), model: "m".into(), suggested: false }), Some("m"));
     }
 
     #[test]

@@ -69,7 +69,7 @@ fn a_one_off_call_name_is_refined_by_the_content_and_a_generic_one_is_replaced()
     assert_eq!(place::title(Some("Planificación Q1"), Some("Presupuesto y contrataciones"), false, at, Language::Es).as_deref(), Some("Planificación Q1: Presupuesto y contrataciones"));
     assert_eq!(place::title(Some("Planificación Q1"), Some("Planificación Q1 de ventas"), false, at, Language::Es).as_deref(), Some("Planificación Q1"));
     assert_eq!(place::title(Some("Reunión"), Some("Presupuesto Q1"), false, at, Language::Es).as_deref(), Some("Presupuesto Q1"));
-    assert_eq!(place::title(Some("Reunión"), Some("Presupuesto Q1"), true, at, Language::Es).as_deref(), Some("Presupuesto Q1"));
+    assert_eq!(place::title(Some("Reunión"), Some("Presupuesto Q1"), true, at, Language::Es), Some(format!("Presupuesto Q1 · {}", short_moment(at, Language::Es))));
     assert_eq!(place::title(None, None, false, at, Language::Es), None);
 }
 
@@ -259,7 +259,7 @@ fn a_meeting_that_the_person_placed_by_hand_is_never_moved_and_a_type_that_the_p
     mine.placed_by_hand = true;
     mine.kind_by_hand = true;
     mine.folder = Some("elsewhere".into());
-    let verdict = Verdict { kind: Some("retro".into()), tags: vec!["equipo".into()], title: Some("Retro del sprint".into()) };
+    let verdict = Verdict { kind: Some("retro".into()), tags: vec!["equipo".into()], title: Some("Retro del sprint".into()), ..Verdict::default() };
     let decision = place::decide(&context(&mine, &org, &folders, &[]), &verdict);
     assert_eq!(decision.placement, Placement::Keep);
     assert_eq!(decision.kind.as_deref(), Some("planning"));
@@ -674,7 +674,7 @@ fn a_library_of_one_meeting_with_nothing_gets_a_type_tags_and_a_folder() {
     let given = &proposal.classified["m1"];
     assert_eq!(given.kind.as_deref(), Some("daily"));
     assert_eq!(given.tags, ["candados"]);
-    assert_eq!(given.title.as_deref(), Some("Daily Candados"), "a title of the content, as a suggestion");
+    assert!(given.title.as_deref().unwrap().starts_with("Daily Candados · "), "a title of the content with its date, as a suggestion");
     let dailies = proposal.folders.iter().find(|folder| folder.name == "Dailies").expect("the folder of its type, for one meeting");
     assert_eq!(proposal.moves["m1"].as_deref(), Some(dailies.id.as_str()));
     assert!(proposal.folders.iter().any(|folder| folder.name == "Rituales sprint" && dailies.parent.as_deref() == Some(folder.id.as_str())));

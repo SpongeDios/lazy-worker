@@ -14,6 +14,7 @@ export type RouterHost = {
   showPermissions(peer: string, focus?: "files" | "shell"): void;
   showMeetingsDownloads(): void;
   showMeetingsSummaries(): void;
+  showMeetingsModels(role: "format" | "summary" | "slides"): void;
   selectSettings(tab: "general" | "notifications" | "permissions" | "about"): void;
   /** Opens Help, at an article when given. */
   openHelp(id?: string): void;
@@ -233,6 +234,13 @@ export function createRouter(host: RouterHost) {
     if (route === "meetings:summaries" && !host.remote) {
       host.openView("meetings");
       window.setTimeout(() => host.showMeetingsSummaries(), 320);
+      return;
+    }
+    // `meetings:models-<job>` opens the AI models page on that job, where its model is chosen.
+    const models = /^meetings:models-(format|summary|slides)$/.exec(route);
+    if (models && !host.remote) {
+      host.openView("meetings");
+      window.setTimeout(() => host.showMeetingsModels(models[1] as "format" | "summary" | "slides"), 320);
       return;
     }
     // `settings:permissions` opens Settings on Permissions and privacy, where every macOS permission is listed.

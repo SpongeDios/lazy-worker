@@ -100,6 +100,8 @@ export type LiveVoices = {
   proposals: Record<string, LiveProposal>;
   /** Each voice merged into another points to the confirmed speaker that owns its lines. */
   merged: Record<string, string>;
+  /** The n of "Persona n" of each voice, only for a meeting whose transcript was deleted: no line is left to count them from. */
+  numbers?: Record<string, number>;
 };
 /** A picture of a shared screen: when it was shown, in milliseconds on the meeting clock. The view loads it by its id. */
 export type LivePicture = { id: number; atMs: number; mime: string; width: number; height: number };
@@ -118,9 +120,11 @@ export type LiveRecording = {
   /** Only the browser sample supplies this. The native app delivers the corresponding events. */
   sample?: { screens: boolean; names: boolean; resumeMs: number; voices: LiveVoices };
   id: string; seconds: number; paused: boolean; warning: string | null; app?: string | null; browser?: boolean; input?: string | null;
-  /** A title that the summary proposed. It waits for the person's yes while the title is the automatic one. */
+  /** The name of the call window. It waits for the person's yes while the title is the recorder's own. */
   suggestedTitle?: string | null;
-  /** The title the person accepted or typed, read from the vault: it survives a reload of the view. `null` while the title is the recorder's own. */
+  /** The AI gave `title`, and the person has not said yes to it yet. */
+  titleSuggested?: boolean;
+  /** The title that the person accepted or typed, or that the AI gave, read from the vault: it survives a reload of the view. `null` while the title is the recorder's own. */
   title?: string | null;
   /** Another call paused it: it goes on by itself when its own call does. */
   held?: boolean;

@@ -299,6 +299,60 @@ fn system_facts(system: &platform::System) -> tauri::plugin::TauriPlugin<tauri::
         .build()
 }
 
+/// The words of the bell for a job that went on to the new suggested model.
+fn moved_key(role: meetings::settings::Role) -> &'static str {
+    match role {
+        meetings::settings::Role::Format => "meetingsModelMovedFormat",
+        meetings::settings::Role::Summary => "meetingsModelMovedSummary",
+        meetings::settings::Role::Slides => "meetingsModelMovedSlides",
+    }
+}
+
+/// Reads which model each job of Meetings uses while it follows the suggestion, and tells the bell about a job that went on to
+/// another one. What it read is saved first, so a change is said once. No lock is held while a service answers.
+fn follow_models(app: &tauri::AppHandle, engines: &meetings::engine::Engines, tools: &Mutex<Tools>) {
+    let Ok(seen) = tools.lock().map(|tools| tools.activity.preferences().meeting_models) else { return };
+    let (now, moved) = engines.follow(&seen);
+    // The news of a job that uses another model by now, such as one the person chose, is over.
+    for role in meetings::settings::Role::ALL {
+        let used = now.iter().find(|entry| entry.role == role).map(|entry| &entry.model);
+        inbox::end(app, moved_key(role), |params| params.get("model") != used);
+    }
+    if now == seen {
+        return;
+    }
+    let saved = tools.lock().map_err(|_| "saveFailed").and_then(|mut tools| {
+        let mut preferences = tools.activity.preferences();
+        preferences.meeting_models = now;
+        tools.activity.save_preferences(preferences)
+    });
+    if saved.is_err() {
+        return;
+    }
+    for change in moved {
+        let route = match change.role {
+            meetings::settings::Role::Format => "meetings:models-format",
+            meetings::settings::Role::Summary => "meetings:models-summary",
+            meetings::settings::Role::Slides => "meetings:models-slides",
+        };
+        inbox::record(
+            app,
+            inbox::NewEntry {
+                kind: inbox::Kind::Info,
+                key: moved_key(change.role).into(),
+                params: [("model".to_owned(), change.to)].into(),
+                route: Some(route.into()),
+                live: false,
+            },
+            inbox::Alert::No,
+            inbox::Repeat::Replace,
+        );
+    }
+}
+
+/// The words of the bell for the first time that Meetings can record.
+const READY_TO_RECORD: &str = "meetingsDownloadsDone";
+
 fn main() {
     // No core file of this process can hold a key or a transcript, and no helper below needs one either.
     meetings::vault::harden();
@@ -423,6 +477,10 @@ fn main() {
                     system.processes.clone(),
                 ),
             };
+            let ready_to_record = {
+                let settings = tools.activity.preferences().meetings;
+                tools.meetings.models().can_record(settings.transcription_engine, settings.language())
+            };
             tools.meetings.prepare_required(&tools.activity.preferences().meetings);
             // The audio of a recording waits there, sealed with a key in memory, until its meeting is processed.
             tools.meetings.keep_audio_in(directory.join("meeting-audio"));
@@ -479,7 +537,7 @@ fn main() {
                 tools.meetings.summaries().set_settings(read);
                 // The names of folders and the dates in titles that the app writes by itself use the language of the app.
                 let speaking = Arc::downgrade(&controller);
-                tools.meetings.summaries().organizer().set_language(Arc::new(move || {
+                let speaking: meetings::organize::organizer::Speaking = Arc::new(move || {
                     let language = speaking.upgrade().and_then(|tools| tools.lock().ok().map(|tools| tools.activity.preferences().language));
                     match language {
                         Some(preferences::Language::Es) => meetings::export::Language::Es,
@@ -487,7 +545,9 @@ fn main() {
                         _ if matches!(preferences::system_language(), preferences::Language::Es) => meetings::export::Language::Es,
                         _ => meetings::export::Language::En,
                     }
-                }));
+                });
+                tools.meetings.summaries().organizer().set_language(speaking.clone());
+                tools.meetings.screens().set_language(speaking);
                 tools.meetings.engines().set_source(meetings::engine::Source::reading(&controller));
                 // The system prompt of the vault says what the app wants in the language the app speaks now. The vault
                 // opens with no lock of the app held, so this reads the preferences safely.
@@ -573,11 +633,7 @@ fn main() {
                         inbox::NewEntry {
                             kind: inbox::Kind::Info,
                             key: "meetingsDownloadsLive".into(),
-                            params: [
-                                ("percent".to_owned(), format!("{percent}%")),
-                                ("detail".to_owned(), "meetingsDownloadsLiveDetail".to_owned()),
-                            ]
-                            .into(),
+                            params: [("percent".to_owned(), format!("{percent}%"))].into(),
                             route: Some("meetings:downloads".into()),
                             live: true,
                         },
@@ -585,11 +641,16 @@ fn main() {
                     );
                     thread::sleep(Duration::from_secs(1));
                 });
+                // A job of Meetings that follows the suggested model goes on to the next one by itself, and the bell says so.
                 // While a plan that writes for Meetings has less left than the limit of the person, the bell holds one live
-                // entry that says how much and what happens then. It reads the Keychain by itself, so it waits for the gate.
+                // entry that says how much and what happens then. Both read the Keychain, so they wait for the gate.
                 let engines = tools.meetings.engines();
                 let low = app.handle().clone();
+                let follower = Arc::downgrade(&controller);
                 thread::spawn(move || loop {
+                    if let Some(tools) = follower.upgrade().filter(|_| keychain_gate::is_open()) {
+                        follow_models(&low, &engines, &tools);
+                    }
                     let found = if keychain_gate::is_open() { engines.low_plan() } else { None };
                     let (plan, left, detail) = match found {
                         Some((plan, usage, action)) => (
@@ -615,27 +676,24 @@ fn main() {
                     );
                     thread::sleep(Duration::from_secs(60));
                 });
-                // A download of Meetings that ends while the person is elsewhere reaches the bell: one entry when the last
-                // download ends well, and one for each that fails. Each is news, which goes when Meetings opens.
+                // A download of Meetings that fails reaches the bell until one ends well. The first time ever that a recording
+                // can start, the bell says so; a model that a later version replaces downloads in silence.
                 let bell = app.handle().clone();
-                tools.meetings.models().set_finished(Arc::new(move |_kind, ended, remaining| {
-                    let (kind, key, detail, alert) = match ended {
-                        Ok(()) if remaining == 0 => (inbox::Kind::Info, "meetingsDownloadsDone", "meetingsDownloadsDoneDetail", inbox::Alert::Yes),
-                        Ok(()) => return,
-                        Err(code) => (inbox::Kind::Error, "meetingsDownloadFailedNotice", code, inbox::Alert::No),
+                let store = tools.meetings.models();
+                let settings = Arc::downgrade(&controller);
+                tools.meetings.models().set_finished(Arc::new(move |_kind, ended, _remaining| {
+                    let (kind, key, params, repeat) = match ended {
+                        Ok(()) => {
+                            inbox::end(&bell, "meetingsDownloadFailedNotice", |_| true);
+                            let Some(settings) = settings.upgrade().and_then(|tools| tools.lock().ok().map(|tools| tools.activity.preferences().meetings)) else { return };
+                            if !store.can_record(settings.transcription_engine, settings.language()) {
+                                return;
+                            }
+                            (inbox::Kind::Info, READY_TO_RECORD, Default::default(), inbox::Repeat::First)
+                        }
+                        Err(code) => (inbox::Kind::Error, "meetingsDownloadFailedNotice", [("detail".to_owned(), code.to_owned())].into(), inbox::Repeat::Replace),
                     };
-                    inbox::record(
-                        &bell,
-                        inbox::NewEntry {
-                            kind,
-                            key: key.into(),
-                            params: [("detail".to_owned(), detail.to_owned())].into(),
-                            route: Some("meetings".into()),
-                            live: false,
-                        },
-                        alert,
-                        inbox::Repeat::Allow,
-                    );
+                    inbox::record(&bell, inbox::NewEntry { kind, key: key.into(), params, route: Some("meetings".into()), live: false }, inbox::Alert::No, repeat);
                 }));
             }
             app.manage(controller);
@@ -658,6 +716,10 @@ fn main() {
             let notifications = inbox::Inbox::open(directory.join("notifications.json"));
             // What a past run stated is stated again while it is still true.
             let _ = notifications.settle(&app.package_info().version.to_string());
+            // Meetings could record before this launch, so that is no news.
+            if ready_to_record {
+                let _ = notifications.mark_said(READY_TO_RECORD);
+            }
             app.manage(notifications);
             if moved {
                 inbox::record(

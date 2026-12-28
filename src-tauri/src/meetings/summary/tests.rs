@@ -53,7 +53,7 @@ fn through_service(f: &Fixture, service: &Fake) {
     server.responses_url = Some(service.base.clone());
     f.rig.servers.lock().unwrap().push(server);
     f.rig.secrets.set(SecretName { service: crate::meetings::engine::PROVIDER_KEYS, account: "p-test" }, b"sk-test").unwrap();
-    f.rig.settings.lock().unwrap().summary.engine = Choice::Provider { server: "p-test".into(), model: "m".into() };
+    f.rig.settings.lock().unwrap().summary.engine = Choice::Provider { server: "p-test".into(), model: "m".into(), suggested: false };
 }
 
 fn segment(id: u64, speaker: &str, text: &str) -> Segment {
@@ -112,13 +112,12 @@ fn the_final_summary_cites_lines_that_exist_and_gives_the_meeting_its_title() {
     assert!(read.item.tasks[0].owner.is_none() && read.item.tasks[0].due.is_none());
     assert!(summary.questions[0].unsourced && summary.questions[0].sources.is_empty());
     assert_eq!(summary.dropped_sources, 2);
-    // The title is proposed from the content, never applied: the automatic one stays until the person accepts.
-    assert_eq!(read.item.title, "zoom 2026-11-29 10:00");
-    assert_eq!(read.item.suggested_title.as_deref(), Some("Lanzamiento de enero"));
-    // Accepting it sets the title, clears `title_auto` and the proposal; a later summary proposes nothing.
+    // The title of the content is the meeting's at once, marked until the person says yes to it.
+    assert_eq!((read.item.title.as_str(), read.item.title_suggested, read.item.title_auto), ("Lanzamiento de enero", true, false));
+    // Accepting it takes the mark away, and a later summary gives no other one.
     f.vault.update(&id, &crate::meetings::model::Change { title: Some("Lanzamiento de enero".into()), ..Default::default() }).unwrap();
     let accepted = f.vault.read(&id).unwrap().item;
-    assert_eq!((accepted.title.as_str(), accepted.suggested_title.as_deref()), ("Lanzamiento de enero", None));
+    assert_eq!((accepted.title.as_str(), accepted.title_suggested), ("Lanzamiento de enero", false));
     assert!(!f.vault.suggest_title(&id, "Otro título").unwrap(), "an accepted title is not offered a replacement");
     // The engine got the transcript lines with their ids, as data, and was asked for Spanish.
     let body = service.requests()[0].json();
@@ -131,7 +130,7 @@ fn the_final_summary_cites_lines_that_exist_and_gives_the_meeting_its_title() {
     f.summaries.update(&own).unwrap();
     wait_for(&f, |events| events.iter().filter(|e| matches!(e, Event::State { pass: "final", state: "done", .. })).count() == 2);
     let typed = f.vault.read(&own).unwrap().item;
-    assert_eq!((typed.title.as_str(), typed.suggested_title), ("Mi título", None));
+    assert_eq!((typed.title.as_str(), typed.title_suggested), ("Mi título", false));
 }
 
 trait Tap: Sized {
@@ -214,7 +213,8 @@ fn a_meeting_that_runs_gets_a_running_summary_on_request_and_a_final_one_at_the_
     wait_for(&f, |events| events.iter().any(|e| matches!(e, Event::State { pass: "final", state: "done", .. })));
     let done: Summary = serde_json::from_value(f.vault.read(&id).unwrap().summary.unwrap()).unwrap();
     assert!(!done.live);
-    assert_eq!(f.vault.read(&id).unwrap().item.suggested_title.as_deref(), Some("Lanzamiento de enero"));
+    let item = f.vault.read(&id).unwrap().item;
+    assert_eq!((item.title.as_str(), item.title_suggested), ("Lanzamiento de enero", true));
 }
 
 #[test]
@@ -331,7 +331,8 @@ fn the_first_words_bring_an_early_running_summary_that_proposes_a_title_and_a_sc
     let long = "el plan de lanzamiento queda listo para la semana que viene y lo revisamos juntos ".repeat(4);
     f.summaries.observe(&transcribe::Event::Segments { meeting: id.clone(), segments: vec![segment(4, "v1", &long)] });
     wait_for(&f, |events| events.iter().any(|e| matches!(e, Event::Summary { summary, .. } if summary.live)));
-    assert_eq!(f.vault.read(&id).unwrap().item.suggested_title.as_deref(), Some("Lanzamiento de enero"));
+    let item = f.vault.read(&id).unwrap().item;
+    assert_eq!((item.title.as_str(), item.title_suggested), ("Lanzamiento de enero", true));
     // Once: more words wait for the schedule.
     f.summaries.observe(&transcribe::Event::Segments { meeting: id.clone(), segments: vec![segment(5, "you", &long)] });
     thread::sleep(Duration::from_millis(100));
@@ -1474,7 +1475,7 @@ fn the_final_summary_comes_at_the_start_of_the_pass_works_while_it_waits_and_com
     f.summaries.observe(&at(&small, "improving"));
     wait_for(&f, |events| events.iter().any(|e| matches!(e, Event::State { pass: "classify", state: "done", .. })));
     assert_eq!((summary_calls(&service), classified(&service)), (1, 1), "the summary, its title and the classification came with the live text");
-    assert!(f.vault.read(&small).unwrap().item.suggested_title.is_some());
+    assert!(f.vault.read(&small).unwrap().item.title_suggested);
     // While the pass waits for its turn, the person may ask for the summary again.
     f.summaries.update(&small).unwrap();
     wait_for(&f, |events| events.iter().filter(|e| matches!(e, Event::State { pass: "final", state: "done", .. })).count() == 2);
@@ -1906,7 +1907,7 @@ fn a_waiting_meeting_on_the_persons_own_server_does_not_wait_for_the_device() {
     f.rig.servers.lock().unwrap().push(own);
     {
         let mut settings = f.rig.settings.lock().unwrap();
-        settings.summary.engine = Choice::Provider { server: "o-test".into(), model: "m".into() };
+        settings.summary.engine = Choice::Provider { server: "o-test".into(), model: "m".into(), suggested: false };
         settings.format.engine = Choice::Unset;
         settings.output = crate::meetings::settings::Output::Device { device: "studio".into() };
     }

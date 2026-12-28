@@ -17,6 +17,7 @@ import { failureKey } from "./summary-words";
 import { later, stepOfStage } from "./summary-steps";
 import { mountSteps } from "./summary-steps-view";
 import type { People, PeopleData } from "./speaker-chips";
+import { personNumbers } from "./voice-names";
 import { isVersionTwo } from "./summary-version";
 import { chipState, tokenOf } from "./speaker-tokens";
 import { decidedOf } from "./summary-blocks";
@@ -48,15 +49,15 @@ export function speakerColor(speaker: string | null): string {
   return number === undefined ? "var(--speaker-none)" : `var(--speaker-${((Number(number) - 1) % SLOTS) + 1})`;
 }
 
-/** The names that the person gave voices (S7 fills them). A voice without one is "Persona n". */
+/** The names that the person gave voices (S7 fills them). A voice without one is "Persona n" (`personNumbers`). */
 export type Names = ReadonlyMap<string, string>;
 
-export function speakerName(speaker: string | null, translate: (key: Message) => string, names: Names = new Map()): string {
+export function speakerName(speaker: string | null, translate: (key: Message) => string, names: Names = new Map(), numbers?: ReadonlyMap<string, number>): string {
   if (speaker === "you") return translate("liveYou");
   const named = speaker === null ? undefined : names.get(speaker);
   if (named) return named;
   const number = /^v(\d+)$/.exec(speaker ?? "")?.[1];
-  return number === undefined ? translate("liveSpeaker") : fill(translate("livePerson"), { n: Number(number) });
+  return number === undefined ? translate("liveSpeaker") : fill(translate("livePerson"), { n: numbers?.get(speaker!) ?? Number(number) });
 }
 
 // --- Time -------------------------------------------------------------------------------------------------------------
@@ -159,7 +160,11 @@ export class LiveModel {
   get peopleData(): PeopleData {
     const tentative = new Set<string>();
     for (const segment of this.segments.values()) if (segment.tentative && segment.speaker && segment.speaker !== "you") tentative.add(segment.speaker);
-    return { names: this.names, proposals: this.proposals, merged: this.voices.merged, tentative, pending: new Set(this.voices.known.filter(id => id in this.voices.names)) };
+    return { names: this.names, proposals: this.proposals, merged: this.voices.merged, tentative, pending: new Set(this.voices.known.filter(id => id in this.voices.names)), numbers: this.numbers };
+  }
+  /** The n of "Persona n" of each voice that speaks. */
+  get numbers(): ReadonlyMap<string, number> {
+    return personNumbers([...this.segments.values()].map(segment => segment.speaker), this.voices);
   }
   /** The state of the transcription (`loading`, `behind`, ...) that the view says in words. */
   transcription: TranscriptState | null = null;
@@ -532,11 +537,13 @@ export type TranscriptOptions = {
   /** A voice was pressed. Without it the names are not buttons (the floating window, a window that only reads). */
   onVoice?: (turn: Turn, head: HTMLElement) => void;
   /** Yes or no to a name that waits: the head of a suggested voice shows the two answers beside it (the floating window, whose names are not buttons). */
-  onAnswer?: (turn: Turn, name: string, yes: boolean) => void;
+  onAnswer?: (turn: Turn, name: string, yes: boolean, from: HTMLElement) => void;
   /** Which turns of a suggested voice show the answers: all of them by default; a document shows them at the voice's first line only. */
   answerAt?: (turn: Turn) => boolean;
   /** The words of a voice that is still being identified, which take the place of its name. */
   identifying?: string;
+  /** The n of "Persona n" of each voice (`personNumbers`). */
+  numbers?: ReadonlyMap<string, number>;
   pictures?: PictureOptions;
   /** The times when the recording waited: a divider says each one, except the shortest. */
   pauses?: readonly Pause[];
@@ -783,7 +790,7 @@ export function transcriptDrawer(container: HTMLElement) {
           button.addEventListener("click", event => {
             event.stopPropagation();
             const known = pressed.get(head);
-            if (known?.turn && known.name && current?.onAnswer) current.onAnswer(known.turn, known.name, yes);
+            if (known?.turn && known.name && current?.onAnswer) current.onAnswer(known.turn, known.name, yes, button as HTMLElement);
           });
         }
         head.addEventListener("click", () => {
@@ -833,7 +840,7 @@ export function transcriptDrawer(container: HTMLElement) {
         // The name that waits for an answer: the window's, or the one of a known voice that sounds like this one.
         const asked = proposed ?? (waiting ? options.names.get(turn.speaker!) : undefined);
         const state = turn.speaker === null ? null : chipState({ voice: turn.speaker, named: options.names.has(turn.speaker) && !waiting, proposed: asked !== undefined, tentative: turn.segments.some(segment => segment.tentative) });
-        const label = proposed ?? (state === "progress" && options.identifying ? options.identifying : speakerName(turn.speaker, options.translate, options.names));
+        const label = proposed ?? (state === "progress" && options.identifying ? options.identifying : speakerName(turn.speaker, options.translate, options.names, options.numbers));
         if (name.textContent !== label) name.textContent = label;
         const pendingMark = element.querySelector<HTMLElement>(".turn-pending")!;
         if (pendingMark.dataset.tip !== options.translate("voicePending")) pendingMark.dataset.tip = options.translate("voicePending");
@@ -1261,8 +1268,9 @@ export function screenWords(screen: LiveScreen, pictures: number, translate: (ke
 // --- "Ver original" ----------------------------------------------------------------------------------------------------
 
 /**
- * "aa | Aa": the words as they were heard, or the text that the formatting corrected, which is what shows at first. It
- * appears once a line has a corrected text (`data-shown`); the floating window keeps its place and says that there is none.
+ * "aa | Aa": the words as they were heard, or the text that the formatting corrected. The pressed one is what shows: the
+ * corrected text once a line has one, and the words as heard until then. It appears with the first corrected line
+ * (`data-shown`); the floating window keeps its place, with "Aa" off and a tip that says why.
  */
 export function formatSwitch(model: LiveModel, translate: (key: Message) => string) {
   const root = segmentsGroup({ name: "format", label: translate("formatLabel"), class: "format-switch", attributes: { "data-shown": "false" } });
@@ -1282,8 +1290,10 @@ export function formatSwitch(model: LiveModel, translate: (key: Message) => stri
       const shown = model.formatted;
       root.dataset.shown = String(shown);
       root.setAttribute("aria-label", translate("formatLabel"));
-      raw.setAttribute("aria-pressed", String(shown && model.showOriginal));
-      neat.setAttribute("aria-pressed", String(!shown || !model.showOriginal));
+      const original = !shown || model.showOriginal;
+      raw.setAttribute("aria-pressed", String(original));
+      neat.setAttribute("aria-pressed", String(!original));
+      neat.setAttribute("aria-disabled", String(!shown));
       for (const [button, words] of [[raw, translate("formatRaw")], [neat, note ?? translate("formatNeat")]] as const) {
         button.setAttribute("aria-label", words);
         button.dataset.tip = words;

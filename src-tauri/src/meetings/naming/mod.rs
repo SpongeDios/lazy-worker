@@ -105,9 +105,13 @@ fn clean(name: &str) -> Result<String, Code> {
 /// A window can show a shortened label. A deliberate merge requires the whole name,
 /// including initials, suffixes or numbers the person used to distinguish two people.
 fn same_person(a: &str, b: &str) -> bool {
+    name_key(a) == name_key(b)
+}
+
+/// A name as the app compares it (`nameKey` in `voice-names.ts`): without case, accents or extra spaces.
+pub(crate) fn name_key(name: &str) -> String {
     use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
-    let key = |name: &str| name.to_lowercase().nfd().filter(|c| !is_combining_mark(*c)).collect::<String>();
-    key(a) == key(b)
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase().nfd().filter(|c| !is_combining_mark(*c)).collect()
 }
 
 /// How a known voice sounded each time it was learned, as unit vectors.

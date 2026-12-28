@@ -97,6 +97,8 @@ pub struct Roster {
     me: Option<String>,
     /// The voices that speak in the meeting, so "Person 3" is a token only when there is a voice 3.
     present: BTreeSet<String>,
+    /// The n of "Person n" of each voice with no name, kept when the transcript went (`Meta::numbers`).
+    numbers: BTreeMap<String, u64>,
 }
 
 impl Roster {
@@ -111,7 +113,12 @@ impl Roster {
 
     /// The same from what a read of the meeting holds (`Meeting::voices`).
     pub fn of_view(voices: &VoicesView, me: Option<&str>, segments: impl IntoIterator<Item = impl std::borrow::Borrow<Segment>>) -> Self {
-        Self::from_parts(&voices.names, &voices.proposals, &voices.merged, me, segments)
+        Self { numbers: voices.numbers.clone(), ..Self::from_parts(&voices.names, &voices.proposals, &voices.merged, me, segments) }
+    }
+
+    /// The n of "Person n" of each voice that speaks and has no name.
+    pub fn numbers(&self) -> BTreeMap<String, u64> {
+        self.present.iter().filter(|voice| self.name(voice).is_none()).filter_map(|voice| Some((voice.clone(), self.rank(voice)?))).collect()
     }
 
     fn from_parts(
@@ -159,8 +166,35 @@ impl Roster {
         [&self.names, &self.proposals].into_iter().find_map(|names| names.get(&voice).map(|name| clean_label(name)).filter(|name| !name.is_empty()))
     }
 
-    fn number(voice: &str) -> Option<&str> {
-        voice.strip_prefix('v').filter(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
+    /// The people that speak, without the owner of the device, by the lowest number of their voices: a voice each, or the
+    /// voices that share a name, which are one person that nobody has joined yet.
+    fn people(&self) -> Vec<Vec<String>> {
+        let number = |voice: &str| voice.strip_prefix('v').and_then(|number| number.parse::<u64>().ok());
+        let mut voices: Vec<(u64, &String)> = self.present.iter().filter_map(|voice| Some((number(voice)?, voice))).collect();
+        voices.sort_unstable();
+        let mut people: Vec<(Option<String>, Vec<String>)> = Vec::new();
+        for (_, voice) in voices {
+            let name = self.name(voice).map(|name| crate::meetings::naming::name_key(&name));
+            match people.iter_mut().find(|(known, _)| name.is_some() && *known == name) {
+                Some((_, same)) => same.push(voice.clone()),
+                None => people.push((name, vec![voice.clone()])),
+            }
+        }
+        people.into_iter().map(|(_, voices)| voices).collect()
+    }
+
+    /// The n of "Person n": the place of the voice among the people of the meeting (`personNumbers` in `voice-names.ts` counts
+    /// the same way). The number of the voice itself grows with each pass that finds the voices again, so it says nothing to a
+    /// person; it is left only for a voice that no line has and that had no number when the transcript went (`numbers`).
+    fn rank(&self, voice: &str) -> Option<u64> {
+        let raw = voice.strip_prefix('v')?.parse().ok()?;
+        Some(self.people().iter().position(|voices| voices.iter().any(|known| known == voice)).map_or_else(|| self.numbers.get(voice).copied().unwrap_or(raw), |at| at as u64 + 1))
+    }
+
+    /// The voice of "Person n": see `rank`.
+    fn ranked(&self, n: u64) -> Option<String> {
+        let place = usize::try_from(n).ok()?.checked_sub(1)?;
+        self.people().into_iter().nth(place).and_then(|voices| voices.into_iter().next())
     }
 
     /// The label of a speaker in the transcript the engine reads: a name, else "Person n", and "You" for the owner.
@@ -173,7 +207,7 @@ impl Roster {
         if voice == "you" {
             return "You".to_owned();
         }
-        Self::number(&voice).map_or_else(|| "Speaker".to_owned(), |number| format!("Person {number}"))
+        self.rank(&voice).map_or_else(|| "Speaker".to_owned(), |number| format!("Person {number}"))
     }
 
     /// What the text of a summary says for a token, for the exports and the search.
@@ -181,7 +215,7 @@ impl Roster {
         if voice == "you" {
             return self.me.clone().unwrap_or_else(|| match language { Language::Es => "Tú", Language::En => "You" }.to_owned());
         }
-        self.name(voice).unwrap_or_else(|| match Self::number(&self.canon(voice)) {
+        self.name(voice).unwrap_or_else(|| match self.rank(&self.canon(voice)) {
             Some(number) => format!("{} {number}", match language { Language::Es => "Persona", Language::En => "Person" }),
             None => voice.to_owned(),
         })
@@ -297,7 +331,7 @@ impl Roster {
                 let digits: String = chars[at + pattern.len() + 1..].iter().take_while(|c| c.is_ascii_digit()).collect();
                 let length = pattern.len() + 1 + digits.len();
                 if !digits.is_empty() && ends_word(length) {
-                    let voice = format!("v{digits}");
+                    let voice = digits.parse().ok().and_then(|n| self.ranked(n)).unwrap_or_else(|| format!("v{digits}"));
                     if self.present.contains(&self.canon(&voice)) || self.names.contains_key(&voice) || self.proposals.contains_key(&voice) {
                         offer(length, format!("@{{{}}}", self.canon(&voice)));
                     }
@@ -557,6 +591,20 @@ mod tests {
         assert_eq!(roster.label(Some("you")), "You");
         assert_eq!(roster.label(None), "Speaker");
         assert_eq!(clean_label("Ana [x]: @{v1}"), "Ana x v1");
+    }
+
+    #[test]
+    fn a_person_is_numbered_by_their_place_in_the_meeting_and_not_by_the_number_of_the_voice() {
+        let mut roster = Roster::new(BTreeMap::from([("v2".to_owned(), "Laura Gil".to_owned())]), BTreeMap::from([("v90".to_owned(), "laura gil".to_owned())]));
+        roster.present = ["v2", "v90", "v144", "v31", "you"].into_iter().map(str::to_owned).collect();
+        assert_eq!((roster.label(Some("v31")).as_str(), roster.label(Some("v144")).as_str()), ("Person 2", "Person 3"), "two voices of Laura are one person");
+        assert_eq!(roster.tokenize("La idea es de Person 3."), "La idea es de @{v144}.");
+        assert_eq!(roster.resolve("@{v144} y @{v31}", Language::Es), "Persona 3 y Persona 2");
+        assert_eq!(roster.label(Some("v7")), "Person 7", "no line has this voice");
+        // Two names that differ in one letter are two people, as the app counts them.
+        let names = BTreeMap::from([("v1".to_owned(), "Andre Gil".to_owned()), ("v2".to_owned(), "Andres Gil".to_owned())]);
+        let roster = Roster { present: ["v1", "v2", "v3", "v4"].map(str::to_owned).into(), ..Roster::new(names, BTreeMap::new()) };
+        assert_eq!((roster.label(Some("v3")).as_str(), roster.label(Some("v4")).as_str()), ("Person 3", "Person 4"));
     }
 
     #[test]

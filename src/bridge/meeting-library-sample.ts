@@ -93,7 +93,7 @@ export function sampleMeetings(now: number): MeetingDocument[] {
       ],
     }),
     make(2, {
-      title: "Meet 2026-11-30 11:30", titleAuto: true, suggested: { kind: "client", tags: ["precios", "soporte"], folder: { id: "f-clients", path: ["Clientes"], kind: "client" } }, suggestedTitle: "Revisión de precios del plan básico", startedAt: at(0, 11, 30), seconds: 25 * 60, folder: "f-launch", tags: ["producto"], people: ["Laura Méndez", "Pedro Ruiz"], app: "meet",
+      title: "Revisión de precios del plan básico", titleSuggested: true, suggested: { kind: "client", tags: ["precios", "soporte"], folder: { id: "f-clients", path: ["Clientes"], kind: "client" } }, startedAt: at(0, 11, 30), seconds: 25 * 60, folder: "f-launch", tags: ["producto"], people: ["Laura Méndez", "Pedro Ruiz"], app: "meet",
       segments: lines([
         ["v1", "El plan básico cuesta nueve dólares al mes y el anual tiene un descuento del veinte por ciento."],
         ["v2", "La competencia cobra más, pero ofrece soporte telefónico."],
@@ -313,8 +313,8 @@ export class PreviewLibrary {
   /** Selected identities are private to each document, just like the vault's voice assignments. */
   private assigned = new WeakMap<MeetingDocument, Map<string, string>>();
 
-  private item({ id, title, favorite, cover, startedAt, seconds, app, folder, tags, people, waiting, unnamed, tasks, suggestedTitle, titleAuto, kind, series, suggested, organized }: MeetingDocument): MeetingItem {
-    return { id, title, favorite, cover, startedAt, seconds, app, folder, tags, people, waiting, unnamed, tasks, suggestedTitle, titleAuto, kind, series, suggested, organized };
+  private item({ id, title, favorite, cover, startedAt, seconds, app, folder, tags, people, waiting, unnamed, tasks, suggestedTitle, titleAuto, titleSuggested, kind, series, suggested, organized }: MeetingDocument): MeetingItem {
+    return { id, title, favorite, cover, startedAt, seconds, app, folder, tags, people, waiting, unnamed, tasks, suggestedTitle, titleAuto, titleSuggested, kind, series, suggested, organized };
   }
 
   /** A folder and the folders under it. */
@@ -361,8 +361,10 @@ export class PreviewLibrary {
     if (change.title !== undefined) {
       m.title = change.title;
       m.titleAuto = false;
+      m.titleSuggested = false;
       m.suggestedTitle = null;
     }
+    if (change.seenTitle === m.title) m.titleSuggested = false;
     if (change.folder !== undefined) {
       if (change.folder !== "" && !this.folders.some(f => f.id === change.folder)) throw "meetingNotFound";
       m.folder = change.folder || null;

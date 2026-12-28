@@ -653,6 +653,10 @@ impl Service {
                     },
                     open,
                 );
+                // A device that left and was paired again controls this one, so the bell no longer says that it does not.
+                if let Some(service) = handle.try_state::<Service>() {
+                    crate::inbox::end(&handle, "peerLeft", |params| params.get(crate::inbox::ITEM_PARAM).is_some_and(|id| service.peer_name(id).is_some()));
+                }
                 std::thread::sleep(ACCESS_EVERY);
             });
         }

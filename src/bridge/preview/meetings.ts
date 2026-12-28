@@ -205,7 +205,7 @@ export async function getMeetingsState(): Promise<MeetingsState> {
     },
     speechModels: ["whisper", "cohereNano"],
     suggested: {
-      format: { chatgpt: "gpt-6-luna", copilot: "claude-sonnet-5.5" }, summary: { chatgpt: "gpt-6.2-sol", copilot: "claude-sonnet-5.6" }, slides: { chatgpt: "gpt-6.2-sol", copilot: "claude-haiku-5.5" },
+      format: { chatgpt: "gpt-6-luna", copilot: "gpt-5-mini" }, summary: { chatgpt: "gpt-6.2-sol", copilot: "claude-sonnet-5.6" }, slides: { chatgpt: "gpt-6.2-sol", copilot: "claude-haiku-5.5" },
       effort: { format: { chatgpt: "low", copilot: "low" }, summary: { chatgpt: "low", copilot: "medium" }, slides: { chatgpt: "low", copilot: "low" } },
       openrouter: { format: ["anthropic/claude-haiku-5.5", "openai/gpt-6-luna"], summary: ["openai/gpt-6.2-sol", "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5"], slides: ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5"] },
     },

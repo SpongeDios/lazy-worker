@@ -1,6 +1,7 @@
 //! In-memory transcription with the pinned Cohere Metal backend.
 
-use crate::words::{Recognition, Word};
+use crate::words::Recognition;
+use meetings_wire::Word;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr::{self, NonNull};
 
@@ -120,8 +121,8 @@ unsafe extern "C" fn read_word(text: *const c_char, start: f64, end: f64, data: 
     if !text.is_empty() {
         words.push(Word {
             text,
-            start: (start * 1000.0).round() as u64,
-            end: (end * 1000.0).round() as u64,
+            start_ms: (start * 1000.0).round() as u64,
+            end_ms: (end * 1000.0).round() as u64,
         });
     }
 }

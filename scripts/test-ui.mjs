@@ -685,6 +685,22 @@ async function run() {
         await setup(p);
         await ctx.close();
       };
+      // The bell: what only informs sits below and is not counted, and going to a place takes its news away.
+      await open("?meetings=models-missing", async p => {
+        const count = () => p.locator("#bell-count").textContent();
+        const openBell = async () => {
+          await p.locator("#bell-button").click();
+          await p.locator("#bell-window").waitFor({ state: "visible", timeout: 5000 });
+        };
+        await openBell();
+        assert(await p.locator("#bell-list > li").count() === 3 && await p.locator("#bell-quiet-list > li").count() === 2, "the bell shows both groups");
+        assert(await count() === "3", "the bell counts only what asks for something");
+        await checkNoHorizontalOverflow(p, "bell window");
+        await p.keyboard.press("Escape");
+        await p.locator("#bell-window").waitFor({ state: "hidden", timeout: 5000 });
+        await openBell();
+        assert(await p.locator("#bell-list > li").count() === 2 && await p.locator("#bell-quiet-list > li").count() === 1, "news goes once seen, and what is still true stays");
+      });
       // Downloads still running: the strip says what is missing, says it can record, and opens the picker directly.
       await open("?meetings=models-missing", async p => {
         const strip = p.locator(".meetings-prep");
@@ -700,6 +716,39 @@ async function run() {
         await p.locator(".meetings-prep").waitFor({ state: "visible", timeout: 5000 });
         await p.waitForFunction(() => document.querySelector(".meetings-prep")?.textContent?.includes("You can record now"), null, { timeout: 5000 }).catch(() => {});
         assert((await p.locator(".meetings-prep").textContent())?.includes("You can record now"), "the strip says You can record now");
+      });
+      // The AI models page saves each choice as it is made, and Undo takes back one at a time.
+      await open("?meetings=copilot&server-samples", async p => {
+        const saved = () => p.evaluate(() => JSON.parse(localStorage.getItem("lazy-worker-preview-preferences") ?? "{}").meetings.summary);
+        const waitSaved = (what, wanted) => p.waitForFunction(value => {
+          const { engine, effort } = JSON.parse(localStorage.getItem("lazy-worker-preview-preferences") ?? "{}").meetings?.summary ?? {};
+          return `${engine?.server ?? engine?.plan}/${engine?.model ?? "follows"}/${effort}/${engine?.suggested ?? false}` === value;
+        }, wanted, { timeout: 5000 }).catch(async () => assert(false, `${what}: ${JSON.stringify(await saved())}`));
+        const focus = key => p.locator(`[data-models-focus="${key}"]`);
+        await p.locator(".meetings-gear").click();
+        await p.locator("#meetings-settings-tab-summaries").click();
+        await p.locator('[data-models-open="summary"]').click();
+        await focus("model:claude-opus-5.5").waitFor({ state: "visible", timeout: 5000 });
+        assert(await focus("undo").isDisabled(), "nothing to undo when the page opens");
+        assert(await focus("save").count() === 0, "the page has no Save");
+        await focus("model:claude-opus-5.5").click();
+        await waitSaved("a model is saved when it is chosen", "copilot/claude-opus-5.5/medium/false");
+        await focus("model:claude-sonnet-5.6").click();
+        await waitSaved("the suggested model of a plan is saved as the suggestion", "copilot/follows/medium/false");
+        await focus("who").selectOption("provider:p-openrouter");
+        await waitSaved("a service takes its suggested model", "p-openrouter/openai/gpt-6.2-sol/low/true");
+        await focus("who").selectOption("provider:p-ollama");
+        await p.locator(".meetings-models-detail [role=status]").waitFor({ state: "visible", timeout: 5000 });
+        await waitSaved("a service with nothing to suggest waits for the person", "p-openrouter/openai/gpt-6.2-sol/low/true");
+        await checkNoHorizontalOverflow(p, "AI models page");
+        await focus("undo").click();
+        await focus("undo").click();
+        await waitSaved("Undo takes back the service", "copilot/follows/medium/false");
+        await focus("undo").click();
+        await waitSaved("Undo takes back the model", "copilot/claude-opus-5.5/medium/false");
+        await focus("undo").click();
+        await waitSaved("Undo ends at what the page opened with", "copilot/claude-sonnet-5.5/medium/false");
+        assert(await focus("undo").isDisabled(), "nothing left to undo");
       });
       // Everything ready: the strip is gone.
       await open("?meetings=models-ready", async p => {
@@ -788,6 +837,69 @@ async function run() {
         await answers.first().waitFor({ state: "visible", timeout: 5000 });
         assert(await p.locator(".turn-answers button").count() >= 2, "a suggested name offers confirm and reject in the transcript");
         await checkNoHorizontalOverflow(p, "meetings document");
+        // A name that another voice has: ✓ answers at the button and never sends the person to the panel of the voice.
+        const popover = p.locator(".voice-popover[data-open]");
+        const head = name => p.locator(".turn-head", { hasText: name }).first();
+        const rename = async (from, to) => {
+          await head(from).click();
+          await popover.locator(".voice-search input").fill(to);
+          await popover.locator(".voice-option", { hasText: to }).last().click();
+          await popover.waitFor({ state: "hidden", timeout: 4000 });
+        };
+        // Pedro is only a guess by the sound of v3, so the name is free: no question, and no wait for the other voice.
+        await rename("Carlos Vega", "Pedro Ruiz");
+        // Now a confirmed voice has it, so the ✓ of the guess asks to merge, and Cancel leaves both as they were.
+        const guess = p.locator(".turn-head[data-answerable]", { hasText: "Pedro Ruiz" }).locator(".turn-yes");
+        await guess.click();
+        const card = p.locator(".confirm-card >> visible=true");
+        await card.waitFor({ state: "visible", timeout: 4000 });
+        assert(await popover.count() === 0, "the check of a name that another voice has never opens the panel");
+        assert((await card.innerText()).includes("into Pedro Ruiz?"), `the card names the merge: ${await card.innerText()}`);
+        await card.locator(".confirm-no").click();
+        await card.waitFor({ state: "hidden", timeout: 4000 });
+        await guess.click();
+        await card.locator(".confirm-yes").click();
+        await p.waitForFunction(() => ![...document.querySelectorAll(".turn-head[data-answerable]")].some(node => node.textContent.includes("Pedro Ruiz")), null, { timeout: 4000 });
+        assert(await popover.count() === 0, "the merge finishes without the panel");
+        // A title that the AI gave is the title: its mark goes with ✓, and also when the person leaves the meeting.
+        const mark = p.locator(".doc-title-mark");
+        const suggested = async leave => {
+          await p.locator(".doc-back").click();
+          await p.locator('[data-meeting-row="0000000000000002"]').click();
+          await p.waitForFunction(() => document.querySelector(".doc-title")?.value === "Revisión de precios del plan básico", null, { timeout: 5000 });
+          if (leave) await mark.waitFor({ state: "visible", timeout: 4000 });
+          else assert(await mark.isHidden(), "a suggested title stands once the person closes the meeting");
+        };
+        await suggested(true);
+        await suggested(false);
+      });
+      // Going straight to another meeting keeps the suggested title too, and ✓ keeps what the person typed over it.
+      const priced = "Revisión de precios del plan básico";
+      const atTitle = (p, value) => p.waitForFunction(value => document.querySelector(".doc-title")?.value === value, value, { timeout: 5000 });
+      await open("?meetings=ready", async p => {
+        await p.setViewportSize({ width: 1440, height: 900 }); // The folders show beside the document.
+        const mark = p.locator(".doc-title-mark");
+        const row = p.locator('[data-meeting-row="0000000000000002"]');
+        await row.click();
+        await atTitle(p, priced);
+        await mark.waitFor({ state: "visible", timeout: 4000 });
+        await p.getByRole("button", { name: "Show the side column", exact: true }).click();
+        const other = p.locator('.lib-leaf:not([data-leaf="0000000000000002"]) >> visible=true').first();
+        await other.click();
+        await p.waitForFunction(value => !["", value].includes(document.querySelector(".doc-title")?.value ?? ""), priced, { timeout: 5000 });
+        await p.locator(".doc-back").click();
+        await row.click();
+        await atTitle(p, priced);
+        assert(await mark.isHidden(), "a suggested title stands once the person goes on to another meeting");
+      });
+      await open("?meetings=ready", async p => {
+        const row = p.locator('[data-meeting-row="0000000000000002"]');
+        await row.click();
+        await atTitle(p, priced);
+        await p.locator(".doc-title").fill("Precios de enero");
+        await p.locator(".doc-title-mark button").first().click();
+        await p.locator(".doc-back").click();
+        await row.filter({ hasText: "Precios de enero" }).waitFor({ state: "visible", timeout: 5000 });
       });
       // Reported case: zero controlled devices, only a Hub sharing Shared internet (direct + bridged).
       // Verifies header connection pill, modal, bidirectional sync with Settings, persistence, drop/recovery without direct fallback, and narrow layout.
@@ -887,6 +999,61 @@ async function run() {
     // What becomes of a shared screen after the panel opened reaches its line too: the sample keeps a capture at 14 s.
     await floatPage.evaluate(() => { const now = Date.now; Date.now = () => now() + 14_000; });
     await floatPage.locator(".float-screen[data-open='true']", { hasText: "1 captura guardada" }).waitFor({ timeout: 5000 });
+    // A suggested name that another voice has is answered in this window too: a card at ✓, and the app does not open.
+    for (const [lang, size, viewport] of [["es", "compact", { width: 340, height: 400 }], ["en", "expanded", { width: 660, height: 420 }]]) {
+      await floatPage.setViewportSize(viewport);
+      await floatPage.goto(`${base}/floating.html?preview&lang=${lang}&size=${size}&chips=same`);
+      await floatPage.evaluate(() => { const now = Date.now; Date.now = () => now() + 14_000; });
+      const yes = floatPage.locator(".turn-head[data-answerable] .turn-yes").first();
+      await yes.waitFor({ state: "visible", timeout: 8000 });
+      await yes.click();
+      const card = floatPage.locator(".confirm-card >> visible=true");
+      await card.waitFor({ state: "visible", timeout: 4000 });
+      const box = await card.boundingBox();
+      const view = floatPage.viewportSize();
+      assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= view.width && box.y + box.height <= view.height, `the merge card stays inside the floating window (${size})`);
+      if (process.env.SHOTS) await floatPage.screenshot({ path: `${process.env.SHOTS}/float-join-${lang}.png` });
+      await card.locator(".confirm-yes").click();
+      await floatPage.waitForFunction(() => !document.querySelector(".turn-head[data-answerable]"), null, { timeout: 4000 });
+    }
+    // The text switch marks what shows: the words as heard until a line has its corrected text, and then the corrected one.
+    const pressed = value => floatPage.waitForFunction(value => document.querySelector(".format-switch [aria-pressed='true']")?.dataset.format === value, value, { timeout: 6000 });
+    await floatPage.goto(`${base}/floating.html?preview&lang=es&size=compact`);
+    await pressed("raw");
+    // Off, "Aa" is a button that does nothing, so Playwright would wait for it to turn on.
+    await floatPage.locator(".format-switch [data-format='neat']").click({ force: true });
+    await pressed("raw");
+    await floatPage.evaluate(() => { const now = Date.now; Date.now = () => now() + 21_000; });
+    await pressed("neat");
+    // The tip of the mark button never widens the text, which would slide the button from under the press.
+    await floatPage.locator('.turn-line[data-segment]:not([data-layer="partial"])').first().hover();
+    await floatPage.locator(".turn-mark-button").hover();
+    assert(await floatPage.locator(".float-scroll").first().evaluate(area => area.scrollWidth <= area.clientWidth), "the tip of the mark button never scrolls the text sideways");
+    // The title that the first summary gave is the title, and ✓ takes its mark away. With no AI, the name of the call waits.
+    const mark = floatPage.locator(".float-title-mark");
+    await mark.waitFor({ state: "visible", timeout: 6000 });
+    assert((await floatPage.locator(".float-title strong").textContent()).startsWith("Plan de lanzamiento"), "the suggested title is the title of the floating window");
+    await mark.locator("button").first().click();
+    await mark.waitFor({ state: "hidden", timeout: 4000 });
+    await floatPage.locator(".format-switch [data-format='raw']").click();
+    await pressed("raw");
+    // The tip of a button goes with the press, and the focus that the button keeps does not bring it back: only the pointer does.
+    const pause = floatPage.locator(".float-pause");
+    const tipShown = shown => floatPage.waitForFunction(([shown]) => {
+      const style = getComputedStyle(document.querySelector(".float-pause"), "::after");
+      return shown ? style.opacity === "1" : style.visibility === "hidden";
+    }, [shown], { timeout: 3000 });
+    await pause.hover();
+    await tipShown(true);
+    await pause.click();
+    await tipShown(false);
+    await pause.focus();
+    await floatPage.mouse.move(300, 400);
+    await floatPage.waitForTimeout(700);
+    await tipShown(false);
+    await pause.hover();
+    await tipShown(true);
+    await floatPage.setViewportSize({ width: 700, height: 460 });
     // Each window reads its system, or it says the words of a Mac on the others.
     for (const page of ["floating", "floating-menu", "floating-card", "launcher"]) {
       await floatPage.goto(`${base}/${page}.html?preview&lang=es&system=linux`);

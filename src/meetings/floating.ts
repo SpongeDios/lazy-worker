@@ -4,8 +4,9 @@ import "./meeting-live.css";
 import "./floating.css";
 // The words and the letters of this system.
 import "../bridge/system";
+import "../ui/tips";
 import {
-  ALargeSmall, AlignLeft, AppWindow, ArrowDown, AudioLines, Bold, Highlighter, Hourglass, List, Check, Circle, CircleCheck, CircleHelp, Clock, Columns2, Ellipsis, ExternalLink, EyeOff, Minus, Monitor, Pause, Pencil, Play, RotateCcw, Sparkles, SpellCheck, Square, SunMedium, TriangleAlert, X, createIcons,
+  ALargeSmall, AlignLeft, AppWindow, ArrowDown, AudioLines, Bold, Highlighter, Hourglass, List, Check, Circle, CircleCheck, CircleHelp, Clock, Columns2, Ellipsis, ExternalLink, EyeOff, Minus, Monitor, Pause, Pencil, Play, RotateCcw, Sparkles, SpellCheck, Square, SunMedium, TriangleAlert, Users, X, createIcons,
 } from "lucide";
 import { createBridge, nativeApp, type Bridge } from "./meeting-bridge";
 import { collapse, fill, h, icon, setIconRenderer, setText } from "../ui/dom";
@@ -14,12 +15,13 @@ import { confirmCard, fillSegments, segmentsGroup } from "../ui/ui";
 import { mountFloatMenu, textPixels, type MenuAction, type MenuState, type TextSize } from "./float-menu";
 import { floatWriting } from "./float-writing";
 import { createPeople } from "./speaker-chips";
+import { voiceNaming } from "./voice-join";
 import { indicatorOf, summaryButtonOf, type Indicator, type SummaryButton } from "./float-state";
 import { engineOf, pendingChoice, type SpeechChoice, type SpeechEngine } from "./speech-model";
 import { failureKey, formatWords } from "./summary-words";
 import { stepOfStage, type Step } from "./summary-steps";
 import {
-  ago, appName, clock, followEnd, formatSwitch, LiveModel, markedIds, meetingTitle, picturesWords, screenWords, stageWords, summaryDrawer, transcriptDrawer, type FloatingSize, type LiveRecording, type TranscriptState, type Turn, type WindowState,
+  ago, appName, clock, followEnd, formatSwitch, LiveModel, markedIds, meetingTitle, picturesWords, screenWords, speakerName, stageWords, summaryDrawer, transcriptDrawer, type FloatingSize, type LiveRecording, type TranscriptState, type Turn, type WindowState,
 } from "./meeting-live";
 import { messages, type Language, type Message } from "../i18n/messages";
 import { durations, fadeText, only, reducedMotion, setHidden } from "../ui/motion";
@@ -36,7 +38,7 @@ const STEP_WORDS: Record<Step, Message> = { sent: "stepSent", thinking: "stepThi
  * meeting.
  */
 
-const ICONS = { ALargeSmall, AlignLeft, AppWindow, ArrowDown, AudioLines, Bold, Highlighter, Hourglass, List, Check, Circle, CircleCheck, CircleHelp, Clock, Columns2, Ellipsis, ExternalLink, EyeOff, Minus, Monitor, Pause, Pencil, Play, RotateCcw, Sparkles, SpellCheck, Square, SunMedium, TriangleAlert, X };
+const ICONS = { ALargeSmall, AlignLeft, AppWindow, ArrowDown, AudioLines, Bold, Highlighter, Hourglass, List, Check, Circle, CircleCheck, CircleHelp, Clock, Columns2, Ellipsis, ExternalLink, EyeOff, Minus, Monitor, Pause, Pencil, Play, RotateCcw, Sparkles, SpellCheck, Square, SunMedium, TriangleAlert, Users, X };
 const ICON_ATTRS = { "aria-hidden": "true", "stroke-width": 1.75 };
 /** Draws the icons that are new. A drawn icon drops `data-lucide`, so the next call leaves it (and a press on it) alone. */
 function drawIcons(): void {
@@ -157,6 +159,7 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
     onYes: () => { window.clearTimeout(stopAsking); void stopNow().catch(() => { actionError = true; render(); }); },
     onNo: () => window.clearTimeout(stopAsking),
   });
+  const naming = voiceNaming(t, "float-confirm");
   /** Shows or takes away the question of Stop. */
   function asking(on: boolean): void {
     window.clearTimeout(stopAsking);
@@ -263,8 +266,7 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
 
   const body = h("div", { class: "float-body" }, transcriptColumn, summaryColumn);
 
-  // The title that the summary proposes, from its first pass a minute or so in: accepted here with one press. The window
-  // opens the main app for editing the proposed title.
+  // With no AI, the name of the call window: accepted here with one press. Editing it opens the main app.
   const suggestText = h("span", { class: "float-suggest-text" });
   /** The proposal that the person answered, so it does not show again while the next read still carries it. */
   let settledTitle: string | null = null;
@@ -295,7 +297,20 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
   // Which meeting this is, once it has a name of its own or others wait, and the ones that wait.
   const titleText = h("strong", {});
   const titleApp = h("span", {});
-  const titleRow = h("p", { class: "float-title", hidden: true }, titleText, titleApp);
+  // A title that the AI gave is the title already: ✓ keeps it, and the pencil opens the app to change it.
+  const titleMark = h("span", { class: "float-title-mark", role: "group" }, icon("sparkles"),
+    control("check", "titleSuggestedAccept", async () => {
+      const meeting = model.meeting;
+      const title = model.recording?.title;
+      if (!meeting || !title) return;
+      settledTitle = title;
+      render();
+      await bridge.setTitle(meeting, title).catch((error: unknown) => {
+        settledTitle = null;
+        throw error;
+      });
+    }), control("pencil", "liveTitleEditInApp", () => open()));
+  const titleRow = h("div", { class: "float-title", hidden: true }, titleText, titleApp, titleMark);
   const heldRows = h("div", { class: "float-held", hidden: true });
   const notes = h("div", { class: "float-notes" }, titleRow, heldRows, alert, suggest, screenNote);
   /** Another meeting ended and this one goes on: said at the bottom for a few seconds. */
@@ -471,6 +486,8 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
       setText(titleText, title);
       titleText.title = title;
       setText(titleApp, title.includes(app) ? "" : app);
+      titleMark.setAttribute("aria-label", t("titleSuggested"));
+      setHidden(titleMark, !recording.titleSuggested || recording.title === settledTitle);
     }
     otherNote.dataset.open = String(otherSaved !== null);
     if (otherSaved !== null) setText(otherText, fill(t("floatOtherSaved"), { title: otherSaved }));
@@ -511,7 +528,7 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
     drawTranscript(model.turns, {
       translate: t, names: model.names, marked, pauses: recording?.pauses, onMark: ended ? undefined : markLine,
       // The names that wait for a yes show with their answers; the names are not buttons here.
-      proposals: model.proposals, pending: model.peopleData.pending, identifying: t("floatIdentifying"), onAnswer: ended ? undefined : answer,
+      proposals: model.proposals, numbers: model.numbers, pending: model.peopleData.pending, identifying: t("floatIdentifying"), onAnswer: ended ? undefined : answer,
     });
     const note = warning();
     if (note) fadeText(status, note);
@@ -526,7 +543,7 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
     const summaryFailed = model.summaryFailed && !working && !model.queued;
     const formatFailed = model.formatCode !== null && !model.working.format;
     const formatWhy = formatFailed ? formatWords({ working: false, code: model.formatCode }, t) : "";
-    format.draw(formatWhy || (model.working.format ? t("liveFormatting") : model.formatted ? undefined : t("floatFormatNone")));
+    format.draw(formatWhy || (model.working.format ? t("liveFormatting") : model.formatted ? undefined : t(liveFormat ? "floatFormatNone" : "floatFormatOff")));
     format.root.toggleAttribute("data-working", model.working.format && !ended);
     format.root.toggleAttribute("data-failed", formatFailed);
     // The pill has no other place for it: the larger sizes say it beside the summary and in the format switch.
@@ -633,19 +650,17 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
     });
   }
 
-  /** Yes or no to the name that waits for a voice. A name that another voice already has joins the two, which the app asks about. */
-  function answer(turn: Turn, name: string, yes: boolean): void {
+  /** Yes or no to the name that waits for a voice. A name that another voice already has joins the two, which a card asks about at the ✓. */
+  function answer(turn: Turn, name: string, yes: boolean, from: HTMLElement): void {
     const meeting = model.meeting;
     if (!meeting || turn.speaker === null) return;
     const voice = turn.speaker;
-    if (yes && [...model.names].some(([other, taken]) => other !== voice && taken.trim().toLowerCase() === name.trim().toLowerCase())) {
-      open().catch(() => undefined);
-      return;
-    }
-    bridge.answerName(meeting, voice, yes ? name : null).then(voices => model.voicesEvent({ kind: "voices", meeting, voices })).catch(() => {
+    const send = (): void => void bridge.answerName(meeting, voice, yes ? name : null).then(voices => model.voicesEvent({ kind: "voices", meeting, voices })).catch(() => {
       actionError = true;
       render();
     });
+    if (!yes) return send();
+    naming.give(from, voice, speakerName(voice, t, undefined, model.numbers), name, () => (model.meeting === meeting ? model.voiceState : undefined), send);
   }
 
   async function pause(): Promise<void> {

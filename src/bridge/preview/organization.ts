@@ -196,7 +196,7 @@ export function reorganize(library: PreviewLibrary, step: MeetingReorganizeStep)
         if (!meeting) continue;
         if (!meeting.kind && given.kind) meeting.kind = given.kind;
         meeting.tags = [...new Set([...meeting.tags, ...given.tags])];
-        if (given.title && meeting.titleAuto) meeting.suggestedTitle = given.title;
+        if (given.title && (meeting.titleAuto || meeting.titleSuggested)) Object.assign(meeting, { title: given.title, titleAuto: false, titleSuggested: true, suggestedTitle: null });
       }
       return null;
     }

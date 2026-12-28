@@ -290,6 +290,7 @@ fn a_secret_expires_is_wiped_on_removal_and_is_gone_after_a_restart() {
     pair.b.expire_secrets(now() + SECRET_SECONDS + 1);
     assert!(pair.b.lock().secrets.is_empty());
     assert_eq!(pair.b.items(&peer)[0].status, Status::Expired);
+    assert_eq!(pair.b_removed.lock().unwrap().last(), Some(&(peer.clone(), Some(ids[0].clone()))), "the bell says no more that it waits");
     assert_eq!(pair.b.copy_secret(&peer, &ids[0]).err(), Some("mailboxSecretGone"));
 
     // A secret that was here when the app quit is gone at the next start.

@@ -409,7 +409,7 @@ fn assigning_myself_is_local_to_the_meeting_and_does_not_enroll_a_voice() {
     assert!(view.names.is_empty());
     assert_eq!(f.naming.alias(&id, "v1"), YOU);
     assert!(f.naming.confirmed(&id).contains("v1"));
-    assert!(f.vault.relabel_speakers(&id, |_| Some("v2".into())).unwrap().is_empty());
+    assert!(f.vault.relabel_speakers(&id, |_, named| (!named).then(|| "v2".into())).unwrap().is_empty());
     f.naming.finish(&id);
     f.vault.lock();
     f.vault.unlock(false).unwrap();

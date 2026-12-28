@@ -22,7 +22,7 @@ pub mod usage;
 
 pub use spend::{Spent, Tokens};
 
-use super::settings::{Effort, Engine as Choice, LimitAction, Output, Plan, Role, Settings};
+use super::settings::{Effort, Engine as Choice, Followed, LimitAction, Output, Plan, Role, Settings};
 use crate::{
     platform::{Code, SecretName, SecretStore},
     providers::{EngineRoute, ProviderServer},
@@ -234,13 +234,13 @@ pub struct Engines {
     /// when a call first needs one, again at each listing, and again by a call once it is `LIST_AGE` old, so a new model of a
     /// suggested family is taken without a new version of the app.
     lists: Mutex<Vec<(effort::Listed, Instant, Vec<effort::ModelChoice>)>>,
-    /// When a read of a plan's list failed last: the calls ask again only after `LIST_RETRY`, so a passing failure is not kept.
-    lists_failed: Mutex<Vec<(Plan, Instant)>>,
+    /// When a read of a list failed last: the calls ask again only after `LIST_RETRY`, so a passing failure is not kept.
+    lists_failed: Mutex<Vec<(effort::Listed, Instant)>>,
 }
 
-/// How long the calls go without the model list of a plan after a read of it failed.
+/// How long the calls go without a model list after a read of it failed.
 const LIST_RETRY: Duration = Duration::from_secs(5 * 60);
-/// How old the model list of a plan may be before a call reads it again.
+/// How old a model list may be before a call reads it again.
 const LIST_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// An engine that counts what each call used, for the caller of `Engines::run_metered`.
@@ -276,6 +276,14 @@ pub struct Quote {
     pub output: u64,
     /// From the price list of the plan; absent when the service has none (a local model costs nothing).
     pub credits: Option<f64>,
+}
+
+/// A job that follows the suggestion of the app and goes on to another model (`Engines::follow`), by the ids of the models.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub role: Role,
+    pub from: String,
+    pub to: String,
 }
 
 /// What a Test of the engine found.
@@ -376,7 +384,7 @@ impl Engines {
                 let model = self.plan_model(*plan, model.as_deref(), role);
                 Ok(Box::new(chat::Chat::plan(self.plans.clone(), *plan, place, &model, proxy()?, effort)))
             }
-            Choice::Provider { server, model } => {
+            Choice::Provider { server, model, .. } => {
                 let servers = (source.servers)();
                 let found = servers.iter().find(|candidate| candidate.id == *server).ok_or(NO_SERVER)?;
                 let needs_key = crate::providers::template(&found.template).is_none_or(|template| template.needs_key);
@@ -394,18 +402,68 @@ impl Engines {
         }
     }
 
-    /// The model of a plan for a job: the one the person chose, else the suggested one. Where the service lists what each model
-    /// costs (Copilot), the formatting takes the cheap, fast one of that list (`effort::practical`), never an expensive one.
+    /// The model of a plan for a job: the one the person chose, else the suggested one.
     fn plan_model(&self, plan: Plan, chosen: Option<&str>, role: Role) -> String {
-        if let Some(model) = chosen {
-            return model.to_owned();
+        chosen.map_or_else(|| effort::suggested_of(plan, role, &self.plan_list(plan)), str::to_owned)
+    }
+
+    /// The model list that an engine follows, when the person left the model to the suggestion of the app: a plan with no
+    /// model, or a suggested model of OpenRouter.
+    fn follows(source: &Source, engine: &Choice) -> Option<effort::Listed> {
+        match engine {
+            Choice::Plan { plan, model: None } => Some(effort::Listed::Plan(*plan)),
+            Choice::Provider { server, suggested: true, .. } => {
+                (source.servers)().iter().any(|found| found.id == *server && found.template == "openrouter").then_some(effort::Listed::Openrouter)
+            }
+            _ => None,
         }
-        if plan == Plan::Copilot && role == Role::Format {
-            if let Some(model) = effort::practical(&self.plan_list(plan)) {
-                return model.id.clone();
+    }
+
+    /// The model that an engine which follows the suggestion uses now for a job. `None` for an engine that follows none.
+    fn followed_model(&self, source: &Source, engine: &Choice, role: Role) -> Option<String> {
+        let of = Self::follows(source, engine)?;
+        match engine {
+            Choice::Plan { plan, .. } => Some(self.plan_model(*plan, None, role)),
+            Choice::Provider { model, .. } => Some(effort::newest(model, &self.current_list(of, engine), (source.settings)().openrouter_zdr)),
+            _ => None,
+        }
+    }
+
+    /// The engine with the model that it uses now by its name.
+    fn named(&self, source: &Source, engine: &Choice, role: Role) -> Choice {
+        let mut engine = engine.clone();
+        if let Some(now) = self.followed_model(source, &engine, role) {
+            match &mut engine {
+                Choice::Plan { model, .. } => *model = Some(now),
+                Choice::Provider { model, .. } => *model = now,
+                _ => {}
             }
         }
-        effort::newest(effort::suggested_model(plan, role), &self.plan_list(plan))
+        engine
+    }
+
+    /// What each job that follows the suggestion uses now, and the jobs that go on to another model than the one in `seen`.
+    /// It reads a list again only when it is `LIST_AGE` old, and only for a job that is on. A list that could not be read
+    /// says nothing new, and neither does OpenRouter's without its part on zero retention while the person asks for it. A job that the person moved to another engine has no model to compare with yet.
+    pub fn follow(&self, seen: &[Followed]) -> (Vec<Followed>, Vec<Moved>) {
+        let source = self.source();
+        let settings = (source.settings)();
+        let (mut now, mut moved) = (Vec::new(), Vec::new());
+        for role in Role::ALL {
+            let engine = &settings.profile(role).engine;
+            let Some(of) = Self::follows(&source, engine) else { continue };
+            let before = seen.iter().find(|entry| entry.role == role && entry.engine == *engine);
+            let model = if settings.runs(role) { self.followed_model(&source, engine, role).filter(|_| self.listed(of).is_some_and(|(_, list)| of != effort::Listed::Openrouter || !settings.openrouter_zdr || list.iter().any(effort::ModelChoice::keeps_nothing))) } else { None };
+            let Some(model) = model else {
+                now.extend(before.cloned());
+                continue;
+            };
+            if let Some(before) = before.filter(|before| before.model != model) {
+                moved.push(Moved { role, from: before.model.clone(), to: model.clone() });
+            }
+            now.push(Followed { role, engine: engine.clone(), model });
+        }
+        (now, moved)
     }
 
     /// The suggestions of the app now, from the lists that were read. It asks no service.
@@ -417,21 +475,25 @@ impl Engines {
         self.lists.lock().unwrap().iter().find(|(known, ..)| *known == of).map(|(_, at, list)| (*at, list.clone()))
     }
 
-    /// The model list of a plan, read when first needed and again after `LIST_AGE`. A read that fails keeps the list that was
-    /// there (empty at first) and is tried again after `LIST_RETRY`.
     fn plan_list(&self, plan: Plan) -> Vec<effort::ModelChoice> {
-        let known = self.listed(effort::Listed::Plan(plan));
+        self.current_list(effort::Listed::Plan(plan), &Choice::Plan { plan, model: None })
+    }
+
+    /// The model list of an engine, read when first needed and again after `LIST_AGE`. A read that fails keeps the list that
+    /// was there (empty at first) and is tried again after `LIST_RETRY`.
+    fn current_list(&self, of: effort::Listed, engine: &Choice) -> Vec<effort::ModelChoice> {
+        let known = self.listed(of);
         if known.as_ref().is_some_and(|(at, _)| at.elapsed() < LIST_AGE) {
             return known.map(|(_, list)| list).unwrap_or_default();
         }
-        let waits = self.lists_failed.lock().unwrap().iter().any(|(failed, at)| *failed == plan && at.elapsed() < LIST_RETRY);
+        let waits = self.lists_failed.lock().unwrap().iter().any(|(failed, at)| *failed == of && at.elapsed() < LIST_RETRY);
         if !waits {
-            match self.list_models(&Choice::Plan { plan, model: None }) {
+            match self.list_models(engine) {
                 Ok(list) => return list,
                 Err(_) => {
                     let mut failed = self.lists_failed.lock().unwrap();
-                    failed.retain(|(other, _)| *other != plan);
-                    failed.push((plan, Instant::now()));
+                    failed.retain(|(other, _)| *other != of);
+                    failed.push((of, Instant::now()));
                 }
             }
         }
@@ -440,6 +502,7 @@ impl Engines {
 
     /// What the engine of a profile is called in the use of a meeting, its model, and the price of that model when known.
     fn described(&self, source: &Source, engine: &Choice, role: Role) -> (String, String, Option<effort::Cost>) {
+        let engine = &self.named(source, engine, role);
         match engine {
             Choice::Unset => (String::new(), String::new(), None),
             #[cfg(test)]
@@ -449,7 +512,7 @@ impl Engines {
                 let cost = (*plan == Plan::Copilot).then(|| self.plan_list(*plan).into_iter().find(|entry| entry.id == model).and_then(|entry| entry.cost)).flatten();
                 (if *plan == Plan::Copilot { "copilot" } else { "chatgpt" }.into(), model, cost)
             }
-            Choice::Provider { server, model } => {
+            Choice::Provider { server, model, .. } => {
                 let name = (source.servers)().into_iter().find(|candidate| candidate.id == *server).map_or_else(|| server.clone(), |found| found.name);
                 (name, model.clone(), None)
             }
@@ -463,7 +526,7 @@ impl Engines {
         if profile.engine == Choice::Test {
             return self.test.lock().unwrap().clone().map(|writer| Box::new(Shared(writer)) as Box<dyn Writer>).ok_or(UNSET);
         }
-        Ok(self.remote(source, settings, &profile.engine, role, profile.effort)?)
+        Ok(self.remote(source, settings, &self.named(source, &profile.engine, role), role, profile.effort)?)
     }
 
     /// Runs `work` with the engine of the profile of `role` (`run_metered` without the count).
@@ -582,7 +645,7 @@ impl Engines {
         let settings = (source.settings)();
         let listed = match engine {
             // A provider names a model to be built; the list does not depend on it.
-            Choice::Provider { server, .. } => Choice::Provider { server: server.clone(), model: String::new() },
+            Choice::Provider { server, .. } => Choice::Provider { server: server.clone(), model: String::new(), suggested: false },
             // A plan needs a model name to be built too: the one it would suggest comes from this very list.
             Choice::Plan { plan, .. } => Choice::Plan { plan: *plan, model: Some(effort::suggested_model(*plan, Role::Summary).to_owned()) },
             other => other.clone(),
@@ -604,7 +667,7 @@ impl Engines {
     pub fn balance(&self, server: &str) -> Result<Option<effort::Balance>, Code> {
         let source = self.source();
         let settings = (source.settings)();
-        let engine = Choice::Provider { server: server.to_owned(), model: String::new() };
+        let engine = Choice::Provider { server: server.to_owned(), model: String::new(), suggested: false };
         self.remote(&source, &settings, &engine, Role::Summary, None)?.balance()
     }
 }

@@ -375,6 +375,11 @@ impl ModelStore {
         fs::metadata(self.path(item)).is_ok_and(|meta| meta.is_file() && meta.len() == item.size)
     }
 
+    /// Whether a recording can start: the speech models that the settings ask for and the voices are on this device.
+    pub fn can_record(&self, engine: TranscriptionEngine, language: Language) -> bool {
+        self.has(ModelKind::Voices) && needed(engine, language).iter().all(|&kind| self.has(kind))
+    }
+
     /// Whether the model of search is on this device.
     pub fn embedding_ready(&self) -> bool {
         self.has(ModelKind::Embedding)

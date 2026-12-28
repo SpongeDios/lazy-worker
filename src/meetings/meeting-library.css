@@ -336,16 +336,6 @@
 .lib-row-text { display: grid; gap: 2px; min-width: 0; }
 .lib-row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-l); font-weight: 700; }
 .lib-row-when { font-weight: 500; color: var(--secondary); }
-.lib-suggested { position: relative; display: inline-flex; color: var(--choice); }
-.lib-suggested .lucide { width: 14px; height: 14px; }
-.lib-leaf .lib-suggested { margin-inline-start: auto; }
-.lib-suggested[data-tip]::after {
-  content: attr(data-tip); position: absolute; z-index: 6; top: calc(100% + 8px); right: -4px; width: max-content; max-width: 220px; padding: 5px 9px;
-  border: 1px solid var(--line); border-radius: 7px; background: var(--panel); box-shadow: 0 4px 12px var(--shadow);
-  color: var(--text); font-size: 12px; font-weight: 620; line-height: 1.3; opacity: 0; visibility: hidden; pointer-events: none;
-  transition: opacity .14s ease, visibility 0s linear .14s;
-}
-.lib-suggested[data-tip]:is(:hover, :focus-visible)::after { opacity: 1; visibility: visible; transition-delay: .3s, 0s; }
 .lib-waiting { position: relative; width: 9px; height: 9px; border-radius: 50%; background: var(--choice); }
 .lib-waiting[data-tip]::after { content: attr(data-tip); }
 .lib-waiting[data-tip]::after {

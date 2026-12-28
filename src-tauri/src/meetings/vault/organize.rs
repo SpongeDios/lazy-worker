@@ -12,7 +12,7 @@ use crate::{
             place::{self, Context, Placement, Verdict},
             reorganize::Proposal,
             tags::Origin,
-            Before, FolderPick, Learned, Op, Organization, Organized, Part, Series, Suggested, TagView, Undo, View,
+            Before, FolderPick, Learned, Named, Op, Organization, Organized, Part, Series, Suggested, TagView, Undo, View,
         },
     },
     platform::Code,
@@ -220,8 +220,8 @@ impl Vault {
     }
 
     /// Applies what a classifier answered to a meeting. `auto` writes the type, the tags and the folder at once and keeps what
-    /// it changed for Undo; otherwise they wait in the meeting as suggestions. Either way the title is only proposed, the series
-    /// is kept, and a type that the app proposes for the list waits for a yes. What the person did by hand stands.
+    /// it changed for Undo; otherwise they wait in the meeting as suggestions. Either way the title is the meeting's at
+    /// once (`Meta::take_title`), the series is kept, and a type that the app proposes for the list waits for a yes. What the person did by hand stands.
     pub fn apply_classification(&self, id: &str, language: Language, auto: bool, verdict: &Verdict, created: Created, at: u64) -> Result<Outcome, Code> {
         let meeting = meeting_of(id)?;
         self.with(|unlocked| {
@@ -238,8 +238,8 @@ impl Vault {
                 unlocked.organization.suggest_kind(&en, &es);
             }
             let mut next = Meta { series: decision.series.clone(), ..meta.clone() };
-            if let Some(title) = decision.title.filter(|title| *title != meta.title) {
-                next.suggested_title = Some(title);
+            if let Some(title) = decision.title {
+                next.take_title(title);
             }
             let outcome = if auto {
                 let mut organized = Organized { at, kind_before: meta.kind.clone(), tags_before: meta.tags.clone(), folder_before: meta.folder.clone(), ..Organized::default() };
@@ -466,8 +466,10 @@ impl Vault {
                             changed.tags.push(name);
                         }
                     }
-                    if let Some(title) = given.title.clone().filter(|title| meta.title_auto && *title != meta.title) {
-                        changed.suggested_title = Some(title);
+                    if let Some(title) = given.title.clone() {
+                        if changed.take_title(title) {
+                            undo.titles.insert(id_of(*meeting), Named { before: meta.title.clone(), auto: meta.title_auto, waiting: meta.suggested_title.clone(), after: changed.title.clone() });
+                        }
                     }
                     // What waited as a suggestion and now stands is no longer a suggestion.
                     if let Some(suggested) = changed.suggested.as_mut() {
@@ -613,6 +615,20 @@ fn revert(unlocked: &mut Unlocked, undo: &Undo) -> Result<(), Code> {
         }
         let folder = was.folder.clone().filter(|folder| exists(folder));
         meetings.push((meeting, Meta { folder, kind: was.kind.clone(), tags: was.tags.clone(), placed_by_hand: was.placed, reorganized: was.reorganized, ..meta.clone() }));
+    }
+    // A title that it gave goes while nobody has said yes to it or changed it, whatever became of the rest.
+    for (id, named) in &undo.titles {
+        let Ok(meeting) = meeting_of(id) else { continue };
+        let Some(meta) = unlocked.index.get(&meeting).filter(|meta| meta.title_suggested && meta.title == named.after) else { continue };
+        let at = meetings.iter().position(|(other, _)| *other == meeting).unwrap_or_else(|| {
+            meetings.push((meeting, meta.clone()));
+            meetings.len() - 1
+        });
+        let back = &mut meetings[at].1;
+        back.title.clone_from(&named.before);
+        back.title_auto = named.auto;
+        back.title_suggested = !named.auto;
+        back.suggested_title.clone_from(&named.waiting);
     }
     // What the reorganization made stays while someone is in it (or in a folder inside it), and what was made after it stays.
     let folder_of = |meeting: &u64, meta: &Meta| meetings.iter().find(|(other, _)| other == meeting).map_or_else(|| meta.folder.clone(), |(_, changed)| changed.folder.clone());

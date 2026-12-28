@@ -40,7 +40,7 @@ pub(super) async fn run(
                 live: matches!(kind, WebNotificationKind::Error),
             })?;
             // The panel already shows it, so it neither sounds nor shows a banner.
-            inbox::record(app, entry, inbox::Alert::No, inbox::Repeat::Allow);
+            inbox::record(app, entry, inbox::Alert::No, inbox::Repeat::Replace);
             Ok(Value::Null)
         }
         Request::SetNotificationPreferences { mode, sound, sound_name } => update(app, controller, |p| {

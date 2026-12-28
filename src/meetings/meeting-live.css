@@ -136,8 +136,8 @@
 .format-switch[data-shown="true"] { opacity: 1; visibility: visible; transition-delay: 0s; }
 /* Named with its group: in the built app the styles of the library load after these. */
 .segments.format-switch button { min-width: 28px; padding-inline: 5px; }
-.format-switch [data-format="raw"] { font: 500 10.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
-.format-switch [data-format="neat"] { font: 700 14px/1 ui-serif, "New York", Georgia, serif; }
+.format-switch [data-format="raw"] > span { font: 500 10.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.format-switch [data-format="neat"] > span { font: 700 14px/1 ui-serif, "New York", Georgia, serif; }
 /* The time when the recording waited: a dashed line on both sides of its words. */
 .turn-pause { padding-block: 8px; }
 .turn-pause > span { display: flex; align-items: center; gap: 10px; color: var(--secondary); font-size: 12px; font-weight: 550; }

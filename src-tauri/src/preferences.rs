@@ -286,6 +286,9 @@ pub struct Preferences {
     pub proxy: ProxySettings,
     /// The settings of Meetings. Only the person at this device changes them.
     pub meetings: crate::meetings::Settings,
+    /// The model that each job of Meetings used last while it follows the suggestion of the app (`Engines::follow`). The app
+    /// keeps it, and no setting of the person changes it.
+    pub meeting_models: Vec<crate::meetings::settings::Followed>,
     /// What the Mac does with its lid closed while Caffeinate is on.
     pub lid_awake: crate::lid::LidMode,
     /// The tools pinned to the front of Tools, in the order they were pinned.
@@ -328,6 +331,7 @@ impl Default for Preferences {
             mirror_auto_close: MirrorAutoClose::Never,
             proxy: ProxySettings::default(),
             meetings: crate::meetings::Settings::default(),
+            meeting_models: Vec::new(),
             lid_awake: crate::lid::LidMode::default(),
             pinned: Vec::new(),
             last_used: LastUsed::default(),
@@ -420,6 +424,8 @@ fn read_tolerant(data: &[u8]) -> Result<Preferences, serde_json::Error> {
     let zdr = saved.remove("meetingOpenRouterZdr").and_then(|value| serde_json::from_value::<bool>(value).ok());
     // And the engine of the shared screens.
     let slides = saved.remove("meetingSlides").and_then(|value| serde_json::from_value(value).ok());
+    // And the jobs that follow a suggested model of a provider.
+    let following = saved.remove("meetingSuggested").and_then(|value| serde_json::from_value::<Vec<String>>(value).ok());
     // And the person's own base criteria of "Reorganize".
     let criteria = saved.remove("meetingOrganizeCriteria").and_then(|value| serde_json::from_value::<Option<String>>(value).ok());
     // And a Meetings output through a hub (older builds only know Direct and Device inside Meetings).
@@ -451,6 +457,10 @@ fn read_tolerant(data: &[u8]) -> Result<Preferences, serde_json::Error> {
     }
     if let Some(slides) = slides {
         preferences.meetings.slides = slides;
+    }
+    match following {
+        Some(jobs) => preferences.meetings.follow_suggested(&jobs),
+        None => preferences.meeting_models = preferences.meetings.adopt_suggested(),
     }
     if let Some(on) = auto_organize {
         preferences.meetings.auto_organize = on;
@@ -534,6 +544,14 @@ pub fn save(path: &Path, preferences: &Preferences) -> Result<(), &'static str> 
     saved["meetingOpenRouterZdr"] = zdr;
     let criteria = saved["meetings"].as_object_mut().and_then(|fields| fields.remove("organizeCriteria")).ok_or("saveFailed")?;
     saved["meetingOrganizeCriteria"] = criteria;
+    let mut following = Vec::new();
+    for role in crate::meetings::settings::Role::ALL {
+        let engine = saved["meetings"][role.job()]["engine"].as_object_mut().ok_or("saveFailed")?;
+        if engine.remove("suggested").is_some() {
+            following.push(role.job());
+        }
+    }
+    saved["meetingSuggested"] = serde_json::json!(following);
     let slides = saved["meetings"].as_object_mut().and_then(|fields| fields.remove("slides")).ok_or("saveFailed")?;
     saved["meetingSlides"] = slides;
     // Older builds only read Direct and Device inside `meetings.output`: hoist Hub outputs to root and leave a fail-closed
@@ -819,6 +837,43 @@ mod tests {
             fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
             assert_eq!(load(&path).unwrap().meetings.organize_criteria, None);
         }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_suggested_model_of_a_provider_is_marked_at_the_root_and_an_older_file_follows_what_was_suggested() {
+        use crate::meetings::settings::{Engine, Followed, Plan, Role};
+        let directory = crate::remote::testing::scratch("preferences-suggested-model");
+        let path = directory.join("preferences.json");
+        let routed = |model: &str, suggested| Engine::Provider { server: "p-router".into(), model: model.into(), suggested };
+        let mut chosen = load(&path).unwrap();
+        chosen.meetings.summary.engine = routed("anthropic/claude-sonnet-5.5", true);
+        chosen.meetings.slides.engine = routed("anthropic/claude-haiku-5.5", true);
+        chosen.meetings.format.engine = routed("anthropic/claude-haiku-5.5", false);
+        save(&path, &chosen).unwrap();
+        let mut disk: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(disk["meetings"]["summary"]["engine"].get("suggested").is_none() && disk["meetingSlides"]["engine"].get("suggested").is_none(), "an older build reads the engines");
+        assert_eq!(disk["meetingSuggested"], serde_json::json!(["summary", "slides"]));
+        let read = load(&path).unwrap();
+        assert_eq!(read.meetings, chosen.meetings, "a model chosen by hand stays so");
+        assert!(read.meeting_models.is_empty());
+
+        // The file of an older build has no mark: a job on a model that the app suggested then follows it, and the others stay.
+        disk.as_object_mut().unwrap().remove("meetingSuggested");
+        disk["meetings"]["format"]["engine"] = serde_json::json!({"kind": "plan", "plan": "copilot", "model": "claude-opus-5.5"});
+        disk["meetingSlides"]["engine"] = serde_json::json!({"kind": "plan", "plan": "copilot", "model": "claude-haiku-5.5"});
+        fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
+        let read = load(&path).unwrap();
+        let copilot = |model: Option<&str>| Engine::Plan { plan: Plan::Copilot, model: model.map(str::to_owned) };
+        assert_eq!(read.meetings.format.engine, copilot(Some("claude-opus-5.5")));
+        assert_eq!(read.meetings.summary.engine, routed("anthropic/claude-sonnet-5.5", true));
+        assert_eq!(read.meetings.slides.engine, copilot(None));
+        assert_eq!(read.meeting_models, vec![
+            Followed { role: Role::Summary, engine: routed("anthropic/claude-sonnet-5.5", true), model: "anthropic/claude-sonnet-5.5".into() },
+            Followed { role: Role::Slides, engine: copilot(None), model: "claude-haiku-5.5".into() },
+        ]);
+        save(&path, &read).unwrap();
+        assert_eq!(load(&path).unwrap().meeting_models, read.meeting_models, "and it is kept until the list says more");
         fs::remove_dir_all(directory).unwrap();
     }
 

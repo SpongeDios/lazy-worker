@@ -33,7 +33,7 @@ pub const FAILED: Code = "meetingsOrganizeFailed";
 pub const JOB: &str = "classify";
 
 type SettingsReader = Arc<dyn Fn() -> Settings + Send + Sync>;
-type Speaking = Arc<dyn Fn() -> Language + Send + Sync>;
+pub type Speaking = Arc<dyn Fn() -> Language + Send + Sync>;
 /// How alike a text is to some names, by meaning (`Search::similarity`).
 pub type Meaning = Arc<dyn Fn(&str, &[String]) -> Option<Vec<f32>> + Send + Sync>;
 /// Says where a call is (`sending`, `waiting`, `checking`).
@@ -97,7 +97,7 @@ impl Organizer {
         let (mut verdict, created) = result?;
         // An unticked title in "Procesar de nuevo": the meeting keeps the name it has.
         if !title {
-            verdict.title = None;
+            verdict.keep_title = true;
         }
         self.vault.apply_classification(meeting, language, settings.auto_organize, &verdict, created, now())
     }
@@ -302,6 +302,7 @@ pub(super) fn ask(engine: &dyn Writer, meta: &Meta, org: &Organization, others: 
         kind: answer.kind.filter(|key| inherited.is_none() && org.kind(key).is_some()),
         tags: settled.tags,
         title: answer.title.or_else(|| reading.summary.title.clone()),
+        keep_title: false,
     };
     let new_kind = answer.new_kind.filter(|_| inherited.is_none());
     Ok(Some((verdict, Created { tags: settled.created, kind: new_kind })))

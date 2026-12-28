@@ -106,8 +106,16 @@ pub enum Engine {
     Test,
     /// A plan that the person signed in to, and the model chosen there. No model is the suggested one of the job.
     Plan { plan: Plan, #[serde(default, skip_serializing_if = "Option::is_none")] model: Option<String> },
-    /// A provider server of the shared providers list (the one Proxy uses), and the model chosen there.
-    Provider { server: String, model: String },
+    /// A provider server of the shared providers list (the one Proxy uses), and the model chosen there. `suggested` says that
+    /// the person took a suggested model (OpenRouter), so the job goes on to the newest of its family; a plan says the same
+    /// with no model. On disk the mark sits at the root of the preferences (`preferences::save`), so a version that does not
+    /// know it still reads the rest.
+    Provider {
+        server: String,
+        model: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        suggested: bool,
+    },
 }
 
 /// How much an engine thinks before it answers. Each service takes it its own way (`engine::effort`).
@@ -142,6 +150,8 @@ pub enum Role {
 }
 
 impl Role {
+    pub const ALL: [Role; 3] = [Role::Format, Role::Summary, Role::Slides];
+
     /// How the use of a meeting names the job.
     pub fn job(self) -> &'static str {
         match self {
@@ -178,7 +188,11 @@ impl Profile {
             self.engine = engine;
         }
         match (&mut self.engine, model) {
-            (Engine::Provider { model: current, .. }, Some(model)) => *current = model,
+            // A model named for one run is that one, and not the newest of its family.
+            (Engine::Provider { model: current, suggested, .. }, Some(model)) => {
+                *suggested = false;
+                *current = model;
+            }
             (Engine::Plan { model: current, .. }, Some(model)) => *current = Some(model),
             _ => {}
         }
@@ -187,6 +201,16 @@ impl Profile {
         }
         self
     }
+}
+
+/// The model that a job used last while it follows the suggestion of the app, with the engine that it was read for: what
+/// says that a suggestion changed. The app keeps it at the root of the preferences; it is no setting of the person.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Followed {
+    pub role: Role,
+    pub engine: Engine,
+    pub model: String,
 }
 
 /// A file from before the profiles holds the engine alone.
@@ -432,6 +456,45 @@ impl Settings {
         }
     }
 
+    /// Whether a job is on.
+    pub fn runs(&self, role: Role) -> bool {
+        match role {
+            Role::Format => self.format_enabled,
+            Role::Summary => self.summaries_enabled,
+            Role::Slides => self.shared_screens,
+        }
+    }
+
+    /// Marks the jobs whose engine follows the suggestion by a name on disk (`preferences::save`).
+    pub fn follow_suggested(&mut self, jobs: &[String]) {
+        for role in Role::ALL {
+            if let Engine::Provider { suggested, .. } = &mut self.profile_mut(role).engine {
+                *suggested = jobs.iter().any(|job| job == role.job());
+            }
+        }
+    }
+
+    /// A file from before the choice of a suggested model was kept as such names the model alone. One that names a model that
+    /// the app suggested then follows the suggestion from now on; what each job had is what the bell compares with.
+    pub fn adopt_suggested(&mut self) -> Vec<Followed> {
+        let mut adopted = Vec::new();
+        for role in Role::ALL {
+            let engine = &mut self.profile_mut(role).engine;
+            let had = match engine {
+                Engine::Plan { plan, model } if model.as_deref() == Some(super::engine::effort::suggested_model(*plan, role)) => model.take(),
+                Engine::Provider { model, suggested, .. } if super::engine::effort::routed_models(role).contains(&model.as_str()) => {
+                    *suggested = true;
+                    Some(model.clone())
+                }
+                _ => None,
+            };
+            if let Some(model) = had {
+                adopted.push(Followed { role, engine: engine.clone(), model });
+            }
+        }
+        adopted
+    }
+
     /// Moves a setting of an older version to where this one reads it.
     pub fn migrate(&mut self) {
         if let Some(minutes) = self.live_summary_minutes.take() {
@@ -493,7 +556,7 @@ impl Engine {
     pub fn validate(&self) -> Result<(), &'static str> {
         let name = |model: &str| if model.is_empty() || model.len() > NAME_MAX || model.chars().any(char::is_control) { Err("saveFailed") } else { Ok(()) };
         match self {
-            Self::Provider { server, model } => {
+            Self::Provider { server, model, .. } => {
                 word(server)?;
                 name(model)?;
             }
@@ -546,7 +609,7 @@ mod tests {
         let empty: Settings = serde_json::from_value(json!({})).unwrap();
         assert_eq!(empty, Settings::default());
         let chosen = Settings {
-            summary: Profile { engine: Engine::Provider { server: "p-kimi".into(), model: "kimi-k2".into() }, effort: Some(Effort::Low) },
+            summary: Profile { engine: Engine::Provider { server: "p-kimi".into(), model: "kimi-k2".into(), suggested: false }, effort: Some(Effort::Low) },
             output: Output::Device { device: "0123456789abcdef0123456789abcdef".into() },
             keep_transcripts: Retention::Days7,
             spoken_language: SpokenLanguage::Pair,
@@ -609,7 +672,7 @@ mod tests {
         assert!(serde_json::from_value::<Settings>(json!({"onStart": "never"})).is_err());
         assert!(serde_json::from_value::<Settings>(json!({"extra": 1})).is_err());
         let engine = |server: &str, model: &str| Settings {
-            summary: Profile { engine: Engine::Provider { server: server.into(), model: model.into() }, effort: None },
+            summary: Profile { engine: Engine::Provider { server: server.into(), model: model.into(), suggested: false }, effort: None },
             ..Settings::default()
         };
         assert_eq!(engine("p-1", "model").validate(), Ok(()));

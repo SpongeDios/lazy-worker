@@ -149,7 +149,7 @@ impl Host for AppHost {
             &self.0,
             crate::inbox::NewEntry { kind: crate::inbox::Kind::Message, key: key.to_owned(), params, route: Some(party.route()), live: false },
             crate::inbox::Alert::Yes,
-            crate::inbox::Repeat::Allow,
+            crate::inbox::Repeat::Replace,
         );
     }
 
@@ -182,7 +182,7 @@ impl Host for AppHost {
                 live: false,
             },
             crate::inbox::Alert::No,
-            crate::inbox::Repeat::Allow,
+            crate::inbox::Repeat::Replace,
         );
     }
 

@@ -446,7 +446,7 @@ main > [data-module-view="meetings"][data-view-wide] {
    wider than that room (`--tip-max`, with `data-tip-fit`). Every tip takes this, whichever rule draws it. */
 [data-tip]::after, .switch[data-quick-start-hint]::after { translate: var(--tip-dx, 0) var(--tip-dy, 0); }
 [data-tip][data-tip-fit]::after, .switch[data-quick-start-hint][data-tip-fit]::after { max-width: var(--tip-max) !important; }
-/* A tip never stays over what its control opened: it hides after a press (`src/tips.ts` sets `data-tip-off` until the pointer
+/* A tip never stays over what its control opened: it hides after a press (`src/ui/tips.ts` sets `data-tip-off` until the pointer
    or the focus leaves) and while its control is expanded. This holds for every `data-tip`, whichever rule draws it. */
 [data-tip][data-tip-off]::after, [data-tip][aria-expanded="true"]::after, [data-tip]:has([aria-expanded="true"])::after {
   opacity: 0 !important;

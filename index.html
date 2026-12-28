@@ -1010,6 +1010,10 @@
       <template data-ui="window" id="bell-window" class="bell-window" data-ui-icon="bell" data-ui-title="notifications">
         <div class="bell-body">
           <ul class="bell-list" id="bell-list" aria-labelledby="bell-title"></ul>
+          <section class="bell-quiet" id="bell-quiet" aria-labelledby="bell-quiet-title" hidden>
+            <h3 id="bell-quiet-title" data-text="notificationsQuiet">For your information</h3>
+            <ul class="bell-list" id="bell-quiet-list"></ul>
+          </section>
           <p class="bell-empty" id="bell-empty" data-text="notificationsEmpty" hidden>Nothing new. New messages, problems and updates show here.</p>
         </div>
         <footer class="bell-footer" data-ui-footer>

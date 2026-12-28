@@ -15,6 +15,7 @@ import { mountWindow } from "../ui/windows";
 import { summariesChosen } from "../bridge/meeting-summaries";
 import { needs, progressOf, setSlot } from "./meeting-readiness";
 import { OWN_SERVERS, planGlyph } from "./meetings-engine";
+import { modelInUse } from "./meeting-models";
 import { effortWord, isLow, planName, usageText } from "./meeting-plans";
 import { roleFlag, roleProblem, withoutModel } from "./meeting-roles";
 
@@ -263,12 +264,12 @@ function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) 
     if (engine.kind === "plan") {
       return [
         planName(engine.plan, t),
-        named(engine.model ?? host.state()?.suggested[role][engine.plan]),
+        named(modelInUse(role, engine, host.state()?.suggested)),
         effort ? fill(t("meetingsEffortWord"), { effort: effortWord(effort, t).toLowerCase() }) : "",
         role === "summary" ? usageText(host.state()?.plans[engine.plan].usage, t, host.language()) : "",
       ].filter(Boolean).join(" · ");
     }
-    return engine.kind === "unset" ? "" : [host.servers().find(server => server.id === engine.server)?.name, named(engine.model)].filter(Boolean).join(" · ");
+    return engine.kind === "unset" ? "" : [host.servers().find(server => server.id === engine.server)?.name, named(modelInUse(role, engine, host.state()?.suggested))].filter(Boolean).join(" · ");
   };
 
   /**
@@ -533,7 +534,7 @@ function mountPicker(host: Host) {
       const on = engine.kind === "plan" && engine.plan === plan;
       options.push({
         id: plan, group: "jobsGroupAccount", glyph: planGlyph[plan], name: planName(plan, t),
-        note: mine.signedIn ? [t("meetingsPlanConnected"), on ? modelName((engine.model ?? state.suggested.summary[plan]) || "") : "", usageText(mine.usage, t, host.language())].filter(Boolean).join(" · ") : t("jobsPlanNote"),
+        note: mine.signedIn ? [t("meetingsPlanConnected"), on ? modelName(modelInUse("summary", engine, state.suggested)) : "", usageText(mine.usage, t, host.language())].filter(Boolean).join(" · ") : t("jobsPlanNote"),
         end: mine.signedIn ? t("meetingsModelChange") : t("meetingsPlanSignIn"), endIcon: mine.signedIn ? "box" : "log-in",
         tags: plan === "chatgpt" ? [{ text: t("setupTagRecommended"), tone: "good" }] : [], chosen: on && mine.signedIn,
         // A plan that is signed in opens its models, also the one in use: that is where its model and effort change.
@@ -551,7 +552,7 @@ function mountPicker(host: Host) {
     const serverOption = (server: ProviderServerState, group: Message): Option => {
       const on = engine.kind === "provider" && engine.server === server.id;
       return {
-        id: `server:${server.id}`, group, glyph: server.icon || "key-round", name: server.name, note: on ? modelName(engine.model) : t("jobsKeyNote"), tags: [], chosen: on,
+        id: `server:${server.id}`, group, glyph: server.icon || "key-round", name: server.name, note: on ? modelName(modelInUse("summary", engine, state.suggested)) : t("jobsKeyNote"), tags: [], chosen: on,
         pick: from => (on ? dialog.close() : host.useEngine({ kind: "provider", server: server.id }, from)),
       };
     };

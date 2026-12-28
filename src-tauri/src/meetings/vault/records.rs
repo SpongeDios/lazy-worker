@@ -96,14 +96,16 @@ pub struct Meta {
     /// Why no picture of a shared screen was kept (`screens::Trace::why`), while there is none. The last stable release ignores it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_pictures: Option<String>,
-    /// The title is the one the recorder made (program and date). The summary only proposes one made from the content
-    /// (`suggested_title`); the person accepts it or types another.
+    /// The title is the one the recorder made (program and date).
     pub title_auto: bool,
-    /// The title that the summary made from the content. It only exists while `title_auto` is set: the person's own
-    /// title is never offered a replacement. Accepting or typing a title takes it away.
+    /// The title is one that the AI gave (`take_title`), and the person has not said yes to it or typed another: a better one
+    /// may still take its place. The last stable release ignores the field and reads the title as the person's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub title_suggested: bool,
+    /// The name of the call window, with its date when the meeting comes back, while no AI has looked at the meeting: it waits
+    /// for a yes. It only exists while `title_auto` is set. (A release before `title_suggested` kept the AI's here too.)
     pub suggested_title: Option<String>,
-    /// The name of the meeting that its call window showed (Teams, Meet). It is the proposal while `title_auto` is set,
-    /// and a summary proposes no other one.
+    /// The name of the meeting that its call window showed (Teams, Meet). A summary gives the meeting no other one.
     pub window_title: Option<String>,
     /// The pending items. Until the person edits them they are the ones of the model's summary.
     pub tasks: Vec<Task>,
@@ -146,9 +148,31 @@ pub struct Meta {
     /// The formatting of the recording at its end is still to come, as `final_pending`. Absent when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub format_pending: bool,
+    /// The n of "Person n" of each voice with no name, once the transcript is gone: the lines that gave it are gone too. The
+    /// last stable release ignores it.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub numbers: std::collections::BTreeMap<String, u64>,
 }
 
 impl Meta {
+    /// Whether the app may still name the meeting: the person neither typed its title nor said yes to one.
+    pub fn title_open(&self) -> bool {
+        self.title_auto || self.title_suggested
+    }
+
+    /// The title that the AI gives is the title at once, marked until the person says yes to it, changes it, or closes the
+    /// meeting (`Change::seen_title`). It never takes the place of the person's own. Returns whether the title changed.
+    pub fn take_title(&mut self, title: String) -> bool {
+        if !self.title_open() || (self.title_suggested && self.title == title) {
+            return false;
+        }
+        self.title = title;
+        self.title_auto = false;
+        self.title_suggested = true;
+        self.suggested_title = None;
+        true
+    }
+
     pub fn item(&self, id: String) -> Item {
         Item {
             id,
@@ -166,6 +190,7 @@ impl Meta {
             tasks: self.tasks.clone(),
             suggested_title: self.suggested_title.clone().filter(|_| self.title_auto),
             title_auto: self.title_auto,
+            title_suggested: self.title_suggested,
             kind: self.kind.clone(),
             series: self.series.clone(),
             suggested: self.suggested.clone(),
@@ -277,6 +302,9 @@ pub struct VoicesView {
     /// Meeting-local aliases let an open transcript update the lines it already has.
     pub merged: BTreeMap<String, String>,
     pub proposals: BTreeMap<String, Proposal>,
+    /// The n of "Person n" of each voice, only for a meeting that has no lines to count them from (`Meta::numbers`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub numbers: BTreeMap<String, u64>,
 }
 
 impl Voices {
@@ -286,6 +314,7 @@ impl Voices {
             known: self.known.keys().cloned().collect(),
             merged: self.merged.clone(),
             proposals: self.proposals.iter().filter(|(voice, _)| !self.confirmed(voice) && !self.merged.contains_key(*voice)).map(|(voice, proposal)| (voice.clone(), proposal.clone())).collect(),
+            numbers: BTreeMap::new(),
         }
     }
 }

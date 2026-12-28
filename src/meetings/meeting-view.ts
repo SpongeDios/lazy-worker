@@ -7,7 +7,7 @@ import {
 import { tabset } from "../ui/tabs";
 import { moreMenu, type MenuChoice } from "../ui/menus";
 import { engineOf, SPEECH_MODELS, speechModelName, type SpeechEngine } from "./speech-model";
-import { actionButton, iconButton, suggestionBar, tip } from "../ui/ui";
+import { actionButton, iconButton, suggestionBar, suggestionMark, tip } from "../ui/ui";
 import { messages, type Language, type Message } from "../i18n/messages";
 import { desktop } from "../bridge/desktop";
 import { readySpeech } from "../bridge/meeting-asr";
@@ -15,7 +15,7 @@ import { meetingParticipants } from "./meeting-participants";
 import { formatWords } from "./summary-words";
 import { mountVoicePopover, pictureCaption, pictureViewer, quotesOf } from "./meeting-voices";
 import { createPeople } from "./speaker-chips";
-import { fadeText, only, setHidden } from "../ui/motion";
+import { hideNow, fadeText, only, setHidden } from "../ui/motion";
 
 /** The current recording has one document with personal notes above the live text and summary. */
 type Host = {
@@ -114,7 +114,7 @@ export function mountLiveView(host: Host, bridge: Bridge = createBridge({
   const capsule = h("div", { class: "meeting-live-controls" }, title, source,
     h("span", { class: "live-actions" }, pauseButton, stop, speechMenu.root, windowTip));
 
-  // The title that the summary proposes: the person accepts it or edits it. It never changes the title by itself.
+  // With no AI, the name of the call window: the person accepts it or edits it. It never changes the title by itself.
   const suggestInput = h("input", { class: "voice-input live-suggest-input", type: "text", maxlength: "300", autocomplete: "off", spellcheck: "true", hidden: true, });
   bind(suggestInput, "liveTitleEdit", "aria-label");
   const suggestSave = actionButton({ icon: "check", label: bind(h("span", {}), "liveTitleSave"), tone: "primary", attributes: { hidden: true } });
@@ -280,7 +280,33 @@ export function mountLiveView(host: Host, bridge: Bridge = createBridge({
   const partialText = h("p", { class: "setting-note meeting-live-partial", role: "status" });
   const partial = collapse(partialText);
   const titleInput = bind(h("input", { class: "meeting-live-title-input", maxlength: "300", autocomplete: "off", spellcheck: "true" }), "liveTitleEdit", "aria-label");
-  const meetingHeading = h("h2", { class: "meeting-page-title" }, titleInput);
+  // A title that the AI gave is the title already: ✓ keeps it, and the pencil goes to the field.
+  let keptTitle: string | null = null;
+  const titleMark = suggestionMark({
+    label: bind(h("span"), "titleSuggested"), accept: t("titleSuggestedAccept"), edit: t("titleSuggestedEdit"),
+    onAccept: () => {
+      const { meeting, recording } = model;
+      // While the field is off it saves what the person just typed over the title, and that is the one to keep.
+      if (!meeting || !recording?.title || titleInput.disabled) return;
+      keptTitle = recording.title;
+      bridge.setTitle(meeting, recording.title).then(() => poll()).catch((error: unknown) => {
+        keptTitle = null;
+        render();
+        host.fail(error);
+      });
+      render();
+    },
+    onEdit: () => {
+      titleInput.focus({ preventScroll: true });
+      titleInput.select();
+    },
+  });
+  track(() => {
+    titleMark.accept.setLabel(t("titleSuggestedAccept"));
+    titleMark.edit.setLabel(t("titleSuggestedEdit"));
+  });
+  hideNow(titleMark.root, true);
+  const meetingHeading = h("div", { class: "live-title-line" }, h("h2", { class: "meeting-page-title" }, titleInput), titleMark.root);
   let lastTitle = "";
   titleInput.addEventListener("blur", () => {
     const meeting = model.meeting;
@@ -331,7 +357,7 @@ export function mountLiveView(host: Host, bridge: Bridge = createBridge({
     if (!voice || !model.meeting) return;
     rememberHint();
     voices.open(from, {
-      meeting: model.meeting, voice, voiceState: model.voiceState, label: speakerName(voice, t, model.names), name: model.names.get(voice) ?? null,
+      meeting: model.meeting, voice, voiceState: model.voiceState, label: speakerName(voice, t, model.names, model.numbers), name: model.names.get(voice) ?? null,
       proposal: model.proposals.get(voice) ?? null, quotes: quotesOf(model.settledTurns, voice),
       applied: next => model.voicesEvent({ kind: "voices", meeting: model.meeting!, voices: next }),
     });
@@ -370,7 +396,7 @@ export function mountLiveView(host: Host, bridge: Bridge = createBridge({
       applied: next => model.voicesEvent({ kind: "voices", meeting: id, voices: next }),
     } : null);
     drawTranscript(model.turns, {
-      translate: t, names: model.names, marked: markedIds(model.segments.values(), model.marks, model.marked), onMark: markLine, pauses: recording?.pauses, proposals: model.proposals, pending: model.peopleData.pending,
+      translate: t, names: model.names, marked: markedIds(model.segments.values(), model.marks, model.marked), onMark: markLine, pauses: recording?.pauses, proposals: model.proposals, numbers: model.numbers, pending: model.peopleData.pending,
       onVoice: (turn, head) => nameVoice(turn.speaker, head),
       pictures: {
         list: model.pictures, url: picture => desktop.meetingPictureUrl(model.meeting ?? "", picture.id), caption: picture => pictureCaption(t, picture),
@@ -396,7 +422,8 @@ export function mountLiveView(host: Host, bridge: Bridge = createBridge({
     screenBox.set(screen !== "");
     screenLine.dataset.state = model.screen.state;
     setHidden(screenSettings, model.screen.state !== "denied");
-    // The title that the summary proposed.
+    setHidden(titleMark.root, !recording?.titleSuggested || recording.title === keptTitle);
+    // The name of the call window, while no AI has named the meeting.
     const suggestion = recording?.suggestedTitle && recording.suggestedTitle !== settledTitle ? recording.suggestedTitle : null;
     if (suggestion) setText(suggestText, fill(t("liveTitleSuggested"), { title: suggestion }));
     suggestBox.set(suggestion !== null);

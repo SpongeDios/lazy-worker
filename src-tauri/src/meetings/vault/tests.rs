@@ -2,7 +2,7 @@
 //! They use only fake platform adapters (no Keychain, no Touch ID prompt) and real files in a folder of their own.
 
 use super::*;
-use crate::meetings::settings::Retention;
+use crate::meetings::{export::Language, settings::Retention};
 use crate::platform::{fake, VERIFY_DENIED};
 use serde_json::json;
 use std::{fs, path::Path, sync::atomic::Ordering, sync::Mutex, time::Duration};
@@ -259,15 +259,86 @@ fn the_vault_key_is_random_and_lives_only_in_the_keychain() {
 fn the_name_of_the_call_window_is_proposed_and_a_summary_does_not_replace_it() {
     let f = Fixture::new("window-title");
     let id = f.open().0.create_meeting(Meta { title: "teams 2026-12-07 10:00".into(), title_auto: true, ..Meta::default() }).unwrap();
-    assert!(f.vault.name_from_window(&id, "Weekly sync").unwrap());
-    assert!(!f.vault.name_from_window(&id, "Weekly sync").unwrap(), "the same name changes nothing");
-    assert!(!f.vault.suggest_title(&id, "Lanzamiento de enero").unwrap(), "the meeting's own name stays the proposal");
+    assert!(f.vault.name_from_window(&id, "Weekly sync", Language::Es).unwrap());
+    assert!(!f.vault.name_from_window(&id, "Weekly sync", Language::Es).unwrap(), "the same name changes nothing");
     let item = f.vault.read(&id).unwrap().item;
-    assert_eq!((item.title.as_str(), item.suggested_title.as_deref()), ("teams 2026-12-07 10:00", Some("Weekly sync")));
+    assert_eq!((item.title.as_str(), item.suggested_title.as_deref()), ("teams 2026-12-07 10:00", Some("Weekly sync")), "with no AI it waits for a yes");
+    // The first summary names the meeting: with its own name, not with one of the content.
+    assert!(f.vault.suggest_title(&id, "Lanzamiento de enero").unwrap());
+    let item = f.vault.read(&id).unwrap().item;
+    assert_eq!((item.title.as_str(), item.title_suggested, item.title_auto, item.suggested_title), ("Weekly sync", true, false, None));
+    assert!(!f.vault.suggest_title(&id, "Lanzamiento de enero").unwrap(), "the meeting's own name stays");
     // The person's own title is never offered a replacement.
     let own = f.open().0.create_meeting(Meta { title: "Mine".into(), ..Meta::default() }).unwrap();
-    f.vault.name_from_window(&own, "Weekly sync").unwrap();
+    f.vault.name_from_window(&own, "Weekly sync", Language::Es).unwrap();
     assert_eq!(f.vault.read(&own).unwrap().item.suggested_title, None);
+}
+
+#[test]
+fn a_title_of_the_ai_stands_once_the_person_closes_the_meeting_or_says_yes() {
+    let f = Fixture::new("title-suggested");
+    let open = f.open();
+    let id = open.0.create_meeting(Meta { title: "zoom 10:00".into(), title_auto: true, final_pending: true, ..Meta::default() }).unwrap();
+    let seen = |title: &str| f.vault.update(&id, &Change { seen_title: Some(title.into()), ..Change::default() }).unwrap();
+    let now = || { let item = f.vault.read(&id).unwrap().item; (item.title, item.title_suggested) };
+    assert!(f.vault.suggest_title(&id, "Obra norte").unwrap());
+    seen("Obra norte");
+    assert_eq!(now(), ("Obra norte".into(), true), "its summary is still to come: a better title may follow");
+    f.vault.edit_meta(&id, |meta| meta.final_pending = false).unwrap();
+    assert!(f.vault.suggest_title(&id, "Entrega de la obra norte").unwrap());
+    seen("Obra norte");
+    assert_eq!(now(), ("Entrega de la obra norte".into(), true), "the person did not see this one");
+    seen("Entrega de la obra norte");
+    assert_eq!(now(), ("Entrega de la obra norte".into(), false));
+    assert!(!f.vault.suggest_title(&id, "Otro").unwrap());
+}
+
+#[test]
+fn a_name_that_every_call_has_never_takes_the_place_of_the_title_of_the_ai() {
+    let mut f = Fixture::new("title-generic");
+    let open = f.open();
+    let make = |waiting: Option<&str>| open.0.create_meeting(Meta { title: "teams".into(), title_auto: true, suggested_title: waiting.map(str::to_owned), ..Meta::default() }).unwrap();
+    let title = |id: &str| { let item = f.vault.read(id).unwrap().item; (item.title, item.title_suggested) };
+    // The window first, and then the summary; and the other way round.
+    let (first, second, older) = (make(None), make(None), make(Some("Meeting")));
+    f.vault.name_from_window(&first, "Reunión", Language::Es).unwrap();
+    assert!(f.vault.suggest_title(&first, "Presupuesto").unwrap());
+    f.vault.suggest_title(&second, "Presupuesto").unwrap();
+    f.vault.name_from_window(&second, "Reunión", Language::Es).unwrap();
+    assert_eq!([title(&first), title(&second)], [("Presupuesto".to_owned(), true), ("Presupuesto".to_owned(), true)]);
+    f.vault.put_summary(&older, f.vault.stand(&older), &json!({ "overview": "La obra avanza." })).unwrap();
+    f.restart();
+    f.vault.unlock(false).unwrap();
+    assert_eq!(f.vault.read(&older).unwrap().item.title, "teams");
+}
+
+#[test]
+fn a_title_that_waited_since_an_older_release_is_the_title_when_the_ai_read_the_meeting() {
+    let mut f = Fixture::new("title-waited");
+    let waiting = |title: &str| Meta { title: "teams".into(), title_auto: true, suggested_title: Some(title.into()), ..Meta::default() };
+    let (read, unread) = { let open = f.open(); (open.0.create_meeting(waiting("Obra norte")).unwrap(), open.0.create_meeting(waiting("Obra sur")).unwrap()) };
+    let stand = f.vault.stand(&read);
+    f.vault.put_summary(&read, stand, &json!({ "overview": "La obra avanza." })).unwrap();
+    f.restart();
+    f.vault.unlock(false).unwrap();
+    let item = |id: &str| f.vault.read(id).unwrap().item;
+    assert_eq!((item(&read).title.as_str(), item(&read).title_suggested, item(&read).suggested_title), ("Obra norte", true, None));
+    assert_eq!((item(&unread).title.as_str(), item(&unread).suggested_title.as_deref()), ("teams", Some("Obra sur")), "with no AI it still waits for a yes");
+}
+
+#[test]
+fn a_call_name_that_comes_back_is_proposed_with_its_date() {
+    let f = Fixture::new("window-title-date");
+    let open = f.open();
+    let named = |at: u64, name: &str| {
+        let id = open.0.create_meeting(Meta { title: "teams".into(), title_auto: true, started_at: at, ..Meta::default() }).unwrap();
+        f.vault.name_from_window(&id, name, Language::Es).unwrap();
+        f.vault.read(&id).unwrap().item.suggested_title.unwrap()
+    };
+    let at = 1_765_000_000;
+    let moment = crate::meetings::organize::short_moment(at, Language::Es);
+    assert_eq!(named(at, "Planning Norte"), format!("Planning Norte · {moment}"), "a ritual, the first time it is recorded");
+    assert_eq!(named(at, "Presupuesto Norte"), "Presupuesto Norte", "a name of its own has no date");
 }
 
 #[test]
@@ -1012,6 +1083,31 @@ fn keeping_only_the_summary_keeps_the_edited_summary_and_the_tasks() {
 }
 
 #[test]
+fn a_person_with_no_name_keeps_their_number_when_the_transcript_goes() {
+    use crate::meetings::summary::Roster;
+    let mut f = Fixture::new("keep-numbers");
+    let id = f.open().meeting("m");
+    for (at, voice) in [(1, "v2"), (2, "v31"), (3, "v144")] {
+        f.vault.append_segment(&id, &Segment { speaker: Some(voice.into()), ..segment(at, at * 1000, "words") }).unwrap();
+    }
+    f.vault.put_voices(&id, &Voices { names: [("v2".to_owned(), "Laura".to_owned())].into(), ..Voices::default() }).unwrap();
+    f.vault.put_summary(&id, f.vault.stand(&id), &json!({"version": 2, "overview": "@{v144} sends the budget to @{v2}."})).unwrap();
+    let says = |vault: &Vault| {
+        let meeting = vault.read(&id).unwrap();
+        Roster::of_view(&meeting.voices, None, &meeting.segments).resolve(meeting.summary.unwrap()["overview"].as_str().unwrap(), Language::En)
+    };
+    let before = says(&f.vault);
+    assert_eq!(before, "Person 3 sends the budget to Laura.");
+    f.vault.keep_only_summary(&id).unwrap();
+    assert_eq!(says(&f.vault), before);
+    // A second pass has no lines to count from, and a restart reads what the first one left.
+    f.vault.keep_only_summary(&id).unwrap();
+    f.restart();
+    f.vault.unlock(false).unwrap();
+    assert_eq!(says(&f.vault), before);
+}
+
+#[test]
 fn keeping_only_the_summary_writes_the_names_of_its_people_into_it() {
     let f = Fixture::new("keep-names");
     let id = f.open().meeting("m");
@@ -1221,7 +1317,7 @@ fn the_title_a_person_accepts_is_read_back_while_the_recording_runs() {
     let id = f.vault.create_meeting(Meta { title: "Zoom 10:00".into(), title_auto: true, suggested_title: Some("Launch plan".into()), started_at: 100, ..Meta::default() }).unwrap();
     assert_eq!((f.vault.own_title(&id), f.vault.suggested_title(&id)), (None, Some("Launch plan".to_string())));
     f.vault.update(&id, &Change { title: Some("Launch plan".into()), ..Change::default() }).unwrap();
-    assert_eq!((f.vault.own_title(&id), f.vault.suggested_title(&id)), (Some("Launch plan".to_string()), None));
+    assert_eq!((f.vault.own_title(&id), f.vault.suggested_title(&id)), (Some(("Launch plan".to_string(), false)), None));
 }
 
 #[test]
@@ -1260,7 +1356,7 @@ mod organization {
     }
 
     fn verdict(kind: &str, tags: &[&str]) -> Verdict {
-        Verdict { kind: Some(kind.into()), tags: tags.iter().map(|tag| tag.to_string()).collect(), title: Some("Avance".into()) }
+        Verdict { kind: Some(kind.into()), tags: tags.iter().map(|tag| tag.to_string()).collect(), title: Some("Avance".into()), ..Verdict::default() }
     }
 
     fn folder_name(f: &Fixture, id: &Option<String>) -> Option<String> {
@@ -1333,9 +1429,9 @@ mod organization {
         let view = f.vault.organization_view().unwrap();
         assert!(view.tags.iter().any(|tag| tag.name == "nube" && tag.origin == crate::meetings::organize::Origin::System));
         assert_eq!(view.suggested_kinds.len(), 1);
-        // The title is only proposed.
+        // The title is the meeting's at once, marked until the person answers.
         let item = f.vault.read(&second).unwrap().item;
-        assert_eq!((item.title.as_str(), item.suggested_title.is_some()), ("Retro 2", true));
+        assert_eq!((item.title == "Retro 2", item.title_suggested, item.suggested_title), (false, true, None));
         // Undo gives the meeting back what it had and removes the folders that nobody else uses.
         f.vault.organize(&Op::Undo { id: second.clone() }).unwrap();
         let after = f.vault.read(&second).unwrap().item;
@@ -1586,12 +1682,13 @@ mod organization {
         f.vault.apply_reorganization(&proposal).unwrap();
         let read = |id: &str| f.vault.read(id).unwrap().item;
         assert_eq!((read(&a).kind.as_deref(), read(&a).tags, read(&a).folder.as_deref()), (Some("daily"), vec!["presupuesto".to_string(), "candados".into()], Some("new1")));
-        assert_eq!(read(&a).title, "a", "the title stays");
-        assert_eq!(read(&a).suggested_title.as_deref(), Some("Daily Candados"), "a title of the content waits as a suggestion");
+        assert_eq!((read(&a).title.as_str(), read(&a).title_suggested), ("Daily Candados", true));
+        assert_eq!((read(&b).title.as_str(), read(&b).title_suggested), ("b", false));
         assert_eq!((read(&b).kind.as_deref(), read(&b).tags), (Some("client"), vec!["gps".to_string()]), "the person's type stands; tags are only added");
         assert!(f.vault.organization().unwrap().tag("candados").is_some());
         f.vault.undo_reorganization().unwrap();
         assert_eq!((read(&a).kind, read(&a).tags, read(&a).folder), (None, vec!["presupuesto".to_string()], None));
+        assert_eq!((read(&a).title.as_str(), read(&a).title_auto, read(&a).title_suggested), ("a", true, false));
         assert_eq!((read(&b).kind.as_deref(), read(&b).tags), (Some("client"), Vec::<String>::new()));
         let org = f.vault.organization().unwrap();
         assert!(org.tag("candados").is_none() && org.tag("gps").is_none(), "the tags it made go with it");

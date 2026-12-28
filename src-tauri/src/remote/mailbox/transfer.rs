@@ -445,7 +445,7 @@ impl Mailbox {
 
     /// Wipes the secrets that are `SECRET_SECONDS` old, and ends every secret item whose text is gone.
     pub fn expire_secrets(&self, at: u64) {
-        let mut changed = Vec::new();
+        let (mut changed, mut ended) = (Vec::new(), Vec::new());
         {
             let mut inner = self.lock();
             inner.secrets.retain(|_, secret| secret.until > at);
@@ -459,6 +459,7 @@ impl Mailbox {
                     if matches!(item.status, Status::Received | Status::Waiting | Status::PickingUp | Status::Sending | Status::Queued | Status::Failed) {
                         item.status = Status::Expired;
                         item.error = None;
+                        ended.push((party.clone(), item.id.clone()));
                         touched = true;
                     }
                 }
@@ -467,6 +468,10 @@ impl Mailbox {
                     changed.push(party);
                 }
             }
+        }
+        // The bell no longer says that a secret waits.
+        for (party, id) in &ended {
+            self.host.removed(party, Some(id));
         }
         for party in &changed {
             self.host.changed(party);

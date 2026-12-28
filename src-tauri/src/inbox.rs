@@ -4,7 +4,10 @@
 //! update that waits or a problem in a view: it stays while that is true and goes when it ends. An
 //! update has one entry, for the newest version, and it goes once this device runs that version.
 //! Any other entry is news: it goes when the person opens it, opens the place it points to, or
-//! closes the bell after seeing it, or after `MAX_AGE`. `MAX_ENTRIES` is only a safety limit. The list lives in
+//! closes the bell after seeing it, when what it says is no longer so (`end`), or after `MAX_AGE`. A topic has one
+//! entry: news of it takes the place of the one before (`Entry::topic`). An entry that asks for nothing is `quiet`:
+//! it shows below the others in one line, counts for nothing, and lasts `QUIET_AGE`.
+//! `MAX_ENTRIES` is only a safety limit. The list lives in
 //! `<config>/notifications.json`, newest first. Every change is written before the memory copy
 //! changes, so the two never disagree. An entry holds a message key that the webview translates,
 //! never text to show as it is.
@@ -25,6 +28,23 @@ use tauri::{AppHandle, Emitter, Manager};
 pub const MAX_ENTRIES: usize = 100;
 /// An entry older than this goes, in seconds (7 days).
 pub const MAX_AGE: u64 = 7 * 24 * 60 * 60;
+/// The same for an entry that asks for nothing (1 day).
+const QUIET_AGE: u64 = 24 * 60 * 60;
+/// What only informs: it asks the person for nothing.
+const QUIET: [&str; 7] = [
+    "meetingsDownloadsDone",
+    "meetingsDownloadsLive",
+    "meetingsModelMovedFormat",
+    "meetingsModelMovedSummary",
+    "meetingsModelMovedSlides",
+    "peerLeft",
+    "proxyAppReopened",
+];
+/// News of one run of the app: it is over at the next launch. The restart that `notifyAutoUpdate` announces happened, an
+/// app outside its route is looked for again, a download starts again, and no secret outlives the app.
+const OF_ONE_RUN: [&str; 5] = ["notifyAutoUpdate", "proxyAppOutside", "meetingsDownloadFailedNotice", "mailboxSecret", "mailboxSecretSendFailed"];
+/// Keys that older versions wrote and that have no words any more.
+const RETIRED: [&str; 2] = ["shellExpiredNotice", "filesExpiredNotice"];
 /// How many dismissed updates the list remembers, so a version never comes back.
 const MAX_TOMBSTONES: usize = 50;
 /// The event that tells the main window to read the list again.
@@ -61,9 +81,33 @@ pub struct Entry {
     /// True while the entry states something that is still true. It goes when that ends, not when seen.
     #[serde(default)]
     pub live: bool,
+    /// True for what asks the person for nothing (`QUIET`).
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 impl Entry {
+    fn new(new: NewEntry, at: u64) -> Self {
+        let quiet = QUIET.contains(&new.key.as_str());
+        Self { id: new_id(at), at, kind: new.kind, key: new.key, params: new.params, route: new.route, live: new.live, quiet }
+    }
+
+    /// What the entry is about: its key, its place, and the item, app or device it names. The three that say how an app
+    /// that was opened outside its connection ended are one topic.
+    fn topic(&self) -> (&str, Option<&str>, Option<&str>) {
+        let key = match self.key.as_str() {
+            "proxyAppReopened" | "proxyAppReopenFailed" | "proxyAppOutside" => "proxyApp",
+            key => key,
+        };
+        let subject = [ITEM_PARAM, "name", "device"].iter().find_map(|name| self.params.get(*name)).map(String::as_str);
+        (key, self.route.as_deref(), subject)
+    }
+
+    /// Whether the entry is too old to keep at `now`. What is still true has no age.
+    fn is_over(&self, now: u64) -> bool {
+        !self.live && now.saturating_sub(self.at) >= if self.quiet { QUIET_AGE } else { MAX_AGE }
+    }
+
     /// What makes two entries the same news.
     fn fingerprint(&self) -> String {
         format!("{:?}:{}:{}", self.kind, self.key, serde_json::to_string(&self.params).unwrap_or_default())
@@ -78,6 +122,9 @@ struct Store {
     /// The fingerprints of updates that the person dismissed, newest first.
     #[serde(default)]
     dismissed: Vec<String>,
+    /// The keys of what is said only once ever (`Repeat::First`).
+    #[serde(default)]
+    said: Vec<String>,
 }
 
 /// A notification before it has an id and a time.
@@ -97,11 +144,15 @@ pub enum Alert {
     No,
 }
 
-/// With `Once`, an entry like one listed, or like a dismissed update, is not added again.
+/// What to do when the topic was told before.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Repeat {
-    Allow,
+    /// The new entry takes the place of the one before.
+    Replace,
+    /// An entry like one listed, or like a dismissed update, is not added again.
     Once,
+    /// The key is told the first time only, on this device, for ever.
+    First,
 }
 
 pub struct Inbox {
@@ -220,10 +271,19 @@ impl Inbox {
                 serde_json::from_slice::<Store>(&data).ok().or_else(|| {
                     serde_json::from_slice::<Vec<Entry>>(&data)
                         .ok()
-                        .map(|entries| Store { entries, dismissed: Vec::new() })
+                        .map(|entries| Store { entries, ..Store::default() })
                 })
             })
             .map(|mut store| {
+                // An older version piled up news of one topic and marked none as quiet.
+                let mut kept: Vec<Entry> = Vec::new();
+                for mut entry in std::mem::take(&mut store.entries) {
+                    entry.quiet = QUIET.contains(&entry.key.as_str());
+                    if !RETIRED.contains(&entry.key.as_str()) && !kept.iter().any(|newer| newer.topic() == entry.topic()) {
+                        kept.push(entry);
+                    }
+                }
+                store.entries = kept;
                 store.entries.truncate(MAX_ENTRIES);
                 store.dismissed.truncate(MAX_TOMBSTONES);
                 store
@@ -248,12 +308,12 @@ impl Inbox {
         fs::rename(temporary, path).map_err(|_| "saveFailed")
     }
 
-    /// Writes the changed list, then keeps it. Entries past `MAX_AGE` go with any change.
+    /// Writes the changed list, then keeps it. Entries past their age go with any change.
     fn change(&self, now: u64, edit: impl FnOnce(&mut Store) -> bool) -> Result<bool, &'static str> {
         let mut store = self.store.lock().map_err(|_| "saveFailed")?;
         let mut next = store.clone();
         let before = next.entries.len();
-        next.entries.retain(|entry| now.saturating_sub(entry.at) < MAX_AGE);
+        next.entries.retain(|entry| !entry.is_over(now));
         let expired = next.entries.len() != before;
         if !edit(&mut next) && !expired {
             return Ok(false);
@@ -273,9 +333,29 @@ impl Inbox {
         self.store.lock().map(|store| store.entries.clone()).unwrap_or_default()
     }
 
-    /// How many entries the bell shows.
+    /// How many entries of the bell ask for something.
     pub fn count(&self) -> usize {
-        self.list().len()
+        self.list().iter().filter(|entry| !entry.quiet).count()
+    }
+
+    /// Notes that `key` needs no telling any more, so `Repeat::First` adds nothing for it.
+    pub fn mark_said(&self, key: &str) -> Result<bool, &'static str> {
+        self.change(now(), |store| {
+            let new = !store.said.iter().any(|said| said == key);
+            if new {
+                store.said.push(key.to_owned());
+            }
+            new
+        })
+    }
+
+    /// Removes the entries of `key` that match, because what they say is no longer so.
+    pub fn end(&self, key: &str, matches: impl Fn(&BTreeMap<String, String>) -> bool) -> Result<bool, &'static str> {
+        self.change(now(), |store| {
+            let before = store.entries.len();
+            store.entries.retain(|entry| entry.key != key || !matches(&entry.params));
+            store.entries.len() != before
+        })
     }
 
     /// Adds an entry first in the list and drops the oldest past `MAX_ENTRIES`.
@@ -284,15 +364,7 @@ impl Inbox {
     }
 
     fn add_at(&self, new: NewEntry, repeat: Repeat, at: u64) -> Result<Option<Entry>, &'static str> {
-        let entry = Entry {
-            id: new_id(at),
-            at,
-            kind: new.kind,
-            key: new.key,
-            params: new.params,
-            route: new.route,
-            live: new.live,
-        };
+        let entry = Entry::new(new, at);
         let added = entry.clone();
         let fingerprint = entry.fingerprint();
         let mut inserted = false;
@@ -302,6 +374,13 @@ impl Inbox {
             if repeat == Repeat::Once && seen {
                 return false;
             }
+            if repeat == Repeat::First {
+                if store.said.contains(&entry.key) {
+                    return false;
+                }
+                store.said.push(entry.key.clone());
+            }
+            store.entries.retain(|old| old.topic() != entry.topic());
             store.entries.insert(0, entry);
             store.entries.truncate(MAX_ENTRIES);
             inserted = true;
@@ -402,16 +481,7 @@ impl Inbox {
                 return false;
             }
             if active && !present {
-                let entry = Entry {
-                    id: new_id(at),
-                    at,
-                    kind: new.kind,
-                    key: new.key.clone(),
-                    params: new.params.clone(),
-                    route: new.route.clone(),
-                    live: true,
-                };
-                store.entries.insert(0, entry);
+                store.entries.insert(0, Entry::new(NewEntry { live: true, ..new.clone() }, at));
                 store.entries.truncate(MAX_ENTRIES);
                 return true;
             }
@@ -432,14 +502,14 @@ impl Inbox {
         })
     }
 
-    /// At launch, drops what a past run stated: an update to a version this device already runs,
-    /// and every other live entry, which its source states again while it is still true.
+    /// At launch, drops what a past run stated: an update to a version this device already runs, the news of one run, and
+    /// every other live entry, which its source states again while it is still true.
     pub fn settle(&self, running: &str) -> Result<bool, &'static str> {
         self.change(now(), |store| {
             let before = store.entries.len();
             store.entries.retain(|entry| match entry.kind {
                 Kind::Update => entry.params.get(VERSION_PARAM).is_some_and(|version| newer(version, running)),
-                _ => !entry.live,
+                _ => !entry.live && !OF_ONE_RUN.contains(&entry.key.as_str()),
             });
             store.entries.len() != before
         })
@@ -456,15 +526,14 @@ const VERSION_PARAM: &str = "version";
 
 /// The one entry of an update to `version`.
 fn update_entry(version: &str, at: u64) -> Entry {
-    Entry {
-        id: new_id(at),
-        at,
+    let new = NewEntry {
         kind: Kind::Update,
         key: "notifyUpdate".into(),
         params: [(VERSION_PARAM.to_owned(), clean_value(version)), ("detail".to_owned(), "restartToUpdate".to_owned())].into(),
         route: Some("settings".into()),
         live: true,
-    }
+    };
+    Entry::new(new, at)
 }
 
 /// True when version `a` is newer than `b`. Each is dotted numbers; anything after `-` or `+` is ignored.
@@ -503,6 +572,13 @@ pub fn set_live(app: &AppHandle, new: NewEntry, active: bool) {
         return;
     };
     if app.try_state::<Inbox>().is_some_and(|inbox| inbox.set_live(new, active).unwrap_or(false)) {
+        changed(app);
+    }
+}
+
+/// Removes the entries of `key` that match, because what they say is no longer so.
+pub fn end(app: &AppHandle, key: &str, matches: impl Fn(&BTreeMap<String, String>) -> bool) {
+    if app.try_state::<Inbox>().is_some_and(|inbox| inbox.end(key, matches).unwrap_or(false)) {
         changed(app);
     }
 }
@@ -582,7 +658,7 @@ mod tests {
     fn the_list_keeps_the_newest_first_and_drops_the_oldest_past_the_limit() {
         let inbox = Inbox::open(folder().join("notifications.json"));
         for index in 0..MAX_ENTRIES + 5 {
-            inbox.add(entry(&format!("key{index}")), Repeat::Allow).unwrap();
+            inbox.add(entry(&format!("key{index}")), Repeat::Replace).unwrap();
         }
         let list = inbox.list();
         assert_eq!(list.len(), MAX_ENTRIES);
@@ -595,8 +671,8 @@ mod tests {
     fn the_list_survives_a_restart_and_reads_the_older_file() {
         let path = folder().join("notifications.json");
         let inbox = Inbox::open(path.clone());
-        let first = inbox.add(entry("first"), Repeat::Allow).unwrap().unwrap();
-        inbox.add(entry("second"), Repeat::Allow).unwrap();
+        let first = inbox.add(entry("first"), Repeat::Replace).unwrap().unwrap();
+        inbox.add(entry("second"), Repeat::Replace).unwrap();
         inbox.dismiss(std::slice::from_ref(&first.id)).unwrap();
         let again = Inbox::open(path.clone());
         assert_eq!(again.list(), inbox.list());
@@ -604,7 +680,7 @@ mod tests {
         again.clear().unwrap();
         assert!(Inbox::open(path.clone()).list().is_empty());
 
-        let older = vec![Entry { id: "1-2-3".into(), at: now(), kind: Kind::Info, key: "x".into(), params: BTreeMap::new(), route: None, live: false }];
+        let older = vec![Entry { id: "1-2-3".into(), at: now(), kind: Kind::Info, key: "x".into(), params: BTreeMap::new(), route: None, live: false, quiet: false }];
         fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
         assert_eq!(Inbox::open(path).count(), 1);
     }
@@ -613,9 +689,9 @@ mod tests {
     fn opening_a_place_removes_what_points_there() {
         let inbox = Inbox::open(folder().join("notifications.json"));
         let mailbox = "mailbox:peer:0123456789abcdef0123456789abcdef";
-        inbox.add(routed(Kind::Message, "mailboxText", mailbox), Repeat::Allow).unwrap();
-        inbox.add(routed(Kind::Error, "mailboxSendFailed", mailbox), Repeat::Allow).unwrap();
-        inbox.add(routed(Kind::Error, "caffeinate", "caffeinate"), Repeat::Allow).unwrap();
+        inbox.add(routed(Kind::Message, "mailboxText", mailbox), Repeat::Replace).unwrap();
+        inbox.add(routed(Kind::Error, "mailboxSendFailed", mailbox), Repeat::Replace).unwrap();
+        inbox.add(routed(Kind::Error, "caffeinate", "caffeinate"), Repeat::Replace).unwrap();
         inbox.add(update("0.7.1"), Repeat::Once).unwrap();
         assert!(inbox.dismiss_route(mailbox, None).unwrap());
         assert_eq!(inbox.count(), 2);
@@ -634,9 +710,9 @@ mod tests {
             let mut new = routed(Kind::Message, "mailboxText", mailbox);
             new.params.insert(ITEM_PARAM.into(), item.into());
             new.params.insert("item".into(), format!("text {item}"));
-            inbox.add(new, Repeat::Allow).unwrap();
+            inbox.add(new, Repeat::Replace).unwrap();
         }
-        inbox.add(routed(Kind::Error, "caffeinate", "caffeinate"), Repeat::Allow).unwrap();
+        inbox.add(routed(Kind::Error, "caffeinate", "caffeinate"), Repeat::Replace).unwrap();
         assert!(inbox.dismiss_item(mailbox, Some("aa")).unwrap());
         assert_eq!(inbox.list().iter().filter(|entry| entry.route.as_deref() == Some(mailbox)).count(), 1);
         assert!(inbox.dismiss_item(mailbox, None).unwrap());
@@ -649,8 +725,8 @@ mod tests {
     #[test]
     fn an_error_goes_when_its_problem_clears() {
         let inbox = Inbox::open(folder().join("notifications.json"));
-        inbox.add(routed(Kind::Error, "devices", "devices"), Repeat::Allow).unwrap();
-        inbox.add(routed(Kind::Info, "devices", "devices"), Repeat::Allow).unwrap();
+        inbox.add(routed(Kind::Error, "devices", "devices"), Repeat::Replace).unwrap();
+        inbox.add(routed(Kind::Info, "devices", "devices"), Repeat::Replace).unwrap();
         inbox.dismiss_route("devices", Some(Kind::Error)).unwrap();
         let left = inbox.list();
         assert_eq!(left.len(), 1);
@@ -661,8 +737,8 @@ mod tests {
     fn an_entry_goes_after_seven_days() {
         let inbox = Inbox::open(folder().join("notifications.json"));
         let start = now();
-        inbox.add_at(entry("old"), Repeat::Allow, start - MAX_AGE - 1).unwrap();
-        inbox.add_at(entry("recent"), Repeat::Allow, start - MAX_AGE + 60).unwrap();
+        inbox.add_at(entry("old"), Repeat::Replace, start - MAX_AGE - 1).unwrap();
+        inbox.add_at(entry("recent"), Repeat::Replace, start - MAX_AGE + 60).unwrap();
         let left = inbox.list_at(start);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].key, "recent");
@@ -695,7 +771,7 @@ mod tests {
         crate::platform::open_to_everyone(&path.with_extension("tmp")).unwrap();
         let inbox = Inbox::open(path.clone());
         assert_eq!(crate::platform::file_mode(&path).unwrap(), 0o600);
-        inbox.add(entry("first"), Repeat::Allow).unwrap();
+        inbox.add(entry("first"), Repeat::Replace).unwrap();
         assert_eq!(crate::platform::file_mode(&path).unwrap(), 0o600);
         assert!(!path.with_extension("tmp").exists());
     }
@@ -785,12 +861,12 @@ mod tests {
     fn a_launch_drops_what_a_past_run_stated() {
         let path = folder().join("notifications.json");
         let inbox = Inbox::open(path.clone());
-        inbox.add(update("0.8.2"), Repeat::Allow).unwrap();
-        inbox.add(update("0.9.1"), Repeat::Allow).unwrap();
+        inbox.add(update("0.8.2"), Repeat::Replace).unwrap();
+        inbox.add(update("0.9.1"), Repeat::Replace).unwrap();
         let mut problem = routed(Kind::Error, "proxy", "proxy");
         problem.live = true;
-        inbox.add(problem, Repeat::Allow).unwrap();
-        inbox.add(entry("news"), Repeat::Allow).unwrap();
+        inbox.add(problem, Repeat::Replace).unwrap();
+        inbox.add(entry("news"), Repeat::Replace).unwrap();
         let again = Inbox::open(path);
         assert!(again.settle("0.9.0").unwrap());
         let keys: Vec<(String, Option<String>)> =
@@ -855,5 +931,76 @@ mod tests {
         assert_eq!((entry.id.as_str(), entry.params["percent"].as_str()), (id.as_str(), "40%"));
         assert!(!inbox.dismiss_route("meetings", Some(Kind::Info)).unwrap(), "what runs now stays when its place opens");
         assert_eq!(inbox.list().len(), 1);
+    }
+
+    #[test]
+    fn a_topic_has_one_entry_and_the_newest_takes_its_place() {
+        let inbox = Inbox::open(folder().join("notifications.json"));
+        let named = |kind, key: &str, route: &str, param: &str, value: &str| NewEntry { params: [(param.to_owned(), value.to_owned())].into(), ..routed(kind, key, route) };
+        // Each message is news of its own; so is each device.
+        for item in ["1", "2"] {
+            inbox.add(named(Kind::Message, "mailboxText", "mailbox:peer:a", ITEM_PARAM, item), Repeat::Replace).unwrap();
+            inbox.add(named(Kind::Info, "permissionsExpiredNotice", &format!("permissions:{item}"), "device", "Studio"), Repeat::Replace).unwrap();
+        }
+        assert_eq!(inbox.list().len(), 4);
+        inbox.add(named(Kind::Info, "permissionsExpiredNotice", "permissions:1", "device", "Studio"), Repeat::Replace).unwrap();
+        assert_eq!(inbox.list().len(), 4);
+        // How an app that was opened outside ended is one topic, whatever it says.
+        inbox.clear().unwrap();
+        for key in ["proxyAppOutside", "proxyAppReopenFailed", "proxyAppReopened"] {
+            inbox.add(named(Kind::Error, key, "proxy:enforce:claude-app", "name", "Claude"), Repeat::Replace).unwrap();
+        }
+        assert_eq!(inbox.list().iter().map(|entry| entry.key.as_str()).collect::<Vec<_>>(), ["proxyAppReopened"]);
+    }
+
+    #[test]
+    fn what_asks_for_nothing_is_not_counted_and_lasts_a_day_unless_it_is_still_so() {
+        let inbox = Inbox::open(folder().join("notifications.json"));
+        let start = now();
+        inbox.add_at(entry("peerLeft"), Repeat::Replace, start - QUIET_AGE + 60).unwrap();
+        inbox.add_at(entry("news"), Repeat::Replace, start - QUIET_AGE + 60).unwrap();
+        inbox.add_at(NewEntry { live: true, ..entry("meetingsDownloadsLive") }, Repeat::Replace, start - MAX_AGE * 2).unwrap();
+        assert_eq!((inbox.list().len(), inbox.count()), (3, 1));
+        let keys: Vec<String> = inbox.list_at(start + 120).into_iter().map(|entry| entry.key).collect();
+        assert_eq!(keys, ["meetingsDownloadsLive", "news"]);
+    }
+
+    #[test]
+    fn what_is_said_once_ever_is_not_said_again_after_a_restart() {
+        let path = folder().join("notifications.json");
+        let inbox = Inbox::open(path.clone());
+        assert!(inbox.add(entry("meetingsDownloadsDone"), Repeat::First).unwrap().is_some());
+        inbox.clear().unwrap();
+        let again = Inbox::open(path);
+        assert!(again.add(entry("meetingsDownloadsDone"), Repeat::First).unwrap().is_none());
+        assert!(again.mark_said("other").unwrap());
+        assert!(!again.mark_said("other").unwrap());
+        assert!(again.add(entry("other"), Repeat::First).unwrap().is_none());
+    }
+
+    #[test]
+    fn news_goes_when_what_it_says_is_no_longer_so() {
+        let inbox = Inbox::open(folder().join("notifications.json"));
+        for name in ["Codex", "Claude Code"] {
+            let new = NewEntry { params: [("name".to_owned(), name.to_owned())].into(), ..routed(Kind::Error, "proxyStartupFailed", "proxy") };
+            inbox.add(new, Repeat::Replace).unwrap();
+        }
+        assert!(inbox.end("proxyStartupFailed", |params| params["name"] == "Codex").unwrap());
+        assert!(!inbox.end("proxyStartupFailed", |params| params["name"] == "Codex").unwrap());
+        assert_eq!(inbox.list()[0].params["name"], "Claude Code");
+        // The restart that this one announced is over at the next launch.
+        inbox.add(entry("notifyAutoUpdate"), Repeat::Replace).unwrap();
+        inbox.settle("1.0.0").unwrap();
+        assert_eq!(inbox.list().len(), 1);
+    }
+
+    #[test]
+    fn the_list_of_an_older_version_loses_what_piled_up() {
+        let path = folder().join("notifications.json");
+        let old = |id: &str, key: &str| serde_json::json!({ "id": id, "at": now(), "kind": "info", "key": key, "route": "meetings" });
+        let list = [old("1-1-1", "meetingsDownloadsDone"), old("1-1-2", "shellExpiredNotice"), old("1-1-3", "meetingsDownloadsDone")];
+        fs::write(&path, serde_json::json!({ "entries": list }).to_string()).unwrap();
+        let left = Inbox::open(path).list();
+        assert_eq!(left.iter().map(|entry| (entry.id.as_str(), entry.quiet)).collect::<Vec<_>>(), [("1-1-1", true)]);
     }
 }

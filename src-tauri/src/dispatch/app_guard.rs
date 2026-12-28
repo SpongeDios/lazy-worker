@@ -58,6 +58,8 @@ pub(crate) trait GuardHost: Send + Sync {
     fn notify_reopen_failed(&self, client_id: &str, app_name: &str, code: &'static str);
     /// The app still runs outside its route, and `code` says why.
     fn notify_left_outside(&self, client_id: &str, app_name: &str, code: &'static str);
+    /// What the last failure of the app said is no longer so.
+    fn notify_over(&self, client_id: &str);
     fn notify_installs_changed(&self);
 }
 
@@ -115,6 +117,9 @@ pub(crate) struct GuardCore {
     active_launches: Mutex<HashMap<String, usize>>,
     grace_until: Mutex<HashMap<String, Instant>>,
     outside: Mutex<HashMap<String, Outside>>,
+    /// The failures that the bell tells: the app that stays outside its route, or `None` for one that closed and did not
+    /// open again.
+    told: Mutex<HashMap<String, Option<Outside>>>,
     /// Desktop apps with `quick_start` whose Pass-through target was offline at startup.
     pending_quick_start: Mutex<HashSet<String>>,
     /// Prevents overlapping `check_pending` worker threads from piling up or double-launching.
@@ -139,6 +144,7 @@ impl GuardCore {
             active_launches: Mutex::default(),
             grace_until: Mutex::default(),
             outside: Mutex::default(),
+            told: Mutex::default(),
             pending_quick_start: Mutex::default(),
             pending_in_flight: AtomicBool::new(false),
             last_device_probe: Mutex::default(),
@@ -173,6 +179,39 @@ impl GuardCore {
     pub(crate) fn has_pending(&self) -> bool {
         self.pending_quick_start.lock().is_ok_and(|pending| !pending.is_empty())
             || self.outside.lock().is_ok_and(|outside| outside.values().any(|found| found.until.is_some()))
+    }
+
+    fn has_told(&self) -> bool {
+        self.told.lock().is_ok_and(|told| !told.is_empty())
+    }
+
+    fn tell(&self, id: &str, failure: Option<Outside>) {
+        if let Ok(mut told) = self.told.lock() {
+            told.insert(id.to_owned(), failure);
+        }
+    }
+
+    /// Takes back each failure that is over: the app that stayed outside quit, came back or is forced no more, and the one
+    /// that closed runs again.
+    fn end_told(&self, host: &dyn GuardHost) {
+        let told: Vec<(String, Option<Outside>)> = self.told.lock().map(|told| told.iter().map(|(id, failure)| (id.clone(), failure.clone())).collect()).unwrap_or_default();
+        for (id, failure) in told {
+            let over = match &failure {
+                Some(found) => self.still_outside(host, &id, found).is_none(),
+                None => host.running_pid(&id).is_some() || !host.app_settings(&id).is_some_and(|app| is_forced(&app)),
+            };
+            // A newer failure of the same app stays.
+            let process = |failure: &Option<Outside>| failure.as_ref().map(|found| found.process);
+            if over && self.told.lock().is_ok_and(|mut now| {
+                let same = now.get(&id).is_some_and(|now| process(now) == process(&failure));
+                if same {
+                    now.remove(&id);
+                }
+                same
+            }) {
+                host.notify_over(&id);
+            }
+        }
     }
 
     /// Runs once right after `Providers::restore` completes at startup.
@@ -286,6 +325,7 @@ impl GuardCore {
         if Instant::now() >= until {
             if self.settle(id, &found) {
                 host.notify_left_outside(id, &app.name, ROUTE_NOT_READY);
+                self.tell(id, Some(found));
                 host.notify_installs_changed();
             }
             return;
@@ -304,12 +344,21 @@ impl GuardCore {
         if let Err(code) = host.quit_to_reopen(id, &app.route) {
             if running_process(host, id) == Some(found.process) && !host.is_managed(id, &app.route) {
                 host.notify_left_outside(id, &app.name, code);
+                self.tell(id, Some(found));
             }
             return;
         }
         match host.launch_pass_through(id, &app.route, permit) {
-            Ok(()) => host.notify_reopened(id, &app.name, &place_name),
-            Err(code) => host.notify_reopen_failed(id, &app.name, code),
+            Ok(()) => {
+                if let Ok(mut told) = self.told.lock() {
+                    told.remove(id);
+                }
+                host.notify_reopened(id, &app.name, &place_name);
+            }
+            Err(code) => {
+                host.notify_reopen_failed(id, &app.name, code);
+                self.tell(id, None);
+            }
         }
         host.notify_installs_changed();
     }
@@ -325,6 +374,7 @@ impl GuardCore {
 
     /// Looks again at every app that waits for its route: the ones that run outside it, then Quick start.
     pub(crate) fn try_pending(self: &Arc<Self>, host: &dyn GuardHost) {
+        self.end_told(host);
         for built_in in [BuiltIn::ClaudeApp, BuiltIn::CodexApp] {
             self.enforce(host, built_in.id());
         }
@@ -431,7 +481,7 @@ impl LiveHost {
                 live: false,
             },
             inbox::Alert::Yes,
-            inbox::Repeat::Allow,
+            inbox::Repeat::Replace,
         );
     }
 }
@@ -509,7 +559,7 @@ impl GuardHost for LiveHost {
     }
 
     fn notify_reopened(&self, client_id: &str, app_name: &str, place_name: &str) {
-        self.tell(client_id, inbox::Kind::Info, "proxyAppReopened", &[("name", app_name), ("device", place_name), ("detail", "proxyAppReopenedDetail")]);
+        self.tell(client_id, inbox::Kind::Info, "proxyAppReopened", &[("name", app_name), ("device", place_name)]);
     }
 
     fn notify_reopen_failed(&self, client_id: &str, app_name: &str, code: &'static str) {
@@ -518,6 +568,10 @@ impl GuardHost for LiveHost {
 
     fn notify_left_outside(&self, client_id: &str, app_name: &str, code: &'static str) {
         self.tell(client_id, inbox::Kind::Error, "proxyAppOutside", &[("name", app_name), ("detail", code)]);
+    }
+
+    fn notify_over(&self, client_id: &str) {
+        inbox::dismiss_route(&self.app, &format!("proxy:enforce:{client_id}"), Some(inbox::Kind::Error));
     }
 
     fn notify_installs_changed(&self) {
@@ -576,7 +630,7 @@ impl AppGuard {
 
     /// Called every 2 s, and when paired devices or Hub shares update; runs at most one check at a time off the caller's thread.
     pub fn check_pending(&self) {
-        if !self.core.has_pending() {
+        if !self.core.has_pending() && !self.core.has_told() {
             return;
         }
         if self
@@ -624,6 +678,7 @@ mod tests {
         notifications: Mutex<Vec<(String, String, String)>>,
         failures: Mutex<Vec<(String, String, &'static str)>>,
         left_outside: Mutex<Vec<&'static str>>,
+        over: AtomicUsize,
     }
 
     type Meanwhile = Box<dyn FnOnce(&FakeHost) + Send>;
@@ -648,6 +703,7 @@ mod tests {
                 notifications: Mutex::default(),
                 failures: Mutex::default(),
                 left_outside: Mutex::default(),
+                over: AtomicUsize::new(0),
             }
         }
 
@@ -723,6 +779,9 @@ mod tests {
         }
         fn notify_left_outside(&self, _: &str, _: &str, code: &'static str) {
             self.left_outside.lock().unwrap().push(code);
+        }
+        fn notify_over(&self, _: &str) {
+            self.over.fetch_add(1, Ordering::Relaxed);
         }
         fn notify_installs_changed(&self) {}
     }
@@ -949,6 +1008,34 @@ mod tests {
         assert!(host.quit_calls.lock().unwrap().is_empty());
         assert_eq!(*host.left_outside.lock().unwrap(), vec![ROUTE_NOT_READY]);
         assert!(!guard.has_pending());
+    }
+
+    #[test]
+    fn a_told_failure_goes_when_it_is_over_and_not_before() {
+        // Left outside: it lasts while that process runs.
+        let guard = GuardCore::new(Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let host = waiting_host(device_route());
+        guard.run_startup(&host, true);
+        guard.try_pending(&host);
+        assert!(guard.has_told());
+        assert_eq!(host.over.load(Ordering::Relaxed), 0);
+        host.running.lock().unwrap().remove("claude-app");
+        guard.try_pending(&host);
+        guard.try_pending(&host);
+        assert_eq!(host.over.load(Ordering::Relaxed), 1);
+        assert!(!guard.has_told());
+
+        // Closed and not opened again: it lasts until the app runs.
+        let guard = GuardCore::new(Duration::ZERO, Duration::ZERO, ENFORCE_WINDOW);
+        let host = FakeHost::new(claude_app(device_route(), false, true));
+        host.fail_launch.store(true, Ordering::Relaxed);
+        host.set_running("claude-app", 4200, (100, 9), false);
+        guard.handle_external_launch(&host, "claude-app");
+        guard.try_pending(&host);
+        assert_eq!((host.failures.lock().unwrap().len(), host.over.load(Ordering::Relaxed)), (1, 0));
+        host.set_running("claude-app", 4201, (200, 9), true);
+        guard.try_pending(&host);
+        assert_eq!(host.over.load(Ordering::Relaxed), 1);
     }
 
     #[test]

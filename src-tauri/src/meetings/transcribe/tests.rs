@@ -18,7 +18,7 @@ impl Drop for Folder {
 }
 
 fn phrase(start_ms: u64, end_ms: u64, text: &str, voice: Option<u32>) -> Phrase {
-    Phrase { start_ms, end_ms, text: text.into(), language: Some("es".into()), voice }
+    Phrase { start_ms, end_ms, text: text.into(), language: Some("es".into()), voice, words: Vec::new() }
 }
 
 fn voice(id: u32, direction: usize) -> Voice {
@@ -653,6 +653,105 @@ fn final_diarization_preserves_named_phrases_and_explicit_moves_across_merges_an
     assert_eq!(read.voices.names[&a], "Rosa");
 }
 
+/// A meeting whose lines, of a second each, speak as `voices` say, with the ledger that wrote them.
+fn spoken(f: &Fixture, naming: &Arc<Naming>, voices: &[usize]) -> (String, Ledger, Vec<String>) {
+    let id = meeting(&f.vault);
+    f.transcription.set_naming(naming.clone());
+    let mut ledger = Ledger::default();
+    let ids: Vec<String> = (0..=*voices.iter().max().unwrap()).map(|_| ledger.book.fresh_id()).collect();
+    say(f, &id, &mut ledger, &voices.iter().map(|voice| ids[*voice].clone()).collect::<Vec<_>>());
+    (id, ledger, ids)
+}
+
+/// More lines of a second each, after the ones there are.
+fn say(f: &Fixture, id: &str, ledger: &mut Ledger, voices: &[String]) {
+    let from = ledger.written.len() as u64;
+    let drafts = voices.iter().enumerate().map(|(at, voice)| {
+        let start_ms = (from + at as u64) * 1000;
+        Draft {
+            start_ms, end_ms: start_ms + 1000, live: Some(voice.clone()), speaker: Some(voice.clone()),
+            observation: None, text: format!("Line {start_ms}"), others: true, print: None, tentative: false, model: None,
+        }
+    }).collect();
+    for line in ledger.number(drafts) {
+        f.vault.append_segment(id, &line).unwrap();
+    }
+}
+
+/// A diarization that gives each second of the meeting to one speaker.
+fn diarized(generation: u64, speakers: &[u32]) -> Refresh {
+    use crate::platform::Turn;
+    let turns = speakers.iter().enumerate().map(|(at, speaker)| Turn { start_ms: at as u64 * 1000, end_ms: at as u64 * 1000 + 1000, speaker: *speaker }).collect();
+    Refresh { generation, turns }
+}
+
+fn who_speaks(f: &Fixture, id: &str) -> Vec<String> {
+    f.vault.read(id).unwrap().segments.into_iter().map(|line| line.speaker.unwrap()).collect()
+}
+
+#[test]
+fn a_person_with_a_name_never_keeps_the_lines_of_the_people_who_join_later() {
+    let f = fixture(|_, _, _| Heard::default(), null_files());
+    let naming = Naming::new(f.vault.clone());
+    let (id, mut ledger, ids) = spoken(&f, &naming, &[0, 0, 0]);
+    let events = f.transcription.events.lock().unwrap().clone();
+    let rosa = ids[0].clone();
+    naming.name(&id, &rosa, "Rosa").unwrap();
+    f.transcription.apply(&id, &mut ledger, &diarized(1, &[0, 0, 0]), &events, false);
+    // Two more people talk, more than she does, and until the next diarizations each line goes to the one speaker known.
+    say(&f, &id, &mut ledger, &vec![rosa.clone(); 9]);
+    f.transcription.apply(&id, &mut ledger, &diarized(2, &[0; 12]), &events, false);
+    assert_eq!(who_speaks(&f, &id), vec![rosa.clone(); 12]);
+    // The diarization tells them apart: she keeps her own lines, and the rest are two new voices.
+    f.transcription.apply(&id, &mut ledger, &diarized(3, &[2, 2, 2, 0, 0, 0, 0, 0, 2, 1, 1, 1]), &events, false);
+    let now = who_speaks(&f, &id);
+    assert!(now[..3].iter().chain(&now[8..9]).all(|voice| *voice == rosa), "{now:?}");
+    assert!(now[3..8].iter().all(|voice| *voice == now[3]) && now[9..].iter().all(|voice| *voice == now[9]), "{now:?}");
+    assert!(now[3] != rosa && now[9] != rosa && now[3] != now[9], "{now:?}");
+    assert_eq!(ledger.voice_of(2), Some(rosa));
+}
+
+#[test]
+fn the_lines_written_after_a_name_was_confirmed_never_say_who_that_person_is() {
+    let f = fixture(|_, _, _| Heard::default(), null_files());
+    let naming = Naming::new(f.vault.clone());
+    let (id, mut ledger, ids) = spoken(&f, &naming, &[0, 0]);
+    let events = f.transcription.events.lock().unwrap().clone();
+    let rosa = ids[0].clone();
+    naming.name(&id, &rosa, "Rosa").unwrap();
+    // Before the next diarization somebody else talks for longer, and the app still knows one voice.
+    ledger.confirm(naming.confirmed(&id));
+    say(&f, &id, &mut ledger, &vec![rosa.clone(); 6]);
+    ledger.confirm(naming.confirmed(&id));
+    f.transcription.apply(&id, &mut ledger, &diarized(1, &[0, 0, 1, 1, 1, 1, 1, 1]), &events, false);
+    let now = who_speaks(&f, &id);
+    assert!(now[..2].iter().all(|voice| *voice == rosa) && now[2..].iter().all(|voice| *voice != rosa), "{now:?}");
+}
+
+#[test]
+fn two_people_who_say_the_same_word_have_a_line_each_and_a_loop_has_one() {
+    let mut ledger = diarized_ledger();
+    let words = "Hola a todos ustedes";
+    let heard = |voices: [u32; 2]| Heard { phrases: vec![phrase(0, 1000, words, Some(voices[0])), phrase(1000, 2000, words, Some(voices[1]))], voices: vec![] };
+    assert_eq!(ledger.segments(Speaker::Others, &chunk(0, 2), heard([0, 1])).len(), 2);
+    assert_eq!(ledger.segments(Speaker::Others, &chunk(10_000, 2), heard([0, 0])).len(), 1);
+}
+
+#[test]
+fn one_line_heard_wrong_does_not_make_two_people_with_a_name_one() {
+    let f = fixture(|_, _, _| Heard::default(), null_files());
+    let naming = Naming::new(f.vault.clone());
+    // The fourth line went to the first voice, though the second person said it.
+    let (id, mut ledger, ids) = spoken(&f, &naming, &[0, 0, 0, 0, 1, 1, 1]);
+    let events = f.transcription.events.lock().unwrap().clone();
+    naming.name(&id, &ids[0], "Rosa").unwrap();
+    naming.name(&id, &ids[1], "Luis").unwrap();
+    f.transcription.apply(&id, &mut ledger, &diarized(1, &[0, 0, 0, 1, 1, 1, 1]), &events, false);
+    assert_eq!((ledger.voice_of(0), ledger.voice_of(1)), (Some(ids[0].clone()), Some(ids[1].clone())));
+    let (rosa, luis) = (&ids[0], &ids[1]);
+    assert_eq!(who_speaks(&f, &id).iter().collect::<Vec<_>>(), [rosa, rosa, rosa, luis, luis, luis, luis]);
+}
+
 #[test]
 fn a_cross_meeting_guess_is_not_a_manual_assignment() {
     let f = fixture(|_, _, _| Heard::default(), null_files());
@@ -663,7 +762,7 @@ fn a_cross_meeting_guess_is_not_a_manual_assignment() {
     voices.names.insert("v1".into(), "Rosa".into());
     voices.known.insert("v1".into(), "from-library".into());
     f.vault.put_voices(&id, &voices).unwrap();
-    let changed = f.vault.relabel_speakers(&id, |_| Some("v2".into())).unwrap();
+    let changed = f.vault.relabel_speakers(&id, |_, named| (!named).then(|| "v2".into())).unwrap();
     assert_eq!(changed.len(), 1);
     assert_eq!(changed[0].speaker.as_deref(), Some("v2"));
 }

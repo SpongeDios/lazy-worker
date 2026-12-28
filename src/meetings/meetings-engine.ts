@@ -5,10 +5,11 @@ import {
 import { anyIcon } from "../ui/cards";
 import { fill, h, icon, setText } from "../ui/dom";
 import type { Language, Message } from "../i18n/messages";
-import { errorKey, ModelPicker, recommendedModels } from "../ui/model-picker";
+import { errorKey, modelName, ModelPicker, recommendedModels } from "../ui/model-picker";
 import { actionButton, chip as chipOf, copyButton, iconButton, notice, searchField, segments, settingRow, switchControl, textField, tip } from "../ui/ui";
 import { mountWindow } from "../ui/windows";
 import { durations, reducedMotion, setHidden } from "../ui/motion";
+import { modelInUse, newestSuggested } from "./meeting-models";
 import { runSpend, runTokens } from "./run-estimate";
 
 /** The least context each job takes from a model of the person's own server (`engine/own.rs`). */
@@ -113,6 +114,7 @@ type Models = {
   /** One run of the summary: the view chooses for it and saves nothing. */
   run?: RunOptions & { redo: RunRedo };
 };
+type Profiles = Record<MeetingRole, MeetingProfile>;
 type Checked = { ok: boolean; models: string[]; error: Message | null; seconds: number };
 
 /** What the form of one provider holds while it is open. An existing server asks only for its model. */
@@ -196,8 +198,12 @@ export function mountEnginePicker(host: EnginePickerHost) {
   let fromCatalog = false;
   /** The model view of one run of the summary, in the window. */
   let models: Models | undefined;
-  /** The page of the models, while it shows: what it chose, what the search holds, and what to do once the person uses the models. */
-  let page: { root: HTMLElement; models: Models; query: string; after?: () => void; apply?: () => void } | undefined;
+  /**
+   * The page of the models, while it shows: what it shows as chosen, what the search holds, and for Undo what the jobs had
+   * before each change of this visit. `saved` is what the page last saved or read, and `waiting` the jobs moved to a service
+   * whose list still loads.
+   */
+  let page: { root: HTMLElement; models: Models; query: string; saved: Profiles; steps: { role: MeetingRole; before: Profiles }[]; waiting: MeetingRole[]; apply?: () => void } | undefined;
 
   const templateOf = (id: string) => templates.find(entry => entry.id === id);
 
@@ -305,39 +311,34 @@ export function mountEnginePicker(host: EnginePickerHost) {
     : host.servers().find(server => server.id === engine.server)?.name ?? engine.server);
   const modelOf = (engine: MeetingEngine) => (engine.kind === "unset" ? "" : engine.model ?? "");
   const suggestedEffort = (role: MeetingRole, engine: MeetingEngine): MeetingEffort => (engine.kind === "plan" ? host.state()?.suggested.effort[role][engine.plan] ?? "low" : "low");
-  /**
-   * The models that the app suggests for a job on an engine, the first one first: on a plan, the cheapest of a list with costs
-   * for the live text, a light job, else the one of the plan; on OpenRouter, those tested for the job. No other engine has one.
-   */
-  const suggestedModels = (role: MeetingRole, engine: MeetingEngine, list: MeetingModel[]): string[] => {
+  /** The models that the app suggests for a job on an engine, the first one first: the one of a plan, or those of OpenRouter. No other engine has one. */
+  const suggestedModels = (role: MeetingRole, engine: MeetingEngine): string[] => {
     if (engine.kind === "provider") return host.servers().find(server => server.id === engine.server)?.template === "openrouter" ? host.state()?.suggested.openrouter[role] ?? [] : [];
-    const one = engine.kind !== "plan" ? undefined : role === "format" && list[0]?.cost ? list[0].id : host.state()?.suggested[role][engine.plan];
+    const one = engine.kind === "plan" ? host.state()?.suggested[role][engine.plan] : undefined;
     return one ? [one] : [];
   };
+  /** An engine with one of its models. A suggested one of a provider is marked, so the job follows its family. */
+  const withModel = (role: MeetingRole, engine: MeetingEngine, model: string): MeetingEngine => (engine.kind === "unset" ? engine
+    : engine.kind === "plan" ? { kind: "plan", plan: engine.plan, model }
+    : { kind: "provider", server: engine.server, model, ...(suggestedModels(role, engine).includes(model) ? { suggested: true } : {}) });
+  const savedProfiles = (): Profiles => ({ summary: host.profile("summary"), format: host.profile("format"), slides: host.profile("slides") });
 
   /**
    * Opens the model and effort of the jobs, on the one that `role` names. With a plan, as after its sign-in, the live text
-   * and the summaries move to that plan; a job that was on it keeps its model.
+   * and the summaries move to that plan; a job that was on it keeps its model. The person chose it to get here, so it is saved.
    */
   function openModels(role: MeetingRole, plan?: MeetingPlan, server?: string): void {
-    const current: Models = { role, chosen: { summary: { ...host.profile("summary") }, format: { ...host.profile("format") }, slides: { ...host.profile("slides") } }, lists: new Map(), dearFirst: false, freeOnly: false, effortOnly: false, includedOnly: false, fitOnly: true, balances: new Map() };
-    // A server of the person's own: the job moves to it, and the window lists its models with what each can do.
-    if (server) {
-      const engine = current.chosen[role].engine;
-      if (engine.kind !== "provider" || engine.server !== server) current.chosen[role] = { engine: { kind: "provider", server, model: "" }, effort: null };
-    }
-    // The slides are never moved: a frame of a meeting goes out only to a model the person chose for it.
-    if (plan) {
-      for (const job of ["format", "summary"] as const) {
-        const engine = current.chosen[job].engine;
-        if (engine.kind !== "plan" || engine.plan !== plan) current.chosen[job] = { engine: { kind: "plan", plan }, effort: null };
-      }
-    }
+    const saved = savedProfiles();
+    const current: Models = { role, chosen: { ...saved }, lists: new Map(), dearFirst: false, freeOnly: false, effortOnly: false, includedOnly: false, fitOnly: true, balances: new Map() };
     host.refreshUsage();
     // The page replaces whatever window led to it (a sign-in, the form of a server).
     if (dialog.isOpen()) dialog.close();
-    page = { root: host.openPage(), models: current, query: "" };
+    page = { root: host.openPage(), models: current, query: "", saved, steps: [], waiting: [] };
     for (const job of roles) load(current, current.chosen[job].engine);
+    // A server of the person's own: the job moves to it, and the page lists its models with what each can do.
+    if (server) move([role], { kind: "provider", server, model: "" });
+    // The slides are never moved: a frame of a meeting goes out only to a model the person chose for it.
+    if (plan) move(["format", "summary"], { kind: "plan", plan });
     showPage();
   }
 
@@ -361,6 +362,12 @@ export function mountEnginePicker(host: EnginePickerHost) {
       await host.refresh().catch(() => {});
       current.lists.set(key, { list });
       settle(current);
+      // The jobs that the person moved to this service and that waited for its list are saved with the model they got.
+      if (page?.models === current) {
+        const here = page.waiting.filter(job => keyOf(current.chosen[job].engine) === key);
+        page.waiting = page.waiting.filter(job => !here.includes(job));
+        keep(here);
+      }
       // OpenRouter says what is left on the account: its credits and the free requests of the day.
       if ("server" in from && from.server && list.some(model => model.router)) {
         void desktop.getMeetingBalance(from.server).then(balance => {
@@ -376,28 +383,40 @@ export function mountEnginePicker(host: EnginePickerHost) {
     });
   }
 
-  /** A job with no model, or with one that its engine does not list, takes the suggested one, else the first; its effort follows the model. */
+  /**
+   * Gives each job a model of the list of its engine. One that follows the suggestion shows the model it uses now. One that
+   * was moved to a service takes the model used there before, else a suggested one, else the only one; with more to choose
+   * from it waits for the person, since what the page shows as chosen is saved. A run saves nothing, so it takes the first.
+   */
   function settle(current: Models): void {
     for (const job of roles) {
       const chosen = current.chosen[job];
       const engine = chosen.engine;
       const list = current.lists.get(keyOf(engine))?.list;
       if (engine.kind === "unset" || !list?.length) continue;
+      const suggestions = suggestedModels(job, engine);
+      if (engine.kind === "provider" && engine.suggested) {
+        current.chosen[job] = { ...chosen, engine: { ...engine, model: newestSuggested(engine.model, suggestions) } };
+        continue;
+      }
+      // A model that the person typed for a server stays, even when the list does not hold it, and so does the saved one of a plan.
+      if (modelOf(engine) && (engine.kind === "provider" || !current.run)) continue;
       const wanted = modelOf(engine) || (engine.kind === "provider" ? rememberedModel(engine.server, job) : undefined);
-      // A model that the person typed for a server stays, even when the list does not hold it.
-      if (engine.kind === "provider" && engine.model) continue;
       // A model of the person's own server that cannot do the job is never taken for it, nor one of OpenRouter that keeps the
       // prompt while the person asks for zero retention.
       const usable = list.filter(entry => !unfit(entry, job) && !keepsPrompt(entry));
-      const model = usable.find(entry => entry.id === wanted) ?? suggestedModels(job, engine, list).map(id => usable.find(entry => entry.id === id)).find(Boolean) ?? usable[0];
+      const model = usable.find(entry => entry.id === wanted) ?? suggestions.map(id => usable.find(entry => entry.id === id)).find(Boolean)
+        ?? (current.run || (engine.kind === "provider" && usable.length === 1) ? usable[0] : undefined);
       if (!model) continue;
-      current.chosen[job] = { engine: { ...engine, model: model.id }, effort: effortFor(model, chosen.effort, suggestedEffort(job, engine)) };
+      // A plan saved with no effort keeps the model's own.
+      const own = engine.kind === "plan" && chosen.effort === null && !current.run;
+      current.chosen[job] = { engine: withModel(job, engine, model.id), effort: own ? null : effortFor(model, chosen.effort, suggestedEffort(job, engine)) };
     }
   }
 
   /** An OpenRouter model with no endpoint of zero data retention, while the person asks for it: it is not listed, nor taken. */
   const keepsPrompt = (model: MeetingModel | undefined) => host.zeroRetention() && model?.router?.zdr === false;
-  /** Whether a job can be saved as chosen: a server needs its model, with zero retention asked one that keeps no prompt, and never an unfit model. */
+  /** Whether a job can use what is chosen: a server needs its model, with zero retention asked one that keeps no prompt, and never an unfit model. */
   const ready = (current: Models, profile: MeetingProfile, role?: MeetingRole) => {
     const engine = profile.engine;
     if (engine.kind === "unset") return false;
@@ -408,19 +427,16 @@ export function mountEnginePicker(host: EnginePickerHost) {
     if (engine.kind !== "provider" || !engine.model) return false;
     return !keepsPrompt(model);
   };
-  /** Whether two profiles of a role pick the same engine, model (resolving a plan's implicit suggestion) and effort. */
-  const sameProfile = (current: Models, job: MeetingRole, a: MeetingProfile, b: MeetingProfile): boolean => {
-    if (a.engine.kind !== b.engine.kind || a.effort !== b.effort) return false;
-    if (a.engine.kind === "unset") return true;
-    if (a.engine.kind === "provider" && b.engine.kind === "provider") return a.engine.server === b.engine.server && a.engine.model === b.engine.model;
-    if (a.engine.kind === "plan" && b.engine.kind === "plan") {
-      if (a.engine.plan !== b.engine.plan) return false;
-      const list = current.lists.get(keyOf(a.engine))?.list;
-      const fallback = list ? suggestedModels(job, b.engine, list)[0] : undefined;
-      return (a.engine.model ?? fallback ?? "") === (b.engine.model ?? fallback ?? "");
-    }
-    return false;
+  /** Whether two profiles say the same: the engine, its model and the effort. Two suggested models of one family are the same choice. */
+  const sameProfile = (a: MeetingProfile, b: MeetingProfile): boolean => {
+    if (a.effort !== b.effort || keyOf(a.engine) !== keyOf(b.engine)) return false;
+    if (a.engine.kind !== "provider" || b.engine.kind !== "provider") return modelOf(a.engine) === modelOf(b.engine);
+    if (!a.engine.suggested !== !b.engine.suggested) return false;
+    return a.engine.model === b.engine.model || Boolean(a.engine.suggested) && (newestSuggested(a.engine.model, [b.engine.model]) === b.engine.model || newestSuggested(b.engine.model, [a.engine.model]) === a.engine.model);
   };
+  const sameProfiles = (a: Profiles, b: Profiles) => roles.every(job => sameProfile(a[job], b[job]));
+  /** Whether a job shows a service that it does not use yet, because none of its models is chosen. */
+  const undecided = (shown: NonNullable<typeof page>, job: MeetingRole) => keyOf(shown.models.chosen[job].engine) !== keyOf(shown.saved[job].engine);
 
   /** Runs the summary once with what the window of a run chose. */
   function saveModels(): void {
@@ -434,43 +450,63 @@ export function mountEnginePicker(host: EnginePickerHost) {
     run.run(chosen, effective);
   }
 
-  /** Saves what the page chose for changed jobs and stays on the page with Save/Undo reset. */
-  function savePage(): void {
+  /** Saves what the page chose for these jobs, at once, and keeps what they had for Undo. A job with no model yet keeps the one it had. */
+  function keep(jobs: readonly MeetingRole[]): void {
     const shown = page;
     if (!shown) return;
-    const current = (engine: MeetingEngine) => shown.models.lists.get(keyOf(engine))?.list;
-    const next = { summary: host.profile("summary"), format: host.profile("format"), slides: host.profile("slides") };
-    for (const job of roles) {
+    const before = shown.saved;
+    const next = { ...before };
+    for (const job of jobs) {
       const chosen = shown.models.chosen[job];
-      if (sameProfile(shown.models, job, chosen, next[job])) continue;
-      if (!ready(shown.models, chosen, job)) return;
-      if (chosen.engine.kind === "provider") remember(chosen.engine.server, job, chosen.engine.model);
-      // The suggested model of a plan is saved as the suggestion and not by its name, so the job takes the next version by itself.
       const engine = chosen.engine;
-      const list = current(engine);
-      const follows = engine.kind === "plan" && list && engine.model === suggestedModels(job, engine, list)[0];
+      if (!ready(shown.models, chosen, job)) continue;
+      if (engine.kind === "provider") remember(engine.server, job, engine.model);
+      // The suggested model of a plan is saved as the suggestion and not by its name, so the job takes the next version by itself.
+      const follows = engine.kind === "plan" && engine.model !== undefined && suggestedModels(job, engine).includes(engine.model);
       next[job] = follows ? { ...chosen, engine: { kind: "plan", plan: engine.plan } } : chosen;
     }
+    if (sameProfiles(before, next)) return;
+    shown.steps.push({ role: shown.models.role, before });
+    shown.saved = next;
     host.useProfiles(next);
-    shown.models.chosen = { summary: { ...next.summary }, format: { ...next.format }, slides: { ...next.slides } };
-    settle(shown.models);
-    const after = shown.after;
-    shown.after = undefined;
-    after?.();
-    showPage("save");
   }
 
-  /** Reverts unsaved changes on the page back to the saved profiles of all three jobs. */
+  /** Moves jobs to another service. A plan suggests its own model; a provider is saved once its list gives one, or the person chooses it. */
+  function move(jobs: readonly MeetingRole[], engine: MeetingEngine): void {
+    const shown = page;
+    if (!shown) return;
+    for (const job of jobs) {
+      const saved = shown.saved[job];
+      shown.models.chosen[job] = keyOf(saved.engine) === keyOf(engine) ? { ...saved } : { engine, effort: engine.kind === "plan" ? suggestedEffort(job, engine) : null };
+    }
+    const listed = Boolean(shown.models.lists.get(keyOf(engine))?.list);
+    shown.waiting = [...shown.waiting.filter(job => !jobs.includes(job)), ...(engine.kind === "provider" && !listed ? jobs : [])];
+    load(shown.models, engine);
+    if (engine.kind === "plan" || listed) keep(jobs);
+  }
+
+  /** Shows the saved profiles again, with the model that each job uses now. */
+  function showSaved(focus?: string): void {
+    const shown = page;
+    if (!shown) return;
+    shown.waiting = [];
+    shown.models.chosen = { ...shown.saved };
+    for (const job of roles) load(shown.models, shown.models.chosen[job].engine);
+    showPage(focus);
+  }
+
+  /** Takes back the last change of this visit, on the job it was made for; a service with no model chosen yet goes first. */
   function undoPage(): void {
     const shown = page;
     if (!shown) return;
-    shown.models.chosen = {
-      summary: { ...host.profile("summary") },
-      format: { ...host.profile("format") },
-      slides: { ...host.profile("slides") },
-    };
-    for (const job of roles) load(shown.models, shown.models.chosen[job].engine);
-    showPage("undo");
+    if (!roles.some(job => undecided(shown, job))) {
+      const step = shown.steps.pop();
+      if (!step) return;
+      shown.models.role = step.role;
+      shown.saved = step.before;
+      host.useProfiles(step.before);
+    }
+    showSaved(shown.steps.length ? "undo" : `job:${shown.models.role}`);
   }
 
   const effortWords = [["low", "meetingsEffortLow"], ["medium", "meetingsEffortMedium"], ["high", "meetingsEffortHigh"]] as const;
@@ -525,7 +561,7 @@ export function mountEnginePicker(host: EnginePickerHost) {
     const listed = current.lists.get(keyOf(engine));
     const list = engine.kind === "unset" ? undefined : listed?.list;
     const picked = modelOf(engine);
-    const suggested = list ? suggestedModels(role, engine, list) : [];
+    const suggested = list ? suggestedModels(role, engine) : [];
     // One list of the engine's models: the whole name, what it costs at the end, the suggested one marked.
     // A list billed by tokens shows two numbers in two columns, named once at the top of the box, in place of a sentence
     // in every row. The person orders it by cost; a model with no cost stays last.
@@ -643,9 +679,9 @@ export function mountEnginePicker(host: EnginePickerHost) {
     const engine = chosen.engine;
     const language = host.language();
     const scroller = scrollerOf(shown.root);
-    const keep = scroller?.scrollTop ?? 0;
+    const scrolled = scroller?.scrollTop ?? 0;
 
-    // The job: all three choose the same way, one at a time, with Undo and Save aligned at the far right.
+    // The job: all three choose the same way, one at a time, with Undo at the far right: a choice is saved as it is made.
     const jobs = segments({ name: "job", fit: true, icons: true, class: "meetings-choice meetings-models-jobs", label: t("meetingsModelChange"), choices: roles.map(job => ({ value: job, icon: roleIcon[job], label: t(jobWords[job].tab) })) });
     [...jobs.querySelectorAll("button")].forEach((button, at) => {
       button.setAttribute("aria-pressed", String(roles[at] === role));
@@ -655,23 +691,16 @@ export function mountEnginePicker(host: EnginePickerHost) {
         showPage(`job:${roles[at]}`);
       });
     });
-    const dirtyRoles = roles.filter(job => !sameProfile(current, job, current.chosen[job], host.profile(job)));
-    const dirty = dirtyRoles.length > 0;
-    const canSave = dirty && dirtyRoles.every(job => ready(current, current.chosen[job], job));
     const undo = iconButton({ icon: "undo-2", label: t("meetingsModelsUndo"), class: "meetings-models-undo", attributes: { "data-models-focus": "undo" }, onClick: undoPage });
-    undo.button.disabled = !dirty;
-    const save = actionButton({ tone: "primary", icon: "check", label: h("span", {}, t("meetingsFormSave")), class: "meetings-models-save", attributes: { "data-models-focus": "save" }, onClick: savePage });
-    save.disabled = !canSave;
-    const topBar = h("div", { class: "meetings-models-bar" }, jobs, h("div", { class: "meetings-models-actions" }, undo.root, save));
+    undo.button.disabled = !shown.steps.length && !roles.some(job => undecided(shown, job));
+    const topBar = h("div", { class: "meetings-models-bar" }, jobs, undo.root);
 
     // The service: its name chooses another, a line says what is left of it, and its switch, if it has one.
     const engines = enginesWith(engine);
     const who = h("select", { "aria-label": t("meetingsEngineRow"), "data-models-focus": "who" }, ...engines.map(entry => h("option", { value: keyOf(entry) }, engineName(entry))));
     who.value = keyOf(engine);
     who.addEventListener("change", () => {
-      const next = engines.find(entry => keyOf(entry) === who.value)!;
-      current.chosen[role] = { engine: next, effort: null };
-      load(current, next);
+      move([role], engines.find(entry => keyOf(entry) === who.value)!);
       showPage("who");
     });
     const server = engine.kind === "provider" ? host.servers().find(entry => entry.id === engine.server) : undefined;
@@ -709,7 +738,7 @@ export function mountEnginePicker(host: EnginePickerHost) {
     // The models: what the list says decides the columns and the filters.
     const all = list ?? [];
     const picked = modelOf(engine);
-    const suggested = list ? suggestedModels(role, engine, list) : [];
+    const suggested = list ? suggestedModels(role, engine) : [];
     const byTokens = all.some(model => tokenPrices(model, language));
     const priced = all.some(model => costWeight(model) !== undefined);
     const byUses = !byTokens && all.some(model => model.cost?.multiplier !== null && model.cost?.multiplier !== undefined);
@@ -791,7 +820,8 @@ export function mountEnginePicker(host: EnginePickerHost) {
           takesEffort(model) ? tip({ text: t("meetingsModelTakesEffort") }, h("span", { "aria-label": t("meetingsModelTakesEffort") }, icon("brain"))) : undefined)] : []));
       row.style.gridTemplateColumns = template;
       row.addEventListener("click", () => {
-        current.chosen[role] = { engine: { ...engine, model: model.id } as MeetingEngine, effort: effortFor(model, chosen.effort, suggestedEffort(role, engine)) };
+        current.chosen[role] = { engine: withModel(role, engine, model.id), effort: effortFor(model, chosen.effort, suggestedEffort(role, engine)) };
+        keep([role]);
         showPage(`model:${model.id}`);
       });
       return { model, row };
@@ -837,7 +867,7 @@ export function mountEnginePicker(host: EnginePickerHost) {
     shown.root.replaceChildren(h("div", { class: "meetings-models-page" }, ...parts));
     shown.apply();
     host.refreshIcons();
-    if (scroller) scroller.scrollTop = keep;
+    if (scroller) scroller.scrollTop = scrolled;
     if (focus) shown.root.querySelector<HTMLElement>(`[data-models-focus="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
   }
 
@@ -855,7 +885,7 @@ export function mountEnginePicker(host: EnginePickerHost) {
     const chosen = current.chosen[role];
     const engine = chosen.engine;
     const language = host.language();
-    if (!model) return h("aside", { class: "meetings-models-detail", "aria-label": t("meetingsModel") });
+    if (!model) return h("aside", { class: "meetings-models-detail", "aria-label": t("meetingsModel") }, noModel(current));
     const fact = (label: string, value: string) => h("div", { class: "meetings-models-fact" }, h("span", {}, label), h("strong", {}, value));
     const facts: HTMLElement[] = [];
     const reads = model.own?.context ?? model.router?.context;
@@ -884,6 +914,7 @@ export function mountEnginePicker(host: EnginePickerHost) {
       button.disabled = !model.efforts.includes(value);
       button.addEventListener("click", () => {
         current.chosen[role] = { ...chosen, effort: value };
+        keep([role]);
         showPage(`effort:${value}`);
       });
     });
@@ -900,6 +931,21 @@ export function mountEnginePicker(host: EnginePickerHost) {
       effort,
       model.own && !blocked ? h("p", { class: "setting-note meetings-models-loads" }, icon("settings-2"), h("span", {}, fill(t("meetingsOwnLoads"), { count: contextWords(Math.min(model.own.context, OWN_WANTED_CONTEXT)) }))) : undefined,
       words ? h("p", { class: "setting-note meetings-models-estimate" }, fill(t("meetingsModelsHalfHour"), { spend: words })) : undefined);
+  }
+
+  /** Why no model of the list is chosen: the job was moved to this service and still uses the one it had, or the list does not hold its model. */
+  function noModel(current: Models): HTMLElement | undefined {
+    const shown = page;
+    const role = current.role;
+    const engine = current.chosen[role].engine;
+    if (!shown || engine.kind === "unset" || !current.lists.get(keyOf(engine))?.list) return undefined;
+    const say = (glyph: string, ...words: string[]) => h("p", { class: "meetings-models-line", role: "status" }, icon(glyph), h("span", {}, words.join(" ")));
+    if (undecided(shown, role)) {
+      const had = shown.saved[role].engine;
+      const now = [engineName(had), modelName(modelInUse(role, had, host.state()?.suggested))].filter(Boolean).join(" · ");
+      return say("info", fill(t("meetingsModelsPick"), { service: engineName(engine) }), ...(had.kind === "unset" ? [] : [fill(t("meetingsModelsPickUntil"), { current: now })]));
+    }
+    return say("circle-alert", fill(t("meetingsModelsUnlistedModel"), { model: modelName(modelInUse(role, engine, host.state()?.suggested)), service: engineName(engine) }));
   }
 
   /** What one run costs, in a few words: free, included, uses of a plan, dollars, or calls. */
@@ -1147,16 +1193,17 @@ export function mountEnginePicker(host: EnginePickerHost) {
       }
       // A model typed with no job in mind is where both jobs start on this server.
       for (const job of role ? [role] : roles) remember(id, job, current.model);
-      if (role) host.choose(role, { kind: "provider", server: id, model: current.model });
       await host.reloadServers();
       dialog.close();
-      // The open page shows what was just saved, so "Use these models" does not put the earlier choice back.
-      if (role && page) {
-        const engine: MeetingEngine = { kind: "provider", server: id, model: current.model };
-        page.models.chosen[role] = { engine, effort: null };
+      if (!role) return;
+      const engine = withModel(role, { kind: "provider", server: id, model: "" }, current.model);
+      if (page) {
+        // The open page saves it as any choice made there, so Undo takes it back.
+        page.models.chosen[role] = { engine, effort: suggestedEffort(role, engine) };
         load(page.models, engine);
+        keep([role]);
         showPage();
-      }
+      } else host.choose(role, engine);
     } catch (error) {
       current.error = errorKey(error, "saveFailed");
       current.busy = false;
@@ -1362,18 +1409,24 @@ export function mountEnginePicker(host: EnginePickerHost) {
       openWith(from, undefined, () => startSignIn(plan));
     },
     /** The page of the models of the two jobs, on the one that `role` names. With a plan, both jobs move to it. */
-    openModels(_from: HTMLElement, plan?: MeetingPlan, role: MeetingRole = "summary", after?: () => void): void {
-      void host.reloadServers().then(() => {
-        openModels(role, plan);
-        if (page) page.after = after;
-      });
+    openModels(plan?: MeetingPlan, role: MeetingRole = "summary"): void {
+      void host.reloadServers().then(() => openModels(role, plan));
     },
-    /** Back from the page of the models to the settings, with what it chose and did not use dropped. */
+    /** An engine of a provider with one of its models, marked when it is a suggested one of the job. */
+    engineWith: (role: MeetingRole, server: string, model: string): MeetingEngine => withModel(role, { kind: "provider", server, model: "" }, model),
+    /** The settings changed: the page shows them again when the change was not its own (a save that failed, a model removed elsewhere). */
+    sync(): void {
+      if (!page || sameProfiles(page.saved, savedProfiles())) return;
+      page.saved = savedProfiles();
+      page.steps = [];
+      showSaved();
+    },
+    /** Back from the page of the models to the settings. */
     closePage(): void {
       page = undefined;
       host.closePage();
     },
-    /** The person left the page of the models: what it chose and did not use is dropped. */
+    /** The person left the page of the models. */
     leavePage(): void {
       page = undefined;
     },
@@ -1407,18 +1460,8 @@ export function mountEnginePicker(host: EnginePickerHost) {
 
 export type EnginePicker = ReturnType<typeof mountEnginePicker>;
 
-/** The picker of this page, once Settings mounted it: another view asks it for the model of a job and says what to do after. */
+/** The picker of this page, once Settings mounted it: another view opens the window of a run with it. */
 let mounted: EnginePicker | undefined;
-
-/**
- * Opens the model and effort picker of the summaries (the real one of Settings) from `from`, and runs `after` when the person
- * uses the models they chose. Answers false when the page has no picker (it is not mounted).
- */
-export function openModelsFor(from: HTMLElement, after?: () => void, role: MeetingRole = "summary"): boolean {
-  if (!mounted) return false;
-  mounted.openModels(from, undefined, role, after);
-  return true;
-}
 
 /** Opens the window of one run of the summary (`RunOptions`). Answers false when the page has no picker. */
 export function openRunFor(from: HTMLElement, options: RunOptions): boolean {

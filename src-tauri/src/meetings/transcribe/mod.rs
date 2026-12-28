@@ -56,6 +56,7 @@ use super::{
 };
 #[cfg(test)]
 use crate::platform::Language;
+use meetings_wire::{speaking, Phrase};
 use crate::platform::{Code, Heard, Listening, ModelFiles, Speakers, Transcriber, Tuning, Turn};
 use super::{diagnostics, glossary};
 use chunker::{Chunk, Chunker};
@@ -616,6 +617,10 @@ impl Transcription {
             if let Some(refresh) = diarist.as_ref().and_then(Diarist::latest) {
                 self.apply(meeting, &mut ledger, &refresh, events, false);
             }
+            // A name that the person confirmed counts from the lines there are now, before the next ones are written.
+            if let Some(naming) = self.naming.lock().unwrap().as_ref() {
+                ledger.confirm(naming.confirmed(meeting));
+            }
             // A short phrase waits a little for the next one of its speaker; one that waited long enough goes now.
             let due = ledger.release(chunk.start_ms);
             self.keep(meeting, &mut ledger, due, events, &warn);
@@ -647,7 +652,7 @@ impl Transcription {
                         _ => Vec::new(),
                     };
                     if let Some(naming) = self.naming.lock().unwrap().as_ref() {
-                        ledger.book.confirmed = naming.confirmed(meeting);
+                        ledger.confirm(naming.confirmed(meeting));
                     }
                     let segments = ledger.segments_named(speaker, &chunk, heard, &named);
                     // A voice that matches nobody: the diarization should look again soon.
@@ -800,13 +805,22 @@ impl Transcription {
         drop(reader);
         // The meeting channel takes its speakers from the final diarization, mapped to the voices of the meeting.
         let naming = self.naming.lock().unwrap().clone();
-        let mut heard = heard;
-        if let Some(turns) = turns {
-            for line in heard.iter_mut().filter(|line| line.channel == 1) {
-                let speaker = speakers::speaker_of(turns, line.start_ms, line.end_ms).or_else(|| speakers::nearest_speaker(turns, line.start_ms, line.end_ms));
-                line.diarized = speaker.and_then(|speaker| ledger.voice_of(speaker)).map(|voice| naming.as_ref().map_or(voice.clone(), |naming| naming.alias(meeting, &voice)));
+        let mut lines = Vec::with_capacity(heard.len());
+        for (speaker, phrase) in heard {
+            let channel = channel(speaker);
+            let line = |phrase: Phrase, diarized| repass::Heard { channel, start_ms: phrase.start_ms, end_ms: phrase.end_ms, text: phrase.text, diarized };
+            let Some(turns) = turns.filter(|_| speaker == Speaker::Others) else {
+                lines.push(line(phrase, None));
+                continue;
+            };
+            // A phrase that two people say is cut where the speaker changes.
+            for part in phrase.split(None, |start, end, before| speaking(turns.iter().map(|turn| (turn.start_ms, turn.end_ms, turn.speaker)), start, end, before)) {
+                let speaker = part.voice.or_else(|| speakers::nearest_speaker(turns, part.start_ms, part.end_ms)).filter(|speaker| !ledger.torn.contains(speaker));
+                let voice = speaker.and_then(|speaker| ledger.voice_of(speaker)).map(|voice| naming.as_ref().map_or(voice.clone(), |naming| naming.alias(meeting, &voice)));
+                lines.push(line(part, voice));
             }
         }
+        let heard = lines;
         let written = &ledger.written;
         self.vault.replace_transcript(meeting, since, |current, voices| {
             // The audio went (the meeting let its transcript go): what was heard is not written.
@@ -822,9 +836,9 @@ impl Transcription {
                         None => usize::from(segment.speaker.as_deref() != Some(YOU)),
                     };
                     let speaker = segment.speaker.as_deref().map(|speaker| voices.resolve(speaker).to_owned());
-                    // A line that the person moved (its speaker is not what the writer wrote) or whose voice has a confirmed
-                    // name keeps its voice. A line the writer does not know is treated as theirs.
-                    let settled = entry.is_none_or(|entry| entry.label != segment.speaker) || segment.speaker.as_deref().is_some_and(|speaker| voices.confirmed(speaker));
+                    // A line that the person moved (its speaker is not what the writer wrote) keeps its voice. A line the
+                    // writer does not know is treated as theirs. A confirmed name belongs to a voice, not to each line.
+                    let settled = entry.is_none_or(|entry| entry.label != segment.speaker);
                     repass::Live { id: segment.id, start_ms: segment.start_ms, end_ms: segment.end_ms, channel, speaker, settled, words: words(&segment.text).len() }
                 })
                 .collect();
@@ -874,7 +888,13 @@ impl Transcription {
         speakers.sort_unstable();
         speakers.dedup();
         let heard_to = refresh.turns.iter().map(|turn| turn.end_ms).max().unwrap_or(0);
+        let naming = self.naming.lock().unwrap().clone();
+        let confirmed = naming.as_ref().map(|naming| naming.confirmed(meeting)).unwrap_or_default();
+        // A deliberate merge may have left both old ids in the writer's ledger.
+        let alias = |voice: &str| naming.as_ref().map_or_else(|| voice.to_owned(), |naming| naming.alias(meeting, voice));
+        ledger.vouch(&confirmed);
         let mut weights: Vec<(u32, String, u64)> = Vec::new();
+        let mut spoke: HashMap<u32, u64> = HashMap::new();
         let mut covered: Vec<(u64, u32)> = Vec::new();
         for (id, written) in &ledger.written {
             let Some(span) = written.others.filter(|_| written.label.as_deref() != Some(YOU)) else { continue };
@@ -887,32 +907,52 @@ impl Transcription {
                 continue;
             };
             covered.push((*id, speaker));
-            if let Some(label) = &written.label {
-                let ms = span.1.saturating_sub(span.0).max(1);
-                match weights.iter_mut().find(|(s, l, _)| *s == speaker && l == label) {
+            let ms = span.1.saturating_sub(span.0).max(1);
+            *spoke.entry(speaker).or_default() += ms;
+            // A line that the app gave to a voice after the person named it says nothing of who that person is: were it to
+            // count, one mistake would bring the next, until everyone spoke as the one with a name.
+            let vote = match &written.vouched {
+                Some(voice) if confirmed.contains(voice) => Some(alias(voice)),
+                _ => written.label.clone().filter(|label| !confirmed.contains(label)),
+            };
+            if let Some(voice) = vote {
+                match weights.iter_mut().find(|(s, v, _)| *s == speaker && *v == voice) {
                     Some(entry) => entry.2 += ms,
-                    None => weights.push((speaker, label.clone(), ms)),
+                    None => weights.push((speaker, voice, ms)),
                 }
             }
         }
-        let naming = self.naming.lock().unwrap().clone();
-        if let Some(naming) = &naming {
-            ledger.book.confirmed = naming.confirmed(meeting);
-        }
-        // A single confirmed identity outweighs an anonymous majority. A cluster spanning different
-        // confirmed people cannot safely lend either name to new phrases.
-        let mut anchors: HashMap<u32, HashSet<String>> = HashMap::new();
-        for (speaker, voice, _) in &mut weights {
-            if ledger.book.confirmed.contains(voice) {
-                // A deliberate merge may have left both old ids in the writer's ledger.
-                if let Some(naming) = &naming {
-                    *voice = naming.alias(meeting, voice);
-                }
-                anchors.entry(*speaker).or_default().insert(voice.clone());
+        let known: HashSet<String> = confirmed.iter().map(|voice| alias(voice)).collect();
+        // Each confirmed person is the speaker who says most of what they were heard to say, over any voice with no name.
+        let mut home: HashMap<&str, (u32, u64)> = HashMap::new();
+        for (speaker, voice, ms) in weights.iter().filter(|(_, voice, _)| known.contains(voice)) {
+            let best = home.entry(voice).or_insert((*speaker, *ms));
+            if (*ms, std::cmp::Reverse(*speaker)) > (best.1, std::cmp::Reverse(best.0)) {
+                *best = (*speaker, *ms);
             }
         }
-        weights.retain(|(speaker, voice, _)| anchors.get(speaker).is_none_or(|ids| ids.len() == 1 && ids.contains(voice)));
-        ledger.voices = speakers::assign(&speakers, &weights).into_iter().collect();
+        let mut people: HashMap<u32, usize> = HashMap::new();
+        for (speaker, _) in home.values() {
+            *people.entry(*speaker).or_default() += 1;
+        }
+        // A speaker who is two confirmed people cannot lend either name, and cannot tell their lines apart.
+        ledger.torn = people.iter().filter(|(_, people)| **people > 1).map(|(speaker, _)| *speaker).collect();
+        let pairs: Vec<(u32, String, u64)> = weights
+            .iter()
+            .filter(|(speaker, voice, _)| match home.get(voice.as_str()) {
+                Some((home, _)) => home == speaker && !ledger.torn.contains(speaker),
+                None => !people.contains_key(speaker),
+            })
+            .cloned()
+            .collect();
+        ledger.voices = speakers::assign(&speakers, &pairs).into_iter().collect();
+        // One person whom the diarization heard as two: the other one is them too when most of it is what they said.
+        for (speaker, voice, ms) in weights.iter().filter(|(speaker, voice, _)| known.contains(voice) && !people.contains_key(speaker)) {
+            if ms * 2 > spoke[speaker] {
+                ledger.voices.insert(*speaker, Some(voice.clone()));
+            }
+        }
+        ledger.book.confirmed = confirmed;
         ledger.diarized = true;
         ledger.generation = refresh.generation;
         // The diarization has looked at all of the audio: a provisional voice is now a speaker (it was a speaker's voice
@@ -922,15 +962,20 @@ impl Transcription {
         // In the order of the meeting, so a new voice gets the next number where it first speaks.
         covered.sort_unstable();
         for (id, speaker) in covered {
+            let named = ledger.written[&id].label.as_ref().is_some_and(|label| ledger.book.confirmed.contains(label));
+            if named && ledger.torn.contains(&speaker) {
+                continue;
+            }
             if let Some(voice) = ledger.voice_of(speaker) {
                 targets.insert(id, voice);
             }
         }
-        let written = &ledger.written;
-        let changed = self.vault.relabel_speakers(meeting, |segment| {
+        let (written, confirmed) = (&ledger.written, &ledger.book.confirmed);
+        let changed = self.vault.relabel_speakers(meeting, |segment, named| {
             let entry = written.get(&segment.id)?;
-            // Only what this pass wrote: a segment whose speaker the person changed is theirs.
-            if segment.speaker != entry.label {
+            // Only what this pass wrote: a segment whose speaker the person changed is theirs. A name given since this pass
+            // began waits for the next one, which knows it.
+            if segment.speaker != entry.label || (named && !segment.speaker.as_ref().is_some_and(|speaker| confirmed.contains(speaker))) {
                 return None;
             }
             targets.get(&segment.id).cloned()
@@ -1083,8 +1128,8 @@ impl Transcription {
         // Reassign only the writer's own phrases. A manual correction always wins.
         let merges = ledger.book.take_merges();
         if !merges.is_empty() {
-            let changed = self.vault.relabel_speakers(meeting, |segment| {
-                if segment.speaker != ledger.written.get(&segment.id)?.label {
+            let changed = self.vault.relabel_speakers(meeting, |segment, named| {
+                if named || segment.speaker != ledger.written.get(&segment.id)?.label {
                     return None;
                 }
                 let speaker = segment.speaker.as_deref()?;
@@ -1118,10 +1163,10 @@ impl Transcription {
         }
         let done = ledger.book.finish();
         let written = &ledger.written;
-        let changed = self.vault.relabel_speakers(meeting, |segment| {
+        let changed = self.vault.relabel_speakers(meeting, |segment, named| {
             let entry = written.get(&segment.id)?;
             // Only what this pass wrote: a segment whose speaker the person changed is theirs.
-            if segment.speaker != entry.label {
+            if named || segment.speaker != entry.label {
                 return None;
             }
             let live = entry.live.as_deref()?;
@@ -1141,7 +1186,7 @@ struct Rereader<'a> {
     audio: &'a audio::Audio,
     session: Option<Box<dyn Listening>>,
     pacing: Pacing,
-    heard: Vec<repass::Heard>,
+    heard: Vec<(Speaker, Phrase)>,
     failed: Option<Code>,
 }
 
@@ -1186,9 +1231,17 @@ impl Rereader<'_> {
                 if self.pacing.heard(length, started.elapsed().as_millis() as u64) {
                     diagnostics::note(format_args!("repass beam={} (stepped down)", self.pacing.beam));
                 }
-                self.heard.extend(answer.phrases.into_iter().map(|phrase| {
-                    let start = phrase.start_ms.min(length);
-                    repass::Heard { channel: channel(speaker), start_ms: window.start_ms + start, end_ms: window.start_ms + phrase.end_ms.clamp(start, length), text: phrase.text, diarized: None }
+                // On the clock of the meeting.
+                let place = |start: u64, end: u64| {
+                    let start = start.min(length);
+                    (window.start_ms + start, window.start_ms + end.clamp(start, length))
+                };
+                self.heard.extend(answer.phrases.into_iter().map(|mut phrase| {
+                    (phrase.start_ms, phrase.end_ms) = place(phrase.start_ms, phrase.end_ms);
+                    for word in &mut phrase.words {
+                        (word.start_ms, word.end_ms) = place(word.start_ms, word.end_ms);
+                    }
+                    (speaker, phrase)
                 }));
             }
             Err(code) => self.failed = Some(code),
@@ -1257,6 +1310,10 @@ struct Ledger {
     generation: u64,
     /// The voice of the meeting of each speaker of that diarization; None for a speaker that has none yet.
     voices: HashMap<u32, Option<String>>,
+    /// The speakers of that diarization who are two confirmed people at once.
+    torn: HashSet<u32>,
+    /// The voices whose confirmed name the ledger has seen (`vouch`).
+    named: HashSet<String>,
     /// The voice that spoke last in the meeting channel, once it is diarized.
     last_others: Option<String>,
     /// Voices that sound like no speaker of the diarization, since it last ran. Each has an id of its own, and the next
@@ -1286,6 +1343,8 @@ struct Written {
     live: Option<String>,
     observation: Option<usize>,
     label: Option<String>,
+    /// The voice that it spoke as when the person confirmed the name of that voice (`Ledger::vouch`).
+    vouched: Option<String>,
     /// For a phrase of the meeting channel: when it was said, on the meeting clock.
     others: Option<(u64, u64)>,
     /// How the voice of the phrase sounds (unit), for the voiceprints.
@@ -1342,6 +1401,24 @@ impl Ledger {
             return self.last_others.clone();
         }
         self.book.last().map(|index| self.book.id(self.book.resolve(index)).to_owned())
+    }
+
+    /// The voices that the person has named by now. The writer asks before it writes each line, so that `vouch` sees the lines
+    /// that the person had read and none that came after the yes.
+    fn confirm(&mut self, confirmed: HashSet<String>) {
+        self.vouch(&confirmed);
+        self.book.confirmed = confirmed;
+    }
+
+    /// The person confirmed who a voice is, having read its lines: from then on those lines say how to find that person in
+    /// each new diarization. The lines that the app gives to the voice later do not.
+    fn vouch(&mut self, confirmed: &HashSet<String>) {
+        for written in self.written.values_mut() {
+            if let Some(label) = written.label.as_ref().filter(|label| confirmed.contains(*label) && !self.named.contains(*label)) {
+                written.vouched = Some(label.clone());
+            }
+        }
+        self.named.clone_from(confirmed);
     }
 
     /// The voice of the meeting of a speaker of the last diarization. A speaker that had none gets a new one.
@@ -1443,7 +1520,7 @@ impl Ledger {
         (voice, false)
     }
 
-    /// The segments of one chunk. A phrase is the same text as the one before it in the chunk only when the model looped.
+    /// The segments of one chunk. A phrase is the same text as the one before it in the chunk, in the same voice, only when the model looped.
     /// A phrase that is too short to read on a line of its own joins the next phrase of its speaker, inside the chunk, or
     /// waits at the end of it for the next chunk (`release` and `flush` let it go).
     #[cfg(test)]
@@ -1493,11 +1570,14 @@ impl Ledger {
             }
         }
         let mut drafts: Vec<Draft> = Vec::new();
+        let mut last_voice = None;
         for (at, phrase) in heard.phrases.into_iter().enumerate() {
             let text = phrase.text.trim().to_owned();
-            if text.is_empty() || drafts.last().is_some_and(|last| last.text == text) {
+            // Two people may say the same words one after the other ("Hola." "Hola."): only one voice repeats as a loop does.
+            if text.is_empty() || (phrase.voice == last_voice && drafts.last().is_some_and(|last| last.text == text)) {
                 continue;
             }
+            last_voice = phrase.voice;
             let pick = phrase.voice.and_then(|id| local.get(&id).copied().flatten());
             let sound = phrase.voice.and_then(|id| sounds.get(&id).cloned());
             let mut tentative = false;
@@ -1598,7 +1678,7 @@ impl Ledger {
             .map(|draft| {
                 self.next_id += 1;
                 let others = draft.others.then_some((draft.start_ms, draft.end_ms));
-                self.written.insert(self.next_id, Written { live: draft.live, observation: draft.observation, label: draft.speaker.clone(), others, print: draft.print });
+                self.written.insert(self.next_id, Written { live: draft.live, observation: draft.observation, label: draft.speaker.clone(), vouched: None, others, print: draft.print });
                 Segment { id: self.next_id, start_ms: draft.start_ms, end_ms: draft.end_ms, speaker: draft.speaker, text: draft.text, tentative: draft.tentative, model: draft.model.map(str::to_owned) }
             })
             .collect()
@@ -1735,6 +1815,8 @@ mod tests;
 pub(crate) mod real_tests;
 #[cfg(all(test, unix))]
 mod speech_bench;
+#[cfg(all(test, target_os = "macos"))]
+mod voice_bench;
 #[cfg(all(test, unix))]
 #[path = "cohere_tests.rs"]
 mod cohere_real_tests;

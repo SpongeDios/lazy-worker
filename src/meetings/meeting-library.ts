@@ -233,7 +233,6 @@ export function mountLibrary(host: Host) {
 
   function leaf(item: MeetingItem): HTMLElement {
     const button = h("button", { type: "button", class: "lib-leaf", role: "treeitem", "data-leaf": item.id }, icon("file-text"), h("span", { class: "lib-name" }, meetingTitle(item, t)));
-    if (item.suggestedTitle) button.append(h("span", { class: "lib-suggested", "data-tip": t("libTitleSuggested"), "aria-hidden": "true" }, icon("sparkles")));
     button.title = meetingTitle(item, t);
     button.addEventListener("click", () => openMeeting(item.id));
     if (editable) dragger(button, { kind: "meeting", id: item.id }, item.title);
@@ -1015,7 +1014,6 @@ export function mountLibrary(host: Host) {
       h("span", { class: "lib-table-title" },
         icon(item.seconds > 0 ? "file-audio" : "file-text"), h("span", { class: "lib-name", title }, title),
         (host.remote ? item.favorite : isMeetingFavorite(item.id)) && mark("star", t("libFavoriteMeetings"), "lib-favorite-star"),
-        Boolean(item.suggestedTitle) && mark("sparkles", t("libTitleSuggested"), "lib-suggested"),
         item.waiting && mark("circle", waiting, "lib-table-pending")),
       h("span", {}, folder ? h("span", { class: "lib-folder-tag", style: `--folder-color: ${tagColor(folder.id)}`, title: folder.name }, folder.name) : h("span", { class: "lib-inbox-tag" }, icon("inbox"), h("span", { class: "lib-name" }, t("libInbox")))),
       h("span", {}, formatRecent(item.startedAt, host.language(), { today: t("homeToday"), yesterday: t("homeYesterday") })),

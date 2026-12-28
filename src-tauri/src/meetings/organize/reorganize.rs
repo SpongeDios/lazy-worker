@@ -1,9 +1,9 @@
 //! "Reorganizar": the app arranges the whole library into folders by a policy, the person adjusts the proposal and approves it
-//! as one step (`Vault::apply_reorganization`), and one step takes it back. It never changes a title (it may propose one).
+//! as one step (`Vault::apply_reorganization`), and one step takes it back. It never changes a title that the person typed or kept.
 //!
 //! The work is split so that it scales and repeats:
 //! - **Types first (calls, one per meeting, only when needed):** a meeting with no type gets the classification of the end of a
-//!   meeting (`classify`): type, tags and a title that waits as a suggestion, never over what the person set. At most
+//!   meeting (`classify`): type, tags and a title (`Meta::take_title`), never over what the person set. At most
 //!   `MAX_CLASSIFY`, newest first; the proposal shows them (`Proposal::classified`) and applying and Undo take them with the folders.
 //! - **A (code):** the library becomes aggregates whose size does not grow with it: the folders with what they hold, the
 //!   recurring series, the types and the top tags, each sorted, so one library always gives one prompt (`Aggregates`).
@@ -119,7 +119,7 @@ pub struct Classified {
     pub kind: Option<String>,
     /// The tags it gets besides the ones it has.
     pub tags: Vec<String>,
-    /// A title of the content, only while the title is the recorder's: it waits as a suggestion and is never applied.
+    /// A title of the content, only while the person has neither typed nor kept one (`Meta::take_title`).
     pub title: Option<String>,
 }
 

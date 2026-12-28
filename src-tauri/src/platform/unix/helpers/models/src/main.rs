@@ -25,7 +25,7 @@ mod parakeet;
 mod words;
 
 use meetings_wire::{
-    check_answer, decode_pixels, decode_request, language::Guard, no_speech, read_frame, write_answer, Answer, Heard, Language, Phrase, Request, Tuning, Voice,
+    check_answer, decode_pixels, decode_request, language::Guard, no_speech, read_frame, speaking, write_answer, Answer, Heard, Language, Phrase, Request, Tuning, Voice, Word,
     FIRST_MODEL_FD, LOGPROB_THRESHOLD, NO_SPEECH_THRESHOLD, PARAKEET_MODE, PIXELS, REQUEST, SAMPLE_RATE,
 };
 #[cfg(target_os = "macos")]
@@ -257,6 +257,9 @@ fn decode_with(state: &mut WhisperState, eot: i32, language: &'static str, sampl
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
+    // When each word was said (whisper.cpp's own estimate: the exact one, DTW, does not run with flash attention), so a phrase
+    // that two people say can be cut between them. It is measured after the text is decided and never changes it.
+    params.set_token_timestamps(!quick);
     // Only with words to give: whisper-rs keeps what it is given for the life of the program.
     if !prompt.is_empty() && !prompt.contains('\0') {
         params.set_initial_prompt(prompt);
@@ -278,9 +281,19 @@ fn decode_with(state: &mut WhisperState, eot: i32, language: &'static str, sampl
             text,
             language: Some(language.to_owned()),
             voice: None,
+            words: if quick { Vec::new() } else { timed(&segment, eot) },
         });
     }
     Ok(phrases)
+}
+
+/// The words of a segment and when each was said. The special tokens are not words.
+fn timed(segment: &whisper_rs::WhisperSegment<'_>, eot: i32) -> Vec<Word> {
+    let ms = |time: i64| time.max(0) as u64 * 10;
+    words::join((0..segment.n_tokens()).filter_map(|index| segment.get_token(index)).filter(|token| token.token_id() < eot).filter_map(|token| {
+        let data = token.token_data();
+        Some((token.to_bytes().ok()?.to_vec(), ms(data.t0), ms(data.t1)))
+    }))
 }
 
 /// The average log probability of the words of a segment (its tokens before the special ones), as the reference averages
@@ -334,17 +347,23 @@ enum Transcript {
 
 impl Transcript {
     fn phrases(self, samples: usize, duration: Option<u64>, turns: &[OfflineSpeakerDiarizationSegment]) -> Vec<Phrase> {
-        let speaker = |start, end| voice_of(turns, start, end);
+        let speaker = |start, end, before| voice_of(turns, start, end, before);
         match self {
-            Self::Whisper(mut phrases) => {
-                for phrase in &mut phrases {
+            Self::Whisper(phrases) => phrases
+                .into_iter()
+                .flat_map(|mut phrase| {
                     if let Some(duration) = duration {
                         phrase.end_ms = phrase.end_ms.min(duration.max(phrase.start_ms));
                     }
-                    phrase.voice = speaker(phrase.start_ms, phrase.end_ms);
-                }
-                phrases
-            }
+                    // Whisper cuts its text into phrases well, so only a change of voice cuts one more.
+                    let (start, end) = (phrase.start_ms, phrase.end_ms);
+                    for word in &mut phrase.words {
+                        word.start_ms = word.start_ms.clamp(start, end);
+                        word.end_ms = word.end_ms.clamp(word.start_ms, end);
+                    }
+                    phrase.split(None, speaker)
+                })
+                .collect(),
             Self::Worded(recognition, language) => recognition.phrases(language.as_deref(), samples, (VAD_MIN_SILENCE * 1000.0) as u64, speaker),
         }
     }
@@ -440,6 +459,10 @@ fn provisional(engine: &mut Engine, language: Language, samples: Vec<f32>, promp
     for phrase in &mut phrases {
         phrase.start_ms += offset_ms;
         phrase.end_ms += offset_ms;
+        for word in &mut phrase.words {
+            word.start_ms += offset_ms;
+            word.end_ms += offset_ms;
+        }
     }
     Ok(Heard { phrases, voices: Vec::new() })
 }
@@ -451,19 +474,23 @@ fn embed(embedder: &SpeakerEmbeddingExtractor, audio: &[f32]) -> Vec<f32> {
     if embedder.is_ready(&stream) { embedder.compute(&stream).unwrap_or_default() } else { Vec::new() }
 }
 
-/// The voice that speaks most while a phrase is said, or the nearest one when none does.
-fn voice_of(turns: &[OfflineSpeakerDiarizationSegment], start_ms: u64, end_ms: u64) -> Option<u32> {
+/// The voice that speaks most while a word or a phrase is said, given who spoke the word before (`speaking`), or the nearest
+/// one when nobody does.
+fn voice_of(turns: &[OfflineSpeakerDiarizationSegment], start_ms: u64, end_ms: u64, before: Option<u32>) -> Option<u32> {
+    let ms = |seconds: f32| (seconds.max(0.0) * 1000.0) as u64;
+    if let Some(voice) = speaking(turns.iter().map(|turn| (ms(turn.start), ms(turn.end), turn.speaker as u32)), start_ms, end_ms, before) {
+        return Some(voice);
+    }
     let (start, end) = (start_ms as f32 / 1000.0, end_ms as f32 / 1000.0);
     let middle = (start + end) / 2.0;
     turns
         .iter()
         .map(|turn| {
-            let overlap = (end.min(turn.end) - start.max(turn.start)).max(0.0);
             let distance = if middle < turn.start { turn.start - middle } else { (middle - turn.end).max(0.0) };
-            (turn, overlap, distance)
+            (turn, distance)
         })
-        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.2.total_cmp(&a.2)))
-        .map(|(turn, _, _)| turn.speaker as u32)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(turn, _)| turn.speaker as u32)
 }
 
 /// The speech of a chunk: from the first stretch that the VAD finds to the last, with a little around them, and everything
@@ -559,6 +586,10 @@ fn handle(engine: &mut Engine, language: Language, voices: bool, samples: Vec<f3
     for phrase in &mut phrases {
         phrase.start_ms += offset_ms;
         phrase.end_ms += offset_ms;
+        for word in &mut phrase.words {
+            word.start_ms += offset_ms;
+            word.end_ms += offset_ms;
+        }
     }
     Ok(Heard { phrases, voices })
 }

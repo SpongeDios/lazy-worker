@@ -204,6 +204,10 @@ fn set_notice(app: &AppHandle, at: Option<Instant>) {
     }
     if changed {
         let _ = app.emit_to("main", "available-update-changed", ());
+        // The restart waits again, so the bell no longer says that it comes.
+        if at.is_none() {
+            crate::inbox::end(app, "notifyAutoUpdate", |_| true);
+        }
     }
 }
 
@@ -246,7 +250,7 @@ fn auto_turn(app: &AppHandle, auto: &mut Auto, now: Instant) {
                             live: false,
                         },
                         crate::inbox::Alert::Yes,
-                        crate::inbox::Repeat::Allow,
+                        crate::inbox::Repeat::Replace,
                     );
                 }
             }

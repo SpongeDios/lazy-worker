@@ -59,10 +59,13 @@ pub struct Item {
     pub unnamed: u32,
     /// The pending items of the meeting: the dashboard lists the open ones.
     pub tasks: Vec<Task>,
-    /// A title that the summary made from the content, while the title is still the recorder's. It waits for a yes.
+    /// The name of the call window, while the title is still the recorder's. It waits for a yes.
     pub suggested_title: Option<String>,
     /// The title is still the recorder's (program and time): the view names the meeting by its program instead.
     pub title_auto: bool,
+    /// The title is one that the AI gave, and the person has not said yes to it yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub title_suggested: bool,
     /// The type of the meeting: a key of the list of types (`organize::kinds`). Exactly one, or none yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -155,6 +158,8 @@ pub struct Change {
     pub favorite: Option<bool>,
     pub cover: Option<bool>,
     pub title: Option<String>,
+    /// The person closed the meeting with this suggested title in front of them, so it stands. Another one stays suggested.
+    pub seen_title: Option<String>,
     pub folder: Option<String>,
     pub tags: Option<Vec<String>>,
     pub people: Option<Vec<String>>,
@@ -188,8 +193,9 @@ pub struct MarkLine {
 impl Change {
     /// What the floating window of a recording may change: the title it proposes, or a marked line, and nothing else.
     pub fn is_live(&self) -> bool {
-        let Self { title, favorite, cover, folder, tags, people, notes, expected_notes, summary_doc, tasks, reset_summary, mark, losses_seen, kind } = self;
+        let Self { title, seen_title, favorite, cover, folder, tags, people, notes, expected_notes, summary_doc, tasks, reset_summary, mark, losses_seen, kind } = self;
         (title.is_some() || mark.is_some())
+            && seen_title.is_none()
             && favorite.is_none()
             && cover.is_none()
             && folder.is_none()
@@ -208,6 +214,7 @@ impl Change {
     pub fn validate(&self) -> Result<(), &'static str> {
         let line = |text: &str| text.len() <= 500 && !text.chars().any(char::is_control);
         let ok = self.title.as_deref().is_none_or(line)
+            && self.seen_title.as_deref().is_none_or(line)
             && self.folder.as_deref().is_none_or(|folder| folder.is_empty() || valid_id(folder))
             && self.kind.as_deref().is_none_or(|kind| kind.is_empty() || valid_id(kind))
             && self.tags.as_ref().is_none_or(|tags| tags.len() <= 50 && tags.iter().all(|tag| !tag.is_empty() && line(tag)))

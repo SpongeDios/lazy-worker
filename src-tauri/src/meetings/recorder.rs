@@ -309,6 +309,7 @@ impl Active {
             browser: self.app.is_some_and(|app| app.browser),
             suggested_title: None,
             title: None,
+            title_suggested: false,
             speech_model: None,
         }
     }
@@ -513,9 +514,11 @@ impl Recorder {
 
     /// A probe opens no audio inputs. The helper reports programs, never the contents of their windows.
     pub fn sources(self: &Arc<Self>) -> Vec<MeetingSource> {
-        let sources = self.with_sources(std::convert::identity);
-        self.shared.lock().unwrap().keep_until = Some(Instant::now() + KEEP);
-        sources
+        self.with_sources(|sources| {
+            // While the probe still counts: a thread that saw neither would end between the two.
+            self.shared.lock().unwrap().keep_until = Some(Instant::now() + KEEP);
+            sources
+        })
     }
 
     /// Keep the verified helper session alive through the vault prompt and the capture command.

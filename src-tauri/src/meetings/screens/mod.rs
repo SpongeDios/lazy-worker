@@ -30,7 +30,9 @@ pub mod rule;
 
 use super::{
     diagnostics,
+    export::Language,
     naming::Naming,
+    organize::organizer::Speaking,
     recorder::{Recorder, Watching, OFFERED},
     settings::Settings,
     vault::{PictureInfo, Vault},
@@ -167,6 +169,8 @@ pub struct Screens {
     naming: Arc<Naming>,
     settings: Mutex<Reading>,
     events: Mutex<Events>,
+    /// The language of the app, for the date of a title.
+    language: Mutex<Speaking>,
     warn: Mutex<Warn>,
     models: Mutex<Models>,
     eyes: Mutex<Option<Eyes>>,
@@ -323,6 +327,7 @@ impl Screens {
             naming,
             settings: Mutex::new(Arc::new(Settings::default)),
             events: Mutex::new(Arc::new(|_| {})),
+            language: Mutex::new(Arc::new(|| Language::En)),
             warn: Mutex::new(Arc::new(|_| {})),
             models: Mutex::new(Arc::new(|| Ok(None))),
             eyes: Mutex::default(),
@@ -350,6 +355,10 @@ impl Screens {
     #[cfg(test)]
     pub fn set_again_after(&self, after: Duration) {
         *self.again_after.lock().unwrap() = after;
+    }
+
+    pub fn set_language(&self, language: Speaking) {
+        *self.language.lock().unwrap() = language;
     }
 
     pub fn set_events(&self, events: Events) {
@@ -643,7 +652,7 @@ impl Screens {
             Message::Event(ScreenEvent::Call { open, title, windows }) => {
                 self.recorder.call_window(&current.meeting, open, windows);
                 if let Some(title) = title.filter(|_| !current.names_only) {
-                    if self.vault.name_from_window(&current.meeting, &title).unwrap_or(false) {
+                    if self.vault.name_from_window(&current.meeting, &title, (self.language.lock().unwrap().clone())()).unwrap_or(false) {
                         self.recorder.host().changed();
                     }
                 }

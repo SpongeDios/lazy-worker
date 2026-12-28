@@ -27,6 +27,8 @@ export type PeopleData = {
   tentative?: ReadonlySet<string>;
   /** The voices that a known voice of an earlier meeting named: the name is there, but it still waits for a yes. */
   pending?: ReadonlySet<string>;
+  /** The n of "Persona n" of each voice (`personNumbers`). */
+  numbers?: ReadonlyMap<string, number>;
 };
 
 export type PeopleHost = {
@@ -57,7 +59,7 @@ export function createPeople(host: PeopleHost) {
   /** The name to show: the confirmed one, else the one that waits for a yes, else "Persona n". */
   const label = (voice: string): string => {
     const own = canon(voice);
-    return proposal(own) ?? speakerName(own, t, data.names);
+    return proposal(own) ?? speakerName(own, t, data.names, data.numbers);
   };
   const note = (voice: string, pressable = host.open !== undefined): string => {
     const now = state(voice);

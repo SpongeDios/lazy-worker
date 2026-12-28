@@ -1,7 +1,7 @@
 /**
  * A tip (`data-tip`, drawn by `::after` in `layout.css`) is for hover and keyboard focus. A press or an Enter or Space on its
- * control hides it, and it stays hidden until the pointer leaves or the focus moves on, so a tip never covers the menu or
- * panel that the click opened. `style.css` also hides a tip while its control (or one inside it) is `aria-expanded="true"`.
+ * control hides it until the pointer comes back over it or the focus comes back to it: a control that was pressed keeps the
+ * focus, and that alone never shows its tip again. So a tip never covers the menu or panel that the click opened. `style.css` also hides a tip while its control (or one inside it) is `aria-expanded="true"`.
  */
 const OFF = "data-tip-off";
 const FIT = "data-tip-fit";
@@ -108,9 +108,13 @@ function hide(event: Event): void {
   tipOf(event.target)?.setAttribute(OFF, "");
 }
 
+/** The control may show its tip again: the pointer or the focus crossed its edge, and what stays on it is not the press. */
 function show(event: FocusEvent | PointerEvent): void {
   const tip = tipOf(event.target);
-  if (tip?.hasAttribute(OFF) && !tip.contains(event.relatedTarget as Node | null)) tip.removeAttribute(OFF);
+  if (!tip?.hasAttribute(OFF) || tip.contains(event.relatedTarget as Node | null)) return;
+  if (event.type === "pointerout" && tip.contains(document.activeElement)) return;
+  if (event.type === "focusout" && tip.matches(":hover")) return;
+  tip.removeAttribute(OFF);
 }
 
 document.addEventListener("pointerover", place, true);
@@ -119,6 +123,6 @@ document.addEventListener("pointerdown", hide, true);
 document.addEventListener("keydown", event => {
   if (event.key === "Enter" || event.key === " ") hide(event);
 }, true);
-// The tip comes back when the pointer leaves the element, or the focus leaves it.
+document.addEventListener("pointerover", show, true);
 document.addEventListener("pointerout", show, true);
 document.addEventListener("focusout", show, true);

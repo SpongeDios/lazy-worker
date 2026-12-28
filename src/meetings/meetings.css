@@ -407,6 +407,9 @@
 
 .live-back { justify-self: start; align-self: flex-start; margin-bottom: 14px; }
 .meeting-live-paper { padding-top: 23px; container: live-meeting / inline-size; }
+.live-title-line { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.live-title-line > .meeting-page-title { flex: 1 1 auto; min-width: 0; }
+.live-title-line > .suggest-mark { flex: none; }
 .meeting-live-title-input {
   display: block; width: 100%; min-width: 0; padding: 0; color: inherit; background: transparent; border: 0;
   font: inherit; letter-spacing: inherit; text-overflow: ellipsis;
@@ -788,7 +791,6 @@
 .meetings-models-page > .meetings-settings-title { margin: 0; }
 .meetings-models-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-s) var(--space-m); }
 .meetings-models-bar > .meetings-models-jobs { width: auto; }
-.meetings-models-actions { display: flex; align-items: center; gap: var(--space-s); margin-inline-start: auto; }
 .meetings-models-undo { width: 32px; height: 32px; }
 .meetings-models-service { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--glass); }
 .meetings-models-logo { display: grid; place-items: center; width: 38px; height: 38px; border: 1px solid var(--hairline); border-radius: var(--radius-m); background: var(--panel); }

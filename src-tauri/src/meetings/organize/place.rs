@@ -24,6 +24,8 @@ pub struct Verdict {
     pub kind: Option<String>,
     pub tags: Vec<String>,
     pub title: Option<String>,
+    /// The person asked for the rest only: the meeting keeps the title it has.
+    pub keep_title: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,19 +66,30 @@ pub fn find_path(folders: &[Folder], path: &[String]) -> Option<String> {
 }
 
 /// The title that the app proposes while the title is still the recorder's: the call name, refined or dated, or the title of
-/// the content when the call name says nothing.
+/// the content when the call name says nothing. A meeting that comes back takes its date in every case, so two of them never
+/// wait under one name.
 pub fn title(window: Option<&str>, content: Option<&str>, recurring: bool, started_at: u64, language: Language) -> Option<String> {
     let content = content.and_then(|text| one_line(text, 80));
     let window = window.and_then(|text| one_line(text, 80)).filter(|text| !super::is_generic(text));
-    let Some(window) = window else { return content };
+    // The date stays whole when the name is long.
+    let dated = |name: &str| Some(format!("{} · {}", one_line(name, 70)?, short_moment(started_at, language)));
+    let Some(window) = window else { return if recurring { content.and_then(|content| dated(&content)) } else { content } };
     if recurring {
-        // The date stays whole when the call name is long.
-        return Some(format!("{} · {}", one_line(&window, 70)?, short_moment(started_at, language)));
+        return dated(&window);
     }
     match content {
         Some(content) if !normalize(&content).contains(&normalize(&window)) => one_line(&format!("{window}: {content}"), 90),
         _ => Some(window),
     }
+}
+
+/// Whether a call name is that of a meeting that comes back: the library has another of its series, a type was learned for it,
+/// or the name says a ritual ("Sprint planning", "Daily Norte"). It needs no classifier, so it holds while the call runs.
+pub fn comes_back(window: &str, org: &Organization, others: &[(String, Meta)]) -> bool {
+    let known = series_key(window).is_some_and(|key| others.iter().any(|(_, other)| same_series(other, &key)) || org.series.get(&key).is_some_and(|learned| learned.kind.is_some()));
+    let name = normalize(window);
+    let says = |word: &str| !word.is_empty() && format!(" {name} ").contains(&format!(" {word} "));
+    known || org.kinds().iter().filter(|kind| kind.group.as_deref() == Some(kinds::RITUALS)).any(|kind| [&kind.key, &kind.en, &kind.es].into_iter().flat_map(|name| name.split('/')).any(|word| says(&normalize(word))))
 }
 
 /// The folder for a meeting: what its series learned, a folder whose rule names its type, or a folder that groups something
@@ -143,6 +156,6 @@ pub fn decide(ctx: &Context, verdict: &Verdict) -> Decision {
     let recurring = series.as_deref().is_some_and(|key| ctx.others.iter().any(|(_, other)| same_series(other, key)) || ctx.org.series.get(key).is_some_and(|learned| learned.kind.is_some()));
     // A daily or a retrospective comes back even when this is the first one that was recorded.
     let recurring = recurring || kind.as_deref().and_then(|key| ctx.org.kind(key)).is_some_and(|kind| kind.group.as_deref() == Some(kinds::RITUALS));
-    let title = meta.title_auto.then(|| title(meta.window_title.as_deref(), verdict.title.as_deref(), recurring, meta.started_at, ctx.language)).flatten();
+    let title = (meta.title_open() && !verdict.keep_title).then(|| title(meta.window_title.as_deref(), verdict.title.as_deref(), recurring, meta.started_at, ctx.language)).flatten();
     Decision { kind, series, tags, placement, title }
 }

@@ -6,6 +6,7 @@ import { fill, h, icon, setAttribute, setText } from "../ui/dom";
 import { moreMenu } from "../ui/menus";
 import { fadeText } from "../ui/motion";
 import { actionButton, chip, tip } from "../ui/ui";
+import type { Message } from "../i18n/messages";
 import { formatClock, formatMoment, isToday } from "../ui/time";
 import type { DevicesContext } from "./device-context";
 import { type Row, type WarningItem } from "./device-context";
@@ -110,6 +111,7 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
       try {
         const granted = await desktop.grantFiles(controller.id, config.scope, config.folders, config.mode, minutes);
         store.granted(controller.id, id, granted.until, kind, again);
+        endNotice(controller.id);
         store.setLastFiles(config);
         store.setLastKind(id, kind);
       } catch (error) {
@@ -121,6 +123,7 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
       try {
         const granted = await desktop.grantShell(controller.id, minutes);
         if (granted) store.granted(controller.id, id, granted.until, kind, again);
+        endNotice(controller.id);
         store.setLastKind(id, kind);
       } catch (error) {
         host.fail(error);
@@ -141,6 +144,7 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
         store.setLastFiles(config);
         if (kind) store.setLastKind("files", kind);
         store.granted(controller.id, "files", minutes === null ? "untilOff" : Math.floor(Date.now() / 1000) + minutes * 60, kind, again);
+        endNotice(controller.id);
       },
       onCancel: () => {
         optimistic.delete(key);
@@ -225,6 +229,7 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
     const controller = controllerOf(peer);
     if (!controller) return;
     windowPeer = controller.id;
+    endNotice(controller.id);
     for (const id of sensitiveIds) windowRows[id].set(sensitiveState(controller, id));
     capabilityWindow.open(permissionsTarget(controller), from ?? levelButtons.get(peer) ?? ctx.allowButton, {
       onChange: level => setPermissions(controller, level).catch(() => undefined),
@@ -383,16 +388,26 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
   /**
    * Notes the grants the app holds now. A grant that is gone after its end ended by itself: the bell tells it once,
    * and its row says so until it is given again. A grant that went before its end was taken back, so it is forgotten.
+   * A device has one notice, which names every permission that ended and goes when one of them is given again.
    */
+  const noticeRoute = (peer: string) => `permissions:${peer}`;
+  const endNotice = (peer: string) => void desktop.dismissNotificationRoute(noticeRoute(peer), "info").catch(() => undefined);
   function trackGrants(controllers: Controller[]): void {
     const now = Date.now() / 1000;
     const known = new Set(controllers.map(({ id }) => id));
-    for (const peer of store.peers()) if (!known.has(peer)) store.forget(peer);
+    for (const peer of store.peers()) {
+      if (known.has(peer)) continue;
+      store.forget(peer);
+      endNotice(peer);
+    }
     let soonest: number | undefined;
     for (const controller of controllers) {
+      const ended: SensitiveId[] = [];
+      let news = false;
       for (const id of sensitiveIds) {
         const until = id === "shell" ? controller.shell?.until : controller.files?.until;
         if (until !== undefined) {
+          if (store.record(controller.id, id)?.told) endNotice(controller.id);
           store.seen(controller.id, id, until);
           if (typeof until === "number" && until > now) soonest = Math.min(soonest ?? until, until);
           continue;
@@ -403,12 +418,15 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
           store.forget(controller.id, id);
           continue;
         }
-        if (record.told || optimistic.has(`${controller.id}:${id}`)) continue;
+        if (optimistic.has(`${controller.id}:${id}`)) continue;
+        ended.push(id);
+        if (record.told) continue;
         store.told(controller.id, id);
-        void desktop.recordNotification("info", id === "shell" ? "shellExpiredNotice" : "filesExpiredNotice", {
-          device: controller.name, time: formatClock(record.end, host.language()),
-          detail: id === "shell" ? "shellExpiredDetail" : "filesExpiredDetail",
-        }, `permissions:${controller.id}:${id}`).catch(() => undefined);
+        news = true;
+      }
+      if (news) {
+        const detail: Message = ended.length > 1 ? "permissionsExpiredBoth" : ended[0] === "shell" ? "permissionsExpiredShell" : "permissionsExpiredFiles";
+        void desktop.recordNotification("info", "permissionsExpiredNotice", { device: controller.name, detail }, noticeRoute(controller.id)).catch(() => undefined);
       }
     }
     // The list reads again a moment after the next end, so a grant that ends goes off while the view shows it.

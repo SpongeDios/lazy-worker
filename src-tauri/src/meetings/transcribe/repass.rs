@@ -9,7 +9,9 @@
 //!
 //! - Speakers: the meeting channel takes the speaker of the final diarization of the whole channel (`Diarist::finish`, the
 //!   pass that labels the live lines when the recording stops), mapped to the voices of the meeting as the live lines were;
-//!   a line whose live line the person moved to another voice, or whose voice has a confirmed name, keeps that voice. The
+//!   a phrase that two people say is cut at the word where the speaker changes (WhisperX, `assign_word_speakers`), and a line
+//!   whose live line the person moved to another voice keeps that voice. A confirmed name does not hold a line: it belongs to
+//!   the voice, and the voice to the speaker who said what the person had read when they confirmed it (`apply`). The
 //!   microphone keeps the voice of its live line ("you", or someone else in the room). A line with no live line under it
 //!   takes the nearest one of its channel.
 //! - The live rules stay: a microphone line that repeats what the meeting said at that moment is its echo and goes, and a
@@ -35,7 +37,7 @@ pub struct Live {
     pub channel: usize,
     /// The voice that it speaks as now (merges resolved).
     pub speaker: Option<String>,
-    /// The person moved it to this voice, or the voice has a confirmed name: its voice stands.
+    /// The person moved it to this voice: it stands.
     pub settled: bool,
     pub words: usize,
 }

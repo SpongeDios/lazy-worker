@@ -226,7 +226,7 @@ mod tests {
     use crate::meetings::search::text::Kind;
 
     fn item(id: &str) -> Item {
-        Item { id: id.into(), title: id.into(), started_at: 0, seconds: 0, app: None, folder: None, tags: vec![], people: vec![], favorite: false, cover: None, waiting: false, unnamed: 0, suggested_title: None, title_auto: false, kind: None, series: None, suggested: None, organized: None, tasks: Vec::new() }
+        Item { id: id.into(), title: id.into(), started_at: 0, seconds: 0, app: None, folder: None, tags: vec![], people: vec![], favorite: false, cover: None, waiting: false, unnamed: 0, suggested_title: None, title_auto: false, title_suggested: false, kind: None, series: None, suggested: None, organized: None, tasks: Vec::new() }
     }
 
     fn docs(meeting: u64, title: &str, summary: &str, segments: &[(u64, &str)]) -> Arc<Docs> {

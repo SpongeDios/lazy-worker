@@ -604,6 +604,15 @@ impl Vault {
                     meta.transcribing = false;
                     meta.losses.push(Loss { start_ms: 0, end_ms: meta.seconds.saturating_mul(1000), reason: Reason::Interrupted });
                 }
+                // A release before `title_suggested` left the title of the AI waiting for a yes. A meeting with a summary takes
+                // it now, as one that is recorded today; the file changes with the next thing that the person does.
+                // The name that every call has stays waiting: it is no title.
+                let waits = meta.suggested_title.clone().filter(|title| meta.title_auto && !crate::meetings::organize::is_generic(title));
+                if let Some(title) = waits {
+                    if unlocked.container.read(meeting, &[records::SUMMARY]).is_ok_and(|found| !found.is_empty()) {
+                        meta.take_title(title);
+                    }
+                }
                 unlocked.index.insert(meeting, meta);
             }
         }
@@ -756,17 +765,23 @@ impl Vault {
         })
     }
 
-    /// Keeps the title that the summary made from the content as a proposal. It never changes the title, and it does
-    /// nothing once the person has accepted a title or typed one. Returns whether the proposal changed.
+    /// Names the meeting with the title that a summary made from the content, or with the name that its call window showed,
+    /// which is the meeting's own and goes first (`Meta::take_title`), unless it is one that every call has. Nothing once the title is the person's. Returns whether
+    /// the title changed.
     pub fn suggest_title(&self, id: &str, title: &str) -> Result<bool, Code> {
         let meeting = meeting_of(id)?;
         self.with(|unlocked| {
             let mut meta = unlocked.index.get(&meeting).ok_or(crate::meetings::NOT_FOUND)?.clone();
-            // The name that the call window showed is the meeting's own: a summary does not replace it.
-            if !meta.title_auto || meta.window_title.is_some() || meta.suggested_title.as_deref() == Some(title) || title == meta.title {
+            let title = match meta.window_title.as_deref().filter(|name| !crate::meetings::organize::is_generic(name)) {
+                Some(_) => match meta.suggested_title.clone() {
+                    Some(name) => name,
+                    None => return Ok(false),
+                },
+                None => title.to_owned(),
+            };
+            if !meta.take_title(title) {
                 return Ok(false);
             }
-            meta.suggested_title = Some(title.to_owned());
             unlocked.container.append(meeting, records::META, &records::encode(&meta))?;
             unlocked.index.insert(meeting, meta);
             Ok(true)
@@ -774,8 +789,9 @@ impl Vault {
     }
 
     /// Keeps the name of the meeting that its call window showed, and proposes it as the title while the title is the
-    /// recorder's own. Whether anything changed.
-    pub fn name_from_window(&self, id: &str, name: &str) -> Result<bool, Code> {
+    /// recorder's own, with its date when the meeting is one that comes back (`place::title`). It takes the place of a title
+    /// that the AI gave, unless it is one that every call has ("Meeting"). Whether anything changed.
+    pub fn name_from_window(&self, id: &str, name: &str, language: crate::meetings::export::Language) -> Result<bool, Code> {
         let meeting = meeting_of(id)?;
         self.with(|unlocked| {
             let mut meta = unlocked.index.get(&meeting).ok_or(crate::meetings::NOT_FOUND)?.clone();
@@ -783,8 +799,17 @@ impl Vault {
                 return Ok(false);
             }
             meta.window_title = Some(name.to_owned());
-            if meta.title_auto && name != meta.title {
-                meta.suggested_title = Some(name.to_owned());
+            if meta.title_open() && name != meta.title {
+                let others: Vec<(String, Meta)> = unlocked.index.iter().filter(|(other, _)| **other != meeting).map(|(other, meta)| (id_of(*other), meta.clone())).collect();
+                let recurring = crate::meetings::organize::place::comes_back(name, &unlocked.organization, &others);
+                let title = crate::meetings::organize::place::title(Some(name), None, recurring, meta.started_at, language).unwrap_or_else(|| name.to_owned());
+                if meta.title_suggested {
+                    if !crate::meetings::organize::is_generic(name) {
+                        meta.take_title(title);
+                    }
+                } else {
+                    meta.suggested_title = Some(title);
+                }
             }
             unlocked.container.append(meeting, records::META, &records::encode(&meta))?;
             unlocked.index.insert(meeting, meta);
@@ -799,18 +824,19 @@ impl Vault {
     }
 
     /// Compare and write under one vault lock. An automatic pass may arrive after a person moved a phrase,
-    /// confirmed its speaker or combined voices. Work only from the most recent sealed records.
-    pub fn relabel_speakers(&self, id: &str, change: impl Fn(&Segment) -> Option<String>) -> Result<Vec<Segment>, Code> {
-        self.relabel(id, true, change)
+    /// confirmed its speaker or combined voices. Work only from the most recent sealed records. `change` hears whether the
+    /// voice of the line has a name that the person confirmed.
+    pub fn relabel_speakers(&self, id: &str, change: impl Fn(&Segment, bool) -> Option<String>) -> Result<Vec<Segment>, Code> {
+        self.relabel(id, change)
     }
 
     /// The person made voices one (`Naming::identify`): their lines speak as `change` says, confirmed or not. Under the vault
     /// lock and from the newest lines, so a line that the end pass dropped or rewrote meanwhile never comes back.
     pub fn move_speakers(&self, id: &str, change: impl Fn(&Segment) -> Option<String>) -> Result<Vec<Segment>, Code> {
-        self.relabel(id, false, change)
+        self.relabel(id, |segment, _| change(segment))
     }
 
-    fn relabel(&self, id: &str, keep_confirmed: bool, change: impl Fn(&Segment) -> Option<String>) -> Result<Vec<Segment>, Code> {
+    fn relabel(&self, id: &str, change: impl Fn(&Segment, bool) -> Option<String>) -> Result<Vec<Segment>, Code> {
         let meeting = meeting_of(id)?;
         self.with(|unlocked| {
             let mut voices = Voices::default();
@@ -825,10 +851,8 @@ impl Vault {
             }
             let mut changed = Vec::new();
             for mut segment in segments.into_values() {
-                if keep_confirmed && segment.speaker.as_deref().is_some_and(|speaker| voices.confirmed(speaker)) {
-                    continue;
-                }
-                let Some(target) = change(&segment) else { continue };
+                let confirmed = segment.speaker.as_deref().is_some_and(|speaker| voices.confirmed(speaker));
+                let Some(target) = change(&segment, confirmed) else { continue };
                 let target = voices.resolve(&target);
                 // A confirmed phrase is no longer a guess, even where the guess was right.
                 if segment.speaker.as_deref() != Some(target) || segment.tentative {
@@ -1043,7 +1067,7 @@ impl Vault {
         self.with(|unlocked| Ok(unlocked.container.read(meeting, &[records::VOICES])?.pop().and_then(|(_, _, data)| records::decode(&data)).unwrap_or_default()))
     }
 
-    /// The title that the summary proposed, while the title is still the automatic one. It never waits for the vault:
+    /// The name of the call window that waits for a yes, while the title is still the automatic one. It never waits for the vault:
     /// the app reads it under its own lock, so a busy or locked vault answers none.
     pub fn suggested_title(&self, id: &str) -> Option<String> {
         let meeting = meeting_of(id).ok()?;
@@ -1052,13 +1076,13 @@ impl Vault {
         meta.suggested_title.clone().filter(|_| meta.title_auto)
     }
 
-    /// The title that the person chose or accepted, once the title is no longer the recorder's own. Like `suggested_title`,
-    /// it never waits for the vault: a busy or locked vault answers none.
-    pub fn own_title(&self, id: &str) -> Option<String> {
+    /// The title once it is no longer the recorder's own, and whether it is one that the AI gave and waits for a yes. Like
+    /// `suggested_title`, it never waits for the vault: a busy or locked vault answers none.
+    pub fn own_title(&self, id: &str) -> Option<(String, bool)> {
         let meeting = meeting_of(id).ok()?;
         let inner = self.inner.try_lock().ok()?;
         let meta = inner.as_ref()?.index.get(&meeting)?;
-        Some(meta.title.clone()).filter(|_| !meta.title_auto)
+        Some((meta.title.clone(), meta.title_suggested)).filter(|_| !meta.title_auto)
     }
 
     /// Changes the properties of a meeting with a function, as one record.
@@ -1228,7 +1252,11 @@ impl Vault {
             }
             let mut segments: Vec<Segment> = segments.into_values().collect();
             segments.sort_by_key(|segment| (segment.start_ms, segment.id));
-            Ok((Meeting { item: meta.item(id_of(meeting)), transcribing: meta.transcribing, improving: meta.improving, improve_failed: meta.improve_failed, summary_only: meta.summary_only, loss_note: crate::meetings::capture::losses::worth_note(&meta.losses, meta.seconds), losses: meta.losses.clone(), losses_seen: meta.losses_seen, pauses: meta.pauses.clone(), segments, formatted: formatted.into_values().collect(), summary, edited: meta.tasks_edited || summary_doc.is_some(), summary_doc, notes, no_pictures: meta.no_pictures.clone().filter(|_| pictures.is_empty()), pictures: pictures.into_values().collect(), marks, marked, voices: voices.view(), usage }, stand))
+            let mut voices = voices.view();
+            if segments.is_empty() {
+                voices.numbers.clone_from(&meta.numbers);
+            }
+            Ok((Meeting { item: meta.item(id_of(meeting)), transcribing: meta.transcribing, improving: meta.improving, improve_failed: meta.improve_failed, summary_only: meta.summary_only, loss_note: crate::meetings::capture::losses::worth_note(&meta.losses, meta.seconds), losses: meta.losses.clone(), losses_seen: meta.losses_seen, pauses: meta.pauses.clone(), segments, formatted: formatted.into_values().collect(), summary, edited: meta.tasks_edited || summary_doc.is_some(), summary_doc, notes, no_pictures: meta.no_pictures.clone().filter(|_| pictures.is_empty()), pictures: pictures.into_values().collect(), marks, marked, voices, usage }, stand))
         })
     }
 
@@ -1265,7 +1293,13 @@ impl Vault {
                 meta.title = title.clone();
                 // Accepting the proposal and typing a title are the same: the title is the person's from now on.
                 meta.title_auto = false;
+                meta.title_suggested = false;
                 meta.suggested_title = None;
+            }
+            // The person closed the meeting with this title in front of them. While its summary is still to come, a better
+            // one may take its place.
+            if change.seen_title.as_ref() == Some(&meta.title) && !meta.final_pending {
+                meta.title_suggested = false;
             }
             if let Some(seen) = change.losses_seen {
                 meta.losses_seen = seen;
@@ -1409,14 +1443,16 @@ impl Vault {
             let mut summary = None;
             let mut doc = None;
             let mut voices = Voices::default();
-            for (kind, _, data) in unlocked.container.read(meeting, &[records::SUMMARY, records::SUMMARY_DOC, records::VOICES])? {
+            let mut segments: BTreeMap<u64, Segment> = BTreeMap::new();
+            for (kind, _, data) in unlocked.container.read(meeting, &[records::SUMMARY, records::SUMMARY_DOC, records::VOICES, records::SEGMENT])? {
                 match kind {
+                    records::SEGMENT => segments.extend(records::decode::<Segment>(&data).map(|segment| (segment.id, segment))),
                     records::SUMMARY => summary = records::decode::<Value>(&data),
                     records::SUMMARY_DOC => doc = serde_json::from_slice::<Value>(&data).ok(),
                     _ => voices = records::decode(&data).unwrap_or_default(),
                 }
             }
-            let roster = crate::meetings::summary::Roster::of(&voices, None, std::iter::empty::<records::Segment>());
+            let roster = crate::meetings::summary::Roster::of(&voices, None, segments.values());
             if let Some(mut settled) = summary.clone() {
                 roster.settle_names(&mut settled);
                 if Some(&settled) != summary.as_ref() {
@@ -1429,15 +1465,20 @@ impl Vault {
                     unlocked.container.append(meeting, records::SUMMARY_DOC, settled.to_string().as_bytes())?;
                 }
             }
+            let before = (meta.tasks.clone(), meta.numbers.clone());
             if let Ok(mut tasks) = serde_json::to_value(&meta.tasks) {
                 roster.settle_names(&mut tasks);
                 if let Ok(tasks) = serde_json::from_value::<Vec<Task>>(tasks) {
-                    if tasks != meta.tasks {
-                        meta.tasks = tasks;
-                        unlocked.container.append(meeting, records::META, &records::encode(&meta))?;
-                        unlocked.index.insert(meeting, meta.clone());
-                    }
+                    meta.tasks = tasks;
                 }
+            }
+            // "Person 3" stays Person 3 with no lines to count from. A second try, after the lines went, keeps what the first left.
+            if !segments.is_empty() {
+                meta.numbers = roster.numbers();
+            }
+            if (&meta.tasks, &meta.numbers) != (&before.0, &before.1) {
+                unlocked.container.append(meeting, records::META, &records::encode(&meta))?;
+                unlocked.index.insert(meeting, meta.clone());
             }
             meta.summary_only = true;
             meta.waiting = false;

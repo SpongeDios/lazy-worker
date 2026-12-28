@@ -6,6 +6,7 @@ import { mountPopover } from "../ui/menus";
 import { durations, fadeThrough, hideNow, setHidden } from "../ui/motion";
 import { actionButton, countBadge, iconButton, textLink } from "../ui/ui";
 import { placeVoicePanel, voicePicker } from "./meeting-voices";
+import { nameKey, peopleOf, personNumbers, type Person } from "./voice-names";
 import { speakerColor, speakerName, type LiveVoices, type Turn } from "./meeting-live";
 
 type Host = {
@@ -25,17 +26,14 @@ type Participants = {
   applied(voices: MeetingVoices): void;
 };
 
-const sameName = (name: string): string => name.trim().toLocaleLowerCase();
-
 /**
- * Everybody of a meeting: the id of each voice that was heard, in order, and then the names that the person added and no
- * voice has. Every count of participants is the length of this list.
+ * Everybody of a meeting: a voice of each person that was heard, in order (`peopleOf`), and then the names that the person
+ * added and no voice has. Every count of participants is the length of this list.
  */
-export function participantsOf(turns: readonly Pick<Turn, "speaker">[], voices: Pick<LiveVoices, "names" | "proposals" | "merged">, people: readonly string[], owner?: string | null): string[] {
-  const heard = new Set<string>();
-  for (const turn of turns) if (turn.speaker) heard.add(voices.merged?.[turn.speaker] ?? turn.speaker);
-  const taken = new Set([...heard].flatMap(id => [voices.names[id], voices.proposals[id]?.name, id === "you" ? owner : undefined]).filter(name => !!name).map(name => sameName(name!)));
-  return [...heard, ...people.filter(name => !taken.has(sameName(name)))];
+export function participantsOf(turns: readonly Pick<Turn, "speaker">[], voices: Pick<LiveVoices, "names" | "proposals" | "merged" | "known">, people: readonly string[], owner?: string | null): string[] {
+  const heard = peopleOf(turns.map(turn => turn.speaker), voices, owner);
+  const taken = new Set(heard.flatMap(({ voices: ids }) => ids.flatMap(id => [voices.names[id], voices.proposals[id]?.name, id === "you" ? owner : undefined])).filter(name => !!name).map(name => nameKey(name!)));
+  return [...heard.map(person => person.id), ...people.filter(name => !taken.has(nameKey(name)))];
 }
 
 /** One dialog for the list, naming and merging. Only settled turns have voices the vault can name. */
@@ -57,6 +55,9 @@ export function meetingParticipants(host: Host, frame: HTMLElement) {
   frame.append(panel);
   let data: Participants | null = null;
   let people = new Map<string, Turn>();
+  /** Those voices by the person they are: more than one while the person has not joined them. */
+  let groups: Person[] = [];
+  let numbers = new Map<string, number>();
   /** The people that the person added and no voice has. */
   let others: string[] = [];
   let editing: string | null = null;
@@ -90,10 +91,11 @@ export function meetingParticipants(host: Host, frame: HTMLElement) {
   }
 
   function person(id: string): string {
-    return speakerName(id, t, new Map(Object.entries(data!.voices.names)));
+    return speakerName(id, t, new Map(Object.entries(data!.voices.names)), numbers);
   }
 
-  function description(id: string): HTMLElement {
+  /** `more` is another voice of the person above. */
+  function description(id: string, more = false): HTMLElement {
     const dot = h("span", { class: "participant-dot" });
     dot.style.backgroundColor = speakerColor(id);
     const { names, proposals, known } = data!.voices;
@@ -103,7 +105,7 @@ export function meetingParticipants(host: Host, frame: HTMLElement) {
       known.includes(id) ? fill(t("voicePendingName"), { name: person(id) }) : person(id);
     const quote = people.get(id)!.texts.join("").trim();
     return h("span", { class: "participant-description" }, dot,
-      h("strong", { title: name }, name), h("span", {}, quote.length > 120 ? quote.slice(0, 119) + "…" : quote));
+      h("strong", { title: name }, more ? t("voiceSamePerson") : name), h("span", {}, quote.length > 120 ? quote.slice(0, 119) + "…" : quote));
   }
 
   function list(focus: string | null, immediate = false): void {
@@ -114,10 +116,11 @@ export function meetingParticipants(host: Host, frame: HTMLElement) {
       else setHidden(back.root, true);
       const silent = others.map(name => h("div", { class: "participant-row" }, h("span", { class: "participant-description" },
         h("span", { class: "participant-dot", "data-silent": "" }), h("strong", { title: name }, name), h("span", {}, t("voiceSilent")))));
-      const rows: HTMLElement[] = Array.from(people.keys(), id => id === "you"
+      // A person whom the app heard as more than one voice has the others under them, each with its own answer.
+      const rows: HTMLElement[] = groups.flatMap(({ voices }) => voices.map((id, at) => id === "you"
         ? h("div", { class: "participant-row" }, description(id))
-        : textLink({ class: "participant-row", label: [description(id), icon("pencil")],
-          attributes: { "data-voice": id }, onClick: () => edit(id) }));
+        : textLink({ class: "participant-row", label: [description(id, at > 0), icon("pencil")],
+          attributes: { "data-voice": id, "data-more": at > 0 ? "" : undefined }, onClick: () => edit(id) })));
       rows.push(...silent);
       body.replaceChildren(...(rows.length ? rows : [h("p", { class: "setting-note" }, t("voiceParticipantsEmpty"))]));
       host.refreshIcons();
@@ -166,9 +169,11 @@ export function meetingParticipants(host: Host, frame: HTMLElement) {
       if (!people.has(id)) people.set(id, turn);
     }
     setText(label, t(host.buttonLabelKey ?? "docParticipants"));
+    groups = peopleOf(data.turns.map(turn => turn.speaker), data.voices, data.owner);
+    numbers = personNumbers(data.turns.map(turn => turn.speaker), data.voices);
     const before = others.join("\n");
-    others = participantsOf(data.turns, data.voices, data.people ?? [], data.owner).slice(people.size);
-    const size = people.size + others.length;
+    others = participantsOf(data.turns, data.voices, data.people ?? [], data.owner).slice(groups.length);
+    const size = groups.length + others.length;
     setText(count, String(size));
     setAttribute(root, "aria-label", label.textContent + " " + size);
     setText(title, t("docParticipants"));

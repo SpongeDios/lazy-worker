@@ -58,7 +58,7 @@ fn fixture_with(seconds: usize, speech_ms: u64, access: MicrophoneAccess, first:
     *audio.microphone.lock().unwrap() = access;
     let transcriber = Arc::new(fake::Transcriber::answering(move |_, _, voices| {
         if !voices {
-            return Heard { phrases: vec![Phrase { start_ms: 0, end_ms: 1000, text: WORDS.into(), language: Some("es".into()), voice: None }], voices: vec![] };
+            return Heard { phrases: vec![Phrase { start_ms: 0, end_ms: 1000, text: WORDS.into(), language: Some("es".into()), voice: None, words: Vec::new() }], voices: vec![] };
         }
         let mut embedding = vec![0.0; 8];
         embedding[3] = 1.0;

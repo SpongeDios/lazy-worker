@@ -322,6 +322,10 @@ button.permission-missing-label:is(:hover, :focus-visible) { border-color: curre
 .suggest-text { min-width: 0; flex: 1 1 160px; overflow-wrap: anywhere; color: var(--secondary); font-size: var(--text-s); font-weight: 550; }
 .suggest-bar .access-action .lucide { width: 15px; height: 15px; }
 .suggest-bar [hidden] { display: none; }
+/* A value that the app gave and that stands already: a quiet mark beside it, with its yes and its pencil. */
+.suggest-mark { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--secondary); font-size: var(--text-s); font-weight: 550; white-space: nowrap; }
+.suggest-mark > .lucide { flex: none; width: 15px; height: 15px; margin-inline-end: 2px; color: var(--choice); }
+.suggest-mark-accept { color: var(--choice); }
 
 /* The notice of a place: one thin amber wash inside the pane it concerns, never against its edge, with its icon at the
    start, one line of words and its way forward at the end. `data-tone="warning"` is for what can do harm (red). Every

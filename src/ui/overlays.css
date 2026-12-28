@@ -458,6 +458,14 @@
 .bell-text span { color: var(--secondary); font-size: 12.5px; }
 .bell-text span[hidden] { display: none; }
 .bell-age { color: var(--secondary); font-size: 12px; font-weight: 600; text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* What only informs: one light line each, under what asks for something. */
+.bell-list:not(:empty) + .bell-quiet { border-top: 1px solid var(--hairline); }
+.bell-quiet[hidden] { display: none; }
+.bell-quiet h3 { margin: 0; padding: 12px 8px 4px 6px; color: var(--secondary); font-size: 12px; font-weight: 600; }
+.bell-quiet li { border-bottom: 0; }
+.bell-quiet .bell-row { padding-block: 4px; }
+.bell-quiet .bell-kind { height: 24px; border-color: transparent; }
+.bell-quiet .bell-text strong { color: var(--secondary); font-size: 12.5px; font-weight: 500; }
 .bell-empty { margin: 0; padding: 36px 12px; color: var(--secondary); font-size: 13px; text-align: center; }
 .bell-empty[hidden] { display: none; }
 .bell-footer { border-top: 1px solid var(--hairline); padding-top: 9px; }

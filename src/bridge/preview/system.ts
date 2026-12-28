@@ -9,11 +9,16 @@ const previewNow = Math.floor(Date.now() / 1000);
 let previewNotifications: AppNotification[] = previewQuery.has("bell-empty") ? [] : [
   { id: "p1", at: previewNow - 10, kind: "update", key: "notifyUpdate", params: { version: "0.9.2", detail: "restartToUpdate" }, route: "settings", live: true },
   { id: "p2", at: previewNow - 480, kind: "error", key: "caffeinate", params: { detail: "workerUnavailable" }, route: "caffeinate", live: true },
-  { id: "p4", at: previewNow - 3 * 3600, kind: "info", key: "peerLeft", params: { name: "MacBook Air" }, route: "devices" },
+  { id: "p3", at: previewNow - 3 * 3600, kind: "info", key: "permissionsExpiredNotice", params: { device: "MacBook Air", detail: "permissionsExpiredBoth" }, route: "devices" },
+  // `?model-moved` shows that a job went on to the new suggested model.
+  ...(previewQuery.has("model-moved")
+    ? [{ id: "p6", at: previewNow - 240, kind: "info" as const, key: "meetingsModelMovedSummary", params: { model: "claude-sonnet-5.6" }, route: "meetings:models-summary", quiet: true }]
+    : []),
   // The live entry of the downloads of Meetings, while the preview has them running.
   ...(previewQuery.get("meetings") === "models-missing"
-    ? [{ id: "p5", at: previewNow - 180, kind: "info" as const, key: "meetingsDownloadsLive", params: { percent: "46%", detail: "meetingsDownloadsLiveDetail" }, route: "meetings:downloads", live: true }]
+    ? [{ id: "p5", at: previewNow - 180, kind: "info" as const, key: "meetingsDownloadsLive", params: { percent: "46%" }, route: "meetings:downloads", live: true, quiet: true }]
     : []),
+  { id: "p4", at: previewNow - 5 * 3600, kind: "info", key: "peerLeft", params: { name: "Mac mini" }, route: "devices", quiet: true },
 ];
 const notificationListeners = new Set<() => void>();
 function previewNotificationsChanged(): void {
@@ -46,7 +51,7 @@ export async function clearNotifications(): Promise<void> {
 
 export async function recordNotification(kind: "error" | "info", key: string, params: Record<string, string>, route: string | null): Promise<void> {
   const at = Math.floor(Date.now() / 1000);
-  previewNotifications = [{ id: `p${at}-${previewNotifications.length}`, at, kind, key, params, route }, ...previewNotifications].slice(0, 100);
+  previewNotifications = [{ id: `p${at}-${previewNotifications.length}`, at, kind, key, params, route }, ...previewNotifications.filter(entry => entry.key !== key || entry.route !== route)].slice(0, 100);
   previewNotificationsChanged();
 }
 
