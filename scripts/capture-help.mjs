@@ -11,15 +11,17 @@
 //   npm run help:shots                 every picture
 //   npm run help:shots -- record pair  the pictures of these articles only
 
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { previewSystem } from "../src/bridge/preview/facts.ts";
 import { articlesFor, shotName } from "../src/help/articles.ts";
 import { messages } from "../src/i18n/messages.ts";
 import { systemMessages } from "../src/i18n/systems.ts";
+import { clockAt, stopClock, timezoneId } from "./picture-clock.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const outDir = join(root, "src", "assets", "help");
@@ -29,6 +31,13 @@ const SCALE = 2;
 /** The widest picture kept, in pixels: twice the widest place Help shows it in. */
 const MAX_WIDTH = 1040;
 const RING = "#f08a3c";
+/**
+ * The fonts of macOS on a page of another system (`src/ui/fonts.css`). This Mac has no Ubuntu Sans, and the letters alone are no
+ * reason for a picture of its own.
+ */
+const MAC_FONT = ":root[data-system] { --font-text: system-ui, sans-serif !important; --font-mono: ui-monospace, monospace !important; }";
+/** How many pages share the pictures of a language and theme. A picture is mostly waiting, so they fit side by side. */
+const PAGES = 3;
 const variants = [["es", "dark"], ["es", "light"], ["en", "dark"], ["en", "light"]];
 
 async function loadPlaywright() {
@@ -71,17 +80,32 @@ async function serve() {
   return { server, base: `http://127.0.0.1:${address.port}/` };
 }
 
-/** Makes the picture of a step as a PNG and gives its file. */
+/** Where an element is, when a person can see it: neither faded out, nor closed, nor under a window. */
+async function seenAt(target) {
+  const at = await target.evaluate(node => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return undefined;
+    const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+    return hit && (node.contains(hit) || hit.contains(node)) ? [x, y, width, height].map(Math.round).join() : undefined;
+  });
+  if (!at) throw new Error("what the picture marks is not in sight");
+  return at;
+}
+
+/** Makes the picture of a step and gives its file. */
 async function capture(page, base, language, theme, article, index, system) {
   const { scene } = article.steps[index].shot;
   const say = selector => words(selector, language, system);
   const address = new URL(`${scene.page ?? ""}${scene.query ?? ""}`, base);
   if (system !== "macos") address.search += `${address.search ? "&" : "?"}system=${system}`;
+  await clockAt(page, 0);
   await page.goto(address.href);
+  if (system !== "macos") await page.addStyleTag({ content: MAC_FONT });
   if (!scene.page) {
     await page.waitForFunction(() => !document.querySelector(".workspace")?.hasAttribute("data-booting"), null, { timeout: 20000 });
   }
   await page.waitForTimeout(700);
+  let waited = 0;
   for (const step of scene.open) {
     if ("stroke" in step) {
       const [start, ...points] = step.stroke;
@@ -93,8 +117,10 @@ async function capture(page, base, language, theme, article, index, system) {
     }
     const control = page.locator(say(step.click)).first();
     if (step.optional && !(await control.isVisible())) continue;
-    // A row whose name runs long can sit over its own button; the press then goes to the button as it is.
-    await control.click({ timeout: 4000 }).catch(() => control.click({ timeout: 4000, force: true }));
+    // A row whose name runs long can sit over its own button; the press then goes to the button itself, never to what covers it.
+    await control.click({ timeout: 4000 }).catch(() => control.dispatchEvent("click"));
+    // What the scene waits for also goes by on its clock, always the same.
+    if (step.wait) await clockAt(page, waited += step.wait);
     await page.waitForTimeout(step.wait ?? 550);
   }
   const target = page.locator(say(scene.target)).first();
@@ -104,7 +130,13 @@ async function capture(page, base, language, theme, article, index, system) {
   // Nothing should look pressed or hovered in the picture.
   await page.mouse.move(2, VIEWPORT.height - 2);
   await page.evaluate(() => (document.activeElement instanceof HTMLElement) && document.activeElement.blur());
+  // A busy machine draws late, so what still opens or slides ends before anything is measured.
+  await page.evaluate(() => Promise.race([
+    Promise.allSettled(document.getAnimations().filter(({ effect }) => effect?.getComputedTiming().endTime !== Infinity).map(({ finished }) => finished)),
+    new Promise(resolve => setTimeout(resolve, 3000)),
+  ]).then(() => undefined));
   await page.waitForTimeout(250);
+  const seen = await seenAt(target);
   const box = await target.boundingBox();
   const also = scene.also ? await page.locator(say(scene.also)).first().boundingBox() : null;
   const frame = await page.locator(say(scene.frame ?? "main")).first().boundingBox();
@@ -255,12 +287,35 @@ async function capture(page, base, language, theme, article, index, system) {
   const clip = { x: Math.floor(cut.left), y: Math.floor(cut.top), width: Math.ceil(cut.right - cut.left), height: Math.ceil(cut.bottom - cut.top) };
   const png = join(work, `${article.id}-${index + 1}-${system}-${language}-${theme}.png`);
   await page.screenshot({ path: png, clip, omitBackground: scene.page === "whiteboard-controls.html" });
-  return { png, width: Math.min(MAX_WIDTH, clip.width * SCALE) };
+  if (await seenAt(target) !== seen) throw new Error("what the picture marks moved while it was taken");
+  const webp = png.replace(/png$/, "webp");
+  await promisify(execFile)("cwebp", ["-quiet", "-q", "72", "-m", "6", "-resize", String(Math.min(MAX_WIDTH, clip.width * SCALE)), "0", png, "-o", webp]);
+  return webp;
 }
 
-function save({ png, width }, name) {
+/** The size and the pixels of a WebP. */
+async function pixels(file) {
+  const { stdout } = await promisify(execFile)("dwebp", ["-quiet", "-ppm", file, "-o", "-"], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 });
+  const size = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(stdout.subarray(0, 40).toString("latin1"));
+  return { size: `${size[1]}x${size[2]}`, data: stdout.subarray(size[0].length) };
+}
+
+/** Whether nobody would tell two pictures apart: two takes of one screen can differ in the shade of a few edges. */
+async function lookTheSame(one, other) {
+  const [a, b] = await Promise.all([pixels(one), pixels(other)]);
+  if (a.size !== b.size) return false;
+  let seen = 0;
+  for (let at = 0; at < a.data.length; at += 3) {
+    const change = Math.max(Math.abs(a.data[at] - b.data[at]), Math.abs(a.data[at + 1] - b.data[at + 1]), Math.abs(a.data[at + 2] - b.data[at + 2]));
+    if (change > 40 && (seen += 1) > 8) return false;
+  }
+  return true;
+}
+
+/** Keeps the picture under `name`. The one that is there stays when the new one looks the same, so Git only shows real changes. */
+async function save(taken, name) {
   const out = join(outDir, `${name}.webp`);
-  execFileSync("cwebp", ["-quiet", "-q", "72", "-m", "6", "-resize", String(width), "0", png, "-o", out]);
+  if (!existsSync(out) || !(await lookTheSame(taken, out))) copyFileSync(taken, out);
   return out;
 }
 
@@ -298,9 +353,17 @@ async function run() {
   const made = new Set();
   const failed = [];
   try {
-    // One browser context for each language and theme, side by side.
-    await Promise.all(variants.map(async ([language, theme]) => {
-      const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: SCALE, reducedMotion: "reduce", locale: language === "es" ? "es-ES" : "en-US" });
+    // The pages of each language and theme take the next picture of its list, each in a browser context of its own.
+    await Promise.all(variants.flatMap(variant => Array(PAGES).fill({ variant, left: jobs.values() })).map(async ({ variant: [language, theme], left }) => {
+      const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: SCALE, reducedMotion: "reduce", locale: language === "es" ? "es-ES" : "en-US", timezoneId });
+      // Each picture starts as the first one: a tab or a filter that another picture left would depend on their order.
+      await context.addInitScript(() => {
+        // The empty page that a tab opens with has no storage.
+        if (location.origin === "null") return;
+        localStorage.clear();
+        sessionStorage.clear();
+      });
+      await stopClock(context);
       await context.addInitScript(([language, theme]) => {
         localStorage.setItem("lazy-worker-preview-preferences", JSON.stringify({ language, theme, seenVersion: "9.9.9" }));
         localStorage.setItem("lazy-worker-theme", theme);
@@ -309,24 +372,24 @@ async function run() {
         localStorage.setItem("lazy-worker-localNetwork-explained", "1");
       }, [language, theme]);
       const page = await context.newPage();
-      for (const { article, index, system } of jobs) {
-        // A busy machine can miss a step once, so each picture has a second try.
+      for (const { article, index, system } of left) {
+        // A busy machine can miss a step, so each picture has three tries.
         for (let attempt = 1; ; attempt += 1) {
           try {
             const picture = await capture(page, base, language, theme, article, index, system);
-            made.add(save(picture, `${shotName(article, index, system)}-${language}-${theme}`));
+            made.add(await save(picture, `${shotName(article, index, system)}-${language}-${theme}`));
             for (const twin of system === "macos" ? others : []) {
               const other = twinOf(twin, article, index);
               if (!other) continue;
               const own = await capture(page, base, language, theme, other.article, other.index, twin.name);
               const name = `${shotName(other.article, other.index, twin.name)}-${language}-${theme}`;
               // The same picture under the same number serves every system: Help then shows the one of macOS.
-              if (other.index === index && readFileSync(own.png).equals(readFileSync(picture.png))) rmSync(join(outDir, `${name}.webp`), { force: true });
-              else made.add(save(own, name));
+              if (other.index === index && await lookTheSame(own, picture)) rmSync(join(outDir, `${name}.webp`), { force: true });
+              else made.add(await save(own, name));
             }
             break;
           } catch (error) {
-            if (attempt < 2) continue;
+            if (attempt < 3) continue;
             failed.push(`${shotName(article, index)} (${language}, ${theme}): ${String(error?.message ?? error).split("\n")[0]}`);
             break;
           }

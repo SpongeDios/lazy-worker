@@ -28,11 +28,8 @@ export const windowsInstaller = arch => `Lazy-Worker-windows-${arch}-setup.exe`;
 const folder = "C:\\lazy-worker-build";
 const output = { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], maxBuffer: 64 * 1024 * 1024 };
 
-/**
- * Builds the installer of each target from the commit `ref` and the pages in `dist`, and puts them in `out`. Returns the
- * targets that it built. Throws when one fails.
- */
-export function buildWindowsInstallers({ builder, out, ref = "HEAD", targets = windowsTargets }) {
+/** Runs PowerShell on the device of `builder`, and copies files to and from it. */
+function reach(builder) {
   if (!Array.isArray(builder?.ssh) || !builder.ssh.length) throw new Error("`windowsBuilder.ssh` is not a list of `ssh` arguments.");
   const ssh = builder.ssh.map(part => part.replace(/^~(?=\/)/, process.env.HOME));
   const [options, host] = [ssh.slice(0, -1), ssh.at(-1)];
@@ -41,13 +38,28 @@ export function buildWindowsInstallers({ builder, out, ref = "HEAD", targets = w
     const whole = `$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'
       try { ${script} } catch { [Console]::Out.WriteLine("$_"); exit 1 }`;
     try {
-      execFileSync("ssh", [...options, host, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+      execFileSync("ssh", ["-o", "ConnectTimeout=15", ...options, host, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
         Buffer.from(whole, "utf16le").toString("base64")], { ...output, stdio: ["ignore", "pipe", "ignore"] });
     } catch (error) {
       throw new Error(error.stdout?.trim() || `\`ssh ${host}\` failed with code ${error.status}.`);
     }
   };
-  const copy = (from, to) => execFileSync("scp", ["-q", ...options, from, to], output);
+  return { host, there, copy: (from, to) => execFileSync("scp", ["-q", ...options, from, to], output) };
+}
+
+/** Throws when the device is off or lacks what a build needs. A release calls it first. */
+export function checkWindowsBuilder(builder) {
+  reach(builder).there(`$env:Path = "$env:USERPROFILE\\.cargo\\bin;$env:Path"
+    foreach ($tool in 'rustup', 'cargo', 'npx', 'tar') { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool is missing there" } }
+    Resolve-DnsName registry.npmjs.org | Out-Null`);
+}
+
+/**
+ * Builds the installer of each target from the commit `ref` and the pages in `dist`, and puts them in `out`. Returns the
+ * targets that it built. Throws when one fails.
+ */
+export function buildWindowsInstallers({ builder, out, ref = "HEAD", targets = windowsTargets }) {
+  const { host, there, copy } = reach(builder);
   const cli = JSON.parse(fs.readFileSync(path.join(root, "node_modules/@tauri-apps/cli/package.json"), "utf8")).version;
 
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "lazy-worker-windows-"));
@@ -73,7 +85,10 @@ export function buildWindowsInstallers({ builder, out, ref = "HEAD", targets = w
         cmd /c 'npx --yes @tauri-apps/cli@${cli} build --target ${triple} --bundles nsis --config ${folder}\\build.json > ${folder}\\${arch}.log 2>&1'
         if ($LASTEXITCODE) { Get-Content ${folder}\\${arch}.log -Tail 40; throw 'the ${arch} build failed' }
         Move-Item (Get-ChildItem ${bundle}\\*-setup.exe | Select-Object -First 1).FullName ${folder}\\${arch}-setup.exe -Force`);
-      copy(`${host}:${folder.replaceAll("\\", "/")}/${arch}-setup.exe`, path.join(out, windowsInstaller(arch)));
+      copy(`${host}:${folder.replaceAll("\\", "/")}/${arch}-setup.exe`, path.join(work, "setup.exe"));
+      // It gets its name when it is whole, so an installer that is here is one that is done.
+      fs.copyFileSync(path.join(work, "setup.exe"), path.join(out, `${windowsInstaller(arch)}.part`));
+      fs.renameSync(path.join(out, `${windowsInstaller(arch)}.part`), path.join(out, windowsInstaller(arch)));
     }
     return targets;
   } finally {

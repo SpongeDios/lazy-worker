@@ -80,3 +80,41 @@ test("a worktree reads the folder of the main checkout, and a file of private/ c
   git("add", "-f", "private/terms.txt");
   assert.match(run(["commit", "-qm", "force"]).stderr, /private\/ is tracked/);
 });
+
+test("a picture or a recording that nobody looked at is refused, on a commit and on a push, and again when it changes", t => {
+  const { work, run, git, write } = repository(t);
+  const seen = file => assert.equal(spawnSync(process.execPath, ["scripts/check-private.mjs", "--seen", file], { cwd: work }).status, 0);
+  write("scripts/media-seen.txt", "# seen\n");
+  for (const file of ["capture.PNG", "call.m4a", "notes.pdf"]) {
+    write(file, "one");
+    git("add", ".");
+    const refused = run(["commit", "-qm", "media"]);
+    assert.equal(refused.status, 1, file);
+    assert.match(refused.stderr, new RegExp(file));
+    git("rm", "-qf", "--cached", file);
+    rmSync(join(work, file));
+  }
+  write("capture.png", "one");
+  git("add", ".");
+  git("commit", "-qnm", "past the hook");
+  assert.match(run(["push", "-q", "origin", "main"]).stderr, /capture\.png/);
+  git("reset", "-q", "--soft", "origin/main");
+  seen("capture.png");
+  git("add", ".");
+  git("commit", "-qm", "looked at");
+  git("push", "-q", "origin", "main");
+  write("capture.png", "two");
+  git("add", ".");
+  assert.equal(run(["commit", "-qm", "another picture under the same name"]).status, 1);
+});
+
+test("the pictures that a script takes need no line, and a real one under private/ never enters", t => {
+  const { work, run, git, write } = repository(t);
+  mkdirSync(join(work, "src/assets/help"), { recursive: true });
+  write("src/assets/help/record-1.webp", "one");
+  git("add", ".");
+  git("commit", "-qm", "help");
+  write("private/meetings/capture.png", "real");
+  git("add", "-f", "private/meetings/capture.png");
+  assert.equal(run(["commit", "-qm", "private"]).status, 1);
+});

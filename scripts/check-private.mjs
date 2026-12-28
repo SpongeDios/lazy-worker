@@ -7,20 +7,28 @@
 //   private/terms.txt   one name, company or project a line: none may appear
 //   private/**          text files: no run of WORDS words may appear, whatever its capitals, accents or punctuation
 //
-// Without the folder, as in CI, it only refuses a tracked file inside private/.
+// A picture, a sound, a video or a document cannot be compared, so none enters by itself: each one is listed by its content in
+// scripts/media-seen.txt by whoever looked at it, or a script of the project made it from the invented library (MADE).
+//
+// Without the folder, as in CI, it only refuses a tracked file inside private/ and media that nobody listed.
 //
 //   node scripts/check-private.mjs            every tracked file
 //   node scripts/check-private.mjs --staged   what the next commit adds (.githooks/pre-commit)
 //   node scripts/check-private.mjs --push     each commit of a push, with its message (.githooks/pre-push)
+//   node scripts/check-private.mjs --seen <file>...   lists media that you looked at and that holds nothing real
 //
 // It names the file and the line, never the private text: a log can be public too.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, relative } from "node:path";
 
 const WORDS = 6;
-/** Pictures and sound cannot be compared. The rule in AGENTS.md covers them. */
 const TEXT = new Set([".txt", ".md", ".json", ".jsonl", ".vtt", ".srt", ".csv", ".log", ".html", ""]);
+
+const MEDIA = /\.(png|jpe?g|webp|gif|heic|heif|avif|tiff?|bmp|psd|mp4|mov|m4v|webm|mkv|m4a|wav|mp3|flac|ogg|opus|aac|aiff?|caf|pdf|docx?|pptx?|xlsx?|zip|gz|7z)$/i;
+/** Folders that `npm run shots` and `npm run help:shots` write from the invented library. */
+const MADE = ["docs/images/screens/", "src/assets/help/"];
+const SEEN = "scripts/media-seen.txt";
 
 function git(args) {
   const run = spawnSync("git", args, { encoding: "utf8", maxBuffer: 1 << 30 });
@@ -96,16 +104,13 @@ const DIFF = ["-U0", "--no-color", "--no-ext-diff", "--no-renames", "--diff-filt
 const NEVER = /^0+$/;
 
 /** What enters the repository: `{ file, lines, commit }`. */
-function* entering(mode) {
+function* entering(mode, commits) {
   if (mode === "--staged") {
     yield* added(git(["diff", "--cached", ...DIFF]));
     return;
   }
   if (mode === "--push") {
-    const remote = process.argv[3] ?? "origin";
-    const tips = readFileSync(0, "utf8").split("\n").map(line => line.split(" ")[1]).filter(sha => sha && !NEVER.test(sha));
-    if (!tips.length) return;
-    for (const sha of git(["rev-list", ...tips, "--not", `--remotes=${remote}`]).split("\n").filter(Boolean)) {
+    for (const sha of commits) {
       const commit = sha.slice(0, 8);
       yield { file: "the commit message", lines: numbered(git(["show", "-s", "--format=%B", sha])), commit };
       for (const part of added(git(["show", "--format=", "-m", "--first-parent", ...DIFF, sha]))) yield { ...part, commit };
@@ -119,22 +124,73 @@ function* entering(mode) {
   }
 }
 
+/** The media of a list of `mode blob path` entries that no script made and nobody listed. */
+function unseen(entries) {
+  const seen = new Set(existsSync(SEEN) ? readFileSync(SEEN, "utf8").split("\n") : []);
+  return entries.filter(({ blob, file }) => MEDIA.test(file) && !MADE.some(folder => file.startsWith(folder)) && !seen.has(`${blob} ${file}`));
+}
+
+/** The files of the index, each with the id of its content. */
+const tracked = () => git(["ls-files", "-s", "-z"]).split("\0").filter(Boolean).map(entry => {
+  const [about, file] = entry.split("\t");
+  return { blob: about.split(" ")[1], file };
+});
+
+/** The media that enters the repository with no one having looked at it: `{ file, commit }`. */
+function* enteringMedia(mode, commits) {
+  if (mode !== "--push") {
+    yield* unseen(tracked());
+    return;
+  }
+  for (const sha of commits) {
+    const parts = git(["show", "--format=", "-m", "--first-parent", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=AM", "-z", sha]).split("\0");
+    const entries = [];
+    for (let at = 0; at + 1 < parts.length; at += 2) entries.push({ blob: parts[at].trim().split(" ")[3], file: parts[at + 1] });
+    for (const { file } of unseen(entries)) yield { file, commit: sha.slice(0, 8) };
+  }
+}
+
 // A copy of the sources that is no repository, such as a downloaded archive, has nowhere to commit or push from.
 const where = spawnSync("git", ["rev-parse", "--git-dir"], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
 if (!process.argv[2] && where.stderr?.includes("not a git repository")) process.exit(0);
 process.chdir(git(["rev-parse", "--show-toplevel"]).trim());
 const main = dirname(git(["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim());
 const phrases = readPrivate(join(main, "private"));
+const mode = process.argv[2];
+if (mode === "--seen") {
+  const files = process.argv.slice(3);
+  const lines = new Set(readFileSync(SEEN, "utf8").split("\n").filter(Boolean));
+  for (const file of files) {
+    for (const line of lines) if (line.endsWith(` ${file}`)) lines.delete(line);
+    lines.add(`${git(["hash-object", "--", file]).trim()} ${file}`);
+  }
+  const [title, ...rest] = lines;
+  writeFileSync(SEEN, `${[title, ...rest.sort((a, b) => (a.slice(41) < b.slice(41) ? -1 : 1))].join("\n")}\n`);
+  process.exit(0);
+}
+/** The commits of a push that the other side does not have. */
+function pushed() {
+  const tips = readFileSync(0, "utf8").split("\n").map(line => line.split(" ")[1]).filter(sha => sha && !NEVER.test(sha));
+  return tips.length ? git(["rev-list", ...tips, "--not", `--remotes=${process.argv[3] ?? "origin"}`]).split("\n").filter(Boolean) : [];
+}
+const commits = mode === "--push" ? pushed() : [];
 const problems = [];
+const media = [...enteringMedia(mode, commits)].map(({ file, commit }) => `${commit ? `${commit} ` : ""}${file}`);
 if (git(["ls-files", "private"])) problems.push("private/ is tracked: it must stay out of Git");
 if (phrases.size) {
-  for (const { file, lines, commit } of entering(process.argv[2])) {
+  for (const { file, lines, commit } of entering(mode, commits)) {
     for (const [line, from] of findIn(lines, phrases)) problems.push(`${commit ? `${commit} ` : ""}${file}:${line} matches ${from}`);
   }
+}
+if (media.length) {
+  console.error(`check-private: nobody has looked at ${media.length} picture(s), sound(s) or document(s):\n  ${media.slice(0, 40).join("\n  ")}`);
+  console.error("Open each one. If anything in it comes from a real meeting or a real screen, it goes to private/ and never here. If all of it is invented, list it: node scripts/check-private.mjs --seen <file>");
 }
 if (problems.length) {
   console.error(`check-private: ${problems.length} place(s) hold content of a real meeting:\n  ${problems.slice(0, 40).join("\n  ")}`);
   console.error("Invent the whole example: other people, another trade, other words. Changing the names is not enough (AGENTS.md, Real meetings).");
-  if (process.argv[2] === "--push") console.error("A later commit does not take it out of an earlier one: rewrite the commits before you push them.");
+}
+if (media.length || problems.length) {
+  if (mode === "--push") console.error("A later commit does not take it out of an earlier one: rewrite the commits before you push them.");
   process.exit(1);
 }

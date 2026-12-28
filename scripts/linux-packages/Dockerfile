@@ -1,8 +1,9 @@
-# What builds the Ubuntu package of Lazy Worker, for the processor of `--platform`. `scripts/linux-packages.mjs` runs it.
-FROM node:22-slim AS node
-FROM --platform=$BUILDPLATFORM ubuntu:26.04 AS native
+# What builds the Ubuntu package of Lazy Worker, for the processor of `--platform`. `scripts/linux-packages.mjs` runs it, and
+# `node scripts/linux-packages.mjs --newer-base` changes the exact images that it starts from.
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS node
+FROM --platform=$BUILDPLATFORM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS native
 
-FROM ubuntu:26.04
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ENV DEBIAN_FRONTEND=noninteractive
 # The same libraries as `check-linux` in `.github/workflows/check.yml`, and the tools that its runner already has.
 RUN apt-get update && apt-get install -y --no-install-recommends \

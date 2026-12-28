@@ -9,6 +9,7 @@ import { createReadStream, existsSync, mkdirSync, readdirSync, statSync } from "
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { playFor, stopClock, timezoneId } from "./picture-clock.mjs";
 import { fakeHost } from "./test-ui-boards.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -131,7 +132,8 @@ function sampleBoard() {
 }
 
 async function captureBoard(browser, base) {
-  const context = await browser.newContext({ viewport: { width: 1160, height: 720 }, deviceScaleFactor: 2, locale: "en-US", reducedMotion: "reduce" });
+  const context = await browser.newContext({ viewport: { width: 1160, height: 720 }, deviceScaleFactor: 2, locale: "en-US", timezoneId, reducedMotion: "reduce" });
+  await stopClock(context);
   const page = await context.newPage();
   await page.addInitScript(fakeHost, "en");
   await page.addInitScript(document => {
@@ -167,8 +169,10 @@ async function run() {
       viewport: { width: 1160, height: 720 },
       deviceScaleFactor: 2,
       locale: "en-US",
+      timezoneId,
       reducedMotion: "reduce",
     });
+    await stopClock(context);
     const page = await context.newPage();
 
     await page.addInitScript(() => {
@@ -253,15 +257,13 @@ async function run() {
       viewport: { width: 820, height: 480 },
       deviceScaleFactor: 2,
       locale: "en-US",
+      timezoneId,
       reducedMotion: "reduce",
     });
     const floatPage = await floatCtx.newPage();
-    await floatPage.goto(`${base}/floating.html?preview&lang=en&names&mode=both&size=expanded&theme=light`);
-    await floatPage.waitForFunction(() => {
-      const text = (document.body.textContent ?? "").trim();
-      return !text.includes("The summary appears here as the meeting goes on.") && text.length > 500;
-    }, { timeout: 22000 }).catch(() => {});
-    await floatPage.waitForTimeout(350);
+    await playFor(floatPage, `${base}/floating.html?preview&lang=en&names&mode=both&size=expanded&theme=light`, 22);
+    const words = await floatPage.evaluate(() => document.body.innerText);
+    if (words.length < 500 || words.includes("The summary appears here as the meeting goes on.")) throw new Error("the floating window shows no meeting yet");
     await floatPage.screenshot({ path: join(outDir, "floating.png") });
     console.log("  saved docs/images/screens/floating.png");
     await floatCtx.close();

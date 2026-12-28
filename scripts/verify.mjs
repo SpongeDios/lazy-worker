@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { remember, sourceKey, workingTree } from "./source-state.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const flags = new Set(process.argv.slice(2));
@@ -29,6 +30,7 @@ const steps = [
 if (withUi) steps.push({ name: "webkit ui smoke", cmd: "node", args: ["scripts/test-ui.mjs"] });
 if (withMacos) steps.push({ name: "macos contracts", cmd: "node", args: ["scripts/test-macos.mjs"] });
 
+const sources = sourceKey(root, workingTree(root));
 const summary = [];
 for (const step of steps) {
   console.log(`\n==> ${step.name}`);
@@ -45,4 +47,6 @@ for (const step of steps) {
 
 console.log("\n=== Local verify summary ===");
 for (const row of summary) console.log(`  ok  ${row.name.padEnd(18)} ${row.sec}s`);
+// A release of these same sources does not test them again.
+if (sourceKey(root, workingTree(root)) === sources) remember("tests", sources);
 console.log("verify: ok");

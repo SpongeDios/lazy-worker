@@ -1,4 +1,5 @@
-// Writes docs/platforms.md and the summary of the README from src/help/platforms.ts, the list that Help shows too:
+// Writes docs/platforms.md, the summary of the README and what Meetings needs, in the README and the user guide, from
+// src/help/platforms.ts, the list that Help shows too:
 // `npm run docs:platforms`.
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -37,6 +38,16 @@ export function platformsSummary() {
 const marks = /(<!-- platforms: written by `npm run docs:platforms` -->\n\n)[\s\S]*?(\n\n<!-- \/platforms -->)/;
 export const withSummary = readme => readme.replace(marks, (_, open, close) => `${open}${platformsSummary()}${close}`);
 
+/** What a device needs for Meetings: the systems that record, each with what it asks for. */
+export function meetingsNeeds() {
+  const asks = { windows: "Windows 11", linux: "Ubuntu 26.04", macos: "a Mac with Apple silicon and macOS 14.2 or later" };
+  const recording = features.find(({ name }) => name === "platformRecordRow");
+  const [last, ...rest] = Object.keys(asks).filter(id => recording[id] === "yes" || recording[id] === "part").map(id => asks[id]).reverse();
+  return rest.length ? `${rest.reverse().join(", ")}, or ${last}` : last;
+}
+const needsMarks = /(<!-- meetings-needs -->)[^<]*(<!-- \/meetings-needs -->)/g;
+export const withNeeds = text => text.replace(needsMarks, (_, open, close) => `${open}${meetingsNeeds()}${close}`);
+
 export function platformsDocument() {
   const lines = [
     "# What works on each system",
@@ -72,5 +83,7 @@ export function platformsDocument() {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   writeFileSync(new URL("../docs/platforms.md", import.meta.url), platformsDocument());
   const readme = new URL("../README.md", import.meta.url);
-  writeFileSync(readme, withSummary(readFileSync(readme, "utf8")));
+  writeFileSync(readme, withNeeds(withSummary(readFileSync(readme, "utf8"))));
+  const guide = new URL("../docs/user-guide.md", import.meta.url);
+  writeFileSync(guide, withNeeds(readFileSync(guide, "utf8")));
 }

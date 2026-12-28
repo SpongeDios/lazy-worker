@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { previewSystem } from "../bridge/preview/facts.ts";
 import type { SystemFacts } from "../bridge/system.ts";
-import { platformsDocument, platformsSummary } from "../../scripts/platforms-doc.mjs";
+import { platformsDocument, platformsSummary, withNeeds } from "../../scripts/platforms-doc.mjs";
 import { topics } from "./articles.ts";
 import { waitBetween, waitOf, features, missing, onDevice, platforms, shared, works } from "./platforms.ts";
 
@@ -72,4 +72,12 @@ test("docs/platforms.md is the table of today", () => {
   const written = readFileSync(new URL("../../docs/platforms.md", import.meta.url), "utf8");
   assert.equal(written, platformsDocument(), "run npm run docs:platforms");
   assert.ok(readFileSync(new URL("../../README.md", import.meta.url), "utf8").includes(platformsSummary()), "run npm run docs:platforms");
+});
+
+test("the README and the user guide say what Meetings needs today", () => {
+  for (const file of ["README.md", "docs/user-guide.md"]) {
+    const written = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
+    assert.ok(written.includes("<!-- meetings-needs -->"), file);
+    assert.equal(written, withNeeds(written), "run npm run docs:platforms");
+  }
 });

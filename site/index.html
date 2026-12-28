@@ -158,7 +158,7 @@
               <span class="index-num">04</span>
             </div>
             <strong data-i18n="stat4Title">Bonus: Local Meetings</strong>
-            <span data-i18n="stat4Desc">On-device Whisper/Cohere notes, floating companion &amp; Touch ID vault.</span>
+            <span data-i18n="stat4Desc">On-device Whisper/Cohere notes, floating companion &amp; encrypted vault.</span>
           </li>
         </ol>
       </div>
@@ -344,7 +344,7 @@
                 <div class="pillar-copy">
                   <h3 data-i18n="meetingsHeading">Private meeting notes, built right in when you need them.</h3>
                   <p class="pillar-lead" data-i18n="meetingsDesc">
-                    Optional on-device transcription and cited summaries on Apple silicon — captures call and mic audio with WebRTC AEC3, keeps no audio once the meeting is processed, and shields its floating panel during screen sharing.
+                    Optional on-device transcription and cited summaries — captures call and mic audio with WebRTC AEC3, keeps no audio once the meeting is processed, and shows it live in a floating panel.
                   </p>
                   <dl class="spec-list">
                     <div class="spec-row">
@@ -371,7 +371,7 @@
                       </span>
                       <div>
                         <dt data-i18n="meetingsK3">Your AI engine &amp; encrypted vault</dt>
-                        <dd data-i18n="meetingsV3">Topics, people chips, source circles and tasks from a ChatGPT/Copilot plan, BYOK provider, or local LLM; types, tags and folders by themselves. Sealed with XChaCha20-Poly1305, Touch ID &amp; BIP39 recovery.</dd>
+                        <dd data-i18n="meetingsV3">Topics, people chips, source circles and tasks from a ChatGPT/Copilot plan, BYOK provider, or local LLM; types, tags and folders by themselves. Sealed with XChaCha20-Poly1305, opened with Touch ID or your password &amp; BIP39 recovery.</dd>
                       </div>
                     </div>
                   </dl>
@@ -605,7 +605,7 @@
               <span class="arch-code">XChaCha20-Poly1305 · BIP39</span>
             </div>
             <h3 data-i18n="privC1Title">Encrypted local vault</h3>
-            <p data-i18n="privC1">Meeting transcripts, summaries, notes, and voiceprints are encrypted on disk with a Keychain key, Touch ID unlock, and 24-word recovery phrase. Audio is deleted once the meeting is processed.</p>
+            <p data-i18n="privC1">Meeting transcripts, summaries, notes, and voiceprints are encrypted on disk with a key in the Keychain or the Ubuntu keyring, Touch ID or password unlock, and a 24-word recovery phrase. Audio is deleted once the meeting is processed.</p>
           </article>
         </div>
       </div>

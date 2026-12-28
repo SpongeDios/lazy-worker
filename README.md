@@ -15,7 +15,7 @@
   <a href="#ubuntu-2604"><img src="https://img.shields.io/badge/Download_for_Ubuntu_26.04-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" height="44" alt="Download for Ubuntu 26.04"></a>
 </p>
 
-<p align="center"><sub>Free &amp; open source (MIT) · macOS 12+ (Apple silicon &amp; Intel), signed &amp; notarized · Windows 11 and Ubuntu 26.04 (x64 &amp; ARM64), in testing · Meetings requires Ubuntu, or Apple silicon &amp; macOS 14.2+</sub></p>
+<p align="center"><sub>Free &amp; open source (MIT) · macOS 12+ (Apple silicon &amp; Intel), signed &amp; notarized · Windows 11 and Ubuntu 26.04 (x64 &amp; ARM64), in testing · Meetings requires <!-- meetings-needs -->Ubuntu 26.04, or a Mac with Apple silicon and macOS 14.2 or later<!-- /meetings-needs --></sub></p>
 
 <p align="center">
   <a href="https://rendis.github.io/lazy-worker/">Website</a> ·
@@ -81,7 +81,7 @@ Lazy Worker brings all four into **one calm, native macOS workspace** — sharin
     <td width="50%" valign="top">
       <a href="#meetings"><img src="docs/images/screens/meetings.png" width="100%" alt="Meetings view showing an encrypted meeting summary, source citations, tasks, and side-by-side transcript with captured shared screens"></a>
       <h3>Meetings — Built-in local encrypted notes</h3>
-      <p>Optional on-device meeting companion on Apple silicon: transcribes locally with Whisper or Cohere Nano (no audio kept once a meeting is processed), separates voices, captures shared slides, writes cited summaries, and seals everything with Touch ID.</p>
+      <p>Optional on-device meeting companion: transcribes locally with Whisper or Cohere Nano (no audio kept once a meeting is processed), separates voices, captures shared slides, writes cited summaries, and keeps everything encrypted behind Touch ID or your password.</p>
       <p><a href="#meetings">Details</a> · <a href="docs/user-guide.md#meetings">Watch Miga clip →</a></p>
     </td>
   </tr>
@@ -103,17 +103,17 @@ Control your other Macs over an end-to-end encrypted, multiplexed SSH link (`yam
 
 - Turns on remote access with one button, allowing key-only SSH login (nothing is reachable beforehand). Turning it off preserves paired devices while blocking connections.
 - Pairs two devices with a one-time 6-digit SPAKE2 code that is never transmitted over the network.
-- Per-device access levels: **Full control**, **Custom** (per subsystem), or **Paired only**. Screen, Files, and Shell stay separate and are enabled only locally at the host device.
+- Per-device access levels: **Full control**, **Custom** (per subsystem), or **Messages only**. Screen, Files, and Terminal stay separate and are enabled only locally at the host device.
 - Opens a full Lazy Worker window for another device; every request executes on the target Mac and is verified there.
 - Live online status with periodic checks, manual re-check, and clear state when a device turned remote access off or removed this Mac.
 - Reaches paired Macs across networks automatically via Tailscale when both devices use it.
 - Forgets a device on both sides (queues as pending if offline, with undo).
 - Lists all applications on another Mac with search, pinned apps at the top, and live Dock badge counts; opens or quits apps remotely.
-- Runs one application of another Mac in its own native window here (App Mirror), requiring local permission plus Screen Recording and Accessibility on the host. It yields to the person at the host, ends after 30 minutes unused (10 out of sight) and says why. Terminal apps require Full shell to be active. Optional **Prioritize smoothness** pauses AirDrop, Handoff, and Universal Control during a session.
+- Runs one application of another Mac in its own native window here (App Mirror), requiring local permission plus Screen Recording and Accessibility on the host. It yields to the person at the host, ends after 30 minutes unused (10 out of sight) and says why. Terminal apps require **Terminal** to be on. Optional **Prioritize smoothness when using applications** pauses AirDrop, Handoff, and Universal Control during a session.
 - Opens Claude and Codex desktop apps on another Mac using that Mac's own **Open my apps** route configuration.
 - Runs saved actions on another Mac and schedules them once, daily, or weekly.
 - Shares files over SSH with progress and a Stop button; defaults to `~/Lazy Worker` (read-only, 1 hour) and lets the host pick other folders, whole disk, read/write, or custom duration.
-- Bidirectional Mailbox for messages, pasted images, files, and compressed folders (saved to Downloads), plus in-memory **Secrets** shown masked with a copy button that expire after 10 minutes.
+- Bidirectional Mailbox for messages, pasted images, files, and compressed folders (saved to Downloads), plus in-memory secrets shown masked with a copy button that expire after 10 minutes.
 - Opens macOS Screen Sharing tunneled over the encrypted SSH link; macOS still verifies the account password.
 - Keeps an audit log of remote requests and provides an immediate cut-all-access switch.
 
@@ -132,7 +132,7 @@ Keep using your AI coding tools cleanly across work and personal Macs without du
 <details>
 <summary>Full AI apps &amp; Hub capability list</summary>
 
-- Works by intent: **Open my apps** launches AI tools through the connection you choose; **Share with my devices** shares this Mac's connection and provider servers.
+- Works by intent: **Open my apps** launches AI tools through the connection you choose; **Share** shares this Mac's connection and provider servers.
 - Runs **Shared internet**, a built-in HTTP/HTTPS forward proxy bound to `127.0.0.1` with no extra software required.
 - Serves only paired devices whose access level permits Shared internet, carried over SSH, reaching public internet ports 443 and 80 only (never the host device or its local network).
 - Shows active device count and live requests (last 200 kept in memory, cleared on stop).
@@ -169,7 +169,7 @@ Two focused macOS power tools grouped under one view — each with its own timer
 
 ## Meetings
 
-An optional, private meeting notebook built right in for Apple silicon (macOS 14.2+) — no bots joining your calls and no audio kept once a meeting is processed.
+An optional, private meeting notebook built right in — no bots joining your calls and no audio kept once a meeting is processed.
 
 - **No audio kept, no bot in the call:** captures the meeting app and microphone with WebRTC AEC3 echo cancellation, auto-detects Zoom, Meet, and Teams, and always asks before recording unless you opt in.
 - **Local speech &amp; speaker recognition:** runs Whisper or Cohere Nano locally, separates speakers, learns your voiceprint (**Your voice**), and lets you rename or merge voices across meetings. Change the speech model mid-recording; each line remembers which one wrote it.
@@ -183,7 +183,7 @@ An optional, private meeting notebook built right in for Apple silicon (macOS 14
 <details>
 <summary>Full Meetings capability list</summary>
 
-- Follows a meeting and writes it down on this device. Hears the meeting app and your microphone, tells voices apart, and keeps no audio once the meeting is processed. Requires Apple silicon and macOS 14.2 or later.
+- Follows a meeting and writes it down on this device. Hears the meeting app and your microphone, tells voices apart, and keeps no audio once the meeting is processed. Requires <!-- meetings-needs -->Ubuntu 26.04, or a Mac with Apple silicon and macOS 14.2 or later<!-- /meetings-needs -->.
 - Records a call in progress with one click, and asks for the audio source only when it sees no call or several. Notes-only mode works even without speech models.
 - Asks before recording when Zoom, Meet, or Teams opens the microphone (a notice that closes by itself counts as "Not now"), or records automatically if you choose. Only the person at the device starts a recording.
 - Previews the floating window with sample content before a call. Adjust transparency and text size, edit and highlight notes, or read the transcript and summary together. Pause, resume, and stop in all three sizes.
@@ -197,7 +197,7 @@ An optional, private meeting notebook built right in for Apple silicon (macOS 14
 - Types, tags, and folders by rule when a meeting ends (turn it off for one-tap suggestions); **Reorganize** proposes a new tree from your criteria and can be undone.
 - Learns your voice from a short reading (**Your voice**); the voiceprint stays inside the encrypted store.
 - Keeps favorites in the sidebar, organizes meetings in folders and tags, searches by meaning or words (`⌘K`), tracks tasks across meetings (completable from Home), copies summaries, and exports Markdown.
-- Seals every meeting in one XChaCha20-Poly1305 encrypted vault with its key in the Keychain. Unlocks with Touch ID, locks with the screen or after 10 minutes idle, and restores via a 24-word BIP39 recovery phrase.
+- Seals every meeting in one XChaCha20-Poly1305 encrypted vault with its key in the Keychain (the keyring on Ubuntu). Unlocks with Touch ID, or your fingerprint or password on Ubuntu, locks with the screen or after 10 minutes idle, and restores via a 24-word BIP39 recovery phrase.
 - Configurable retention: keep transcripts indefinitely or auto-remove transcripts and shared pictures after 30 or 7 days while keeping summaries and notes. **Delete the transcript** does the same for one meeting, permanently.
 - Covers its windows while another app captures the screen, and never hides the macOS microphone indicator.
 - Lets a paired device read your meetings only when the Meetings permission is explicitly enabled (off by default).
@@ -312,7 +312,7 @@ Every pillar lives inside the same calm window:
 ## Privacy &amp; architecture
 
 - **No account, no telemetry, no backend:** settings, vault data, and logs stay on your devices. The only external request Lazy Worker initiates on its own is checking GitHub Releases for updates.
-- **Encrypted Meetings, no audio kept:** audio is encrypted with a key held only in memory and deleted once the meeting is processed; transcripts, summaries, notes, and voiceprints are sealed with **XChaCha20-Poly1305**, keyed in the macOS Keychain, unlocked with Touch ID, and recoverable via a 24-word BIP39 phrase.
+- **Encrypted Meetings, no audio kept:** audio is encrypted with a key held only in memory and deleted once the meeting is processed; transcripts, summaries, notes, and voiceprints are sealed with **XChaCha20-Poly1305**, keyed in the macOS Keychain or the Ubuntu keyring, unlocked with Touch ID, a fingerprint or a password, and recoverable via a 24-word BIP39 phrase.
 - **Peer-to-peer SSH everywhere:** all inter-device features run over key-only SSH + `yamux` after a 6-digit SPAKE2 handshake. Every app server binds to `127.0.0.1` only.
 - **Strict permission boundaries:** Accessibility is requested only for Appear active and Hide while sharing; Screen Recording only for shared-slide capture or App Mirror; remote permissions are enforced locally on the target Mac.
 

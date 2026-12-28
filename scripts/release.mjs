@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds, signs, notarizes, packages, rehearses and drafts a macOS release, and publishes a draft.
 //
-//   npm run release -- <version> --summary "One line about the release"
+//   npm run release -- <version> --summary "One line about the release" [--pages-checked]
 //   npm run release -- publish <version>
 //   npm run release -- --dry-run
 //
@@ -10,19 +10,32 @@
 // `channel-beta` holds one `latest.json`, the newest of the betas and the stable releases, which the Beta choice of the
 // app reads, and that version's installers under fixed names, which the README and the site link while no stable release
 // exists. A dry run does every step for the current version and stops before it changes the repository or GitHub.
+//
+// A release builds the last commit of main in a copy of its own (`release-copy.mjs`), so the checkout stays free for other work. It
+// looks at everything that it needs first, commits the version, and then builds. When it stops, the same command goes on: it keeps
+// each app, installer and package that was done for the same sources, and does not repeat tests that passed for them, here or
+// in `npm run verify`.
+//
 // `windowsBuilder` in `.release.local.json` names the device that builds the Windows installers
 // (`scripts/windows-installers.mjs`); a release needs it, and a dry run goes on without it. Local names, such as the
 // signing identity, come from that file too. The Ubuntu packages build on this Mac (`scripts/linux-packages.mjs`). Nothing
 // here waits for GitHub: check with `npm run verify` before.
+//
+// A release stops when What's new changed since the last one and the README or the site did not (`release-pages.mjs`), until
+// someone reads them and runs it again with `--pages-checked`.
 
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
-import { linuxPackage, linuxTargets } from "./linux-packages.mjs";
-import { buildWindowsInstallers, windowsInstaller, windowsTargets } from "./windows-installers.mjs";
+import { linuxPackage, linuxTargets, prepareLinuxPackages } from "./linux-packages.mjs";
+import { picturesAreCurrent } from "./pictures.mjs";
+import { checkoutOfCopy, runInCopy, takeVersionCommit } from "./release-copy.mjs";
+import { pagesToRead } from "./release-pages.mjs";
 import { appEntitlements, meetingHelpers, signMeetingHelpers } from "./sign-helpers.mjs";
+import { cache, passed, remember, sourceKey, versionFiles } from "./source-state.mjs";
+import { checkWindowsBuilder, windowsInstaller, windowsTargets } from "./windows-installers.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 /**
@@ -32,20 +45,13 @@ const root = path.resolve(import.meta.dirname, "..");
  * starts over, so old versions of the dependencies never pile up.
  */
 const buildTarget = path.resolve(process.env.CARGO_TARGET_DIR
-  ?? path.join(process.env.HOME, "Library/Caches/lazy-worker/release-target"));
+  ?? path.join(cache, "release-target"));
 const BUILD_LIMIT = 40 * 1024 ** 3;
 const identifier = "com.rendis.lazyworker";
 const repository = "rendis/lazy-worker";
 const targets = [
   { arch: "arm64", triple: "aarch64-apple-darwin", platform: "darwin-aarch64" },
   { arch: "x86_64", triple: "x86_64-apple-darwin", platform: "darwin-x86_64" },
-];
-const versionFiles = [
-  ["package.json", version => `"version": "${version}"`, 1],
-  ["package-lock.json", version => `"version": "${version}"`, 2],
-  ["src-tauri/tauri.conf.json", version => `"version": "${version}"`, 1],
-  ["src-tauri/Cargo.toml", version => `\nversion = "${version}"`, 1],
-  ["src-tauri/Cargo.lock", version => `name = "lazy-worker"\nversion = "${version}"`, 1],
 ];
 
 function fail(message) {
@@ -66,9 +72,25 @@ function step(title) {
   console.log(`\n== ${title}`);
   running = { title, at: Date.now() };
 }
-process.on("exit", () => {
+/** What still runs beside this process, and what to put back when it ends, whatever ends it. */
+const children = new Set();
+const atEnd = [];
+/** The version of this run, once it builds. */
+let building;
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(130));
+process.on("exit", code => {
+  for (const child of children) {
+    try { process.kill(-child.pid, "SIGTERM"); } catch { /* It ended already. */ }
+  }
+  for (const end of atEnd) {
+    try { end(); } catch (error) { console.error(error.message); }
+  }
   endStep();
   if (timings.length < 2) return;
+  if (building) {
+    const took = Object.fromEntries(timings.map(([title, ms]) => [title, Math.round(ms / 1000)]));
+    fs.appendFileSync(path.join(cache, "release-times.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), version: building, done: code === 0, seconds: took })}\n`);
+  }
   console.log("\n== Time");
   for (const [title, ms] of timings) console.log(`${minutes(ms).padStart(6)}  ${title}`);
   console.log(`${minutes(timings.reduce((sum, [, ms]) => sum + ms, 0)).padStart(6)}  in all`);
@@ -86,7 +108,7 @@ function run(command, args, { env, quiet = false, allowFailure = false } = {}) {
     }).trim();
   } catch (error) {
     if (allowFailure) return undefined;
-    fail(`\`${command} ${args.join(" ")}\` failed.\n${error.stderr ?? error.message}`);
+    fail(`\`${command} ${args.join(" ")}\` failed.\n${error.stderr || error.stdout?.slice(-4000) || error.message}`);
   }
 }
 
@@ -128,12 +150,24 @@ function runTests(env) {
   });
 }
 
-/** Runs a command without blocking the process, so the local update server can answer it. */
-function runAsync(command, args) {
+/**
+ * Runs a command beside this process, so the work next to it goes on and one that fails stops the release at once. `quiet` keeps its
+ * output for the error.
+ */
+function runAsync(command, args, { env, quiet = false } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: root, stdio: "inherit" });
+    // A group of its own, so the end of the release also ends what the command started.
+    const child = spawn(command, args, { cwd: root, env: { ...process.env, ...env }, detached: true, stdio: quiet ? ["ignore", "pipe", "pipe"] : ["ignore", "inherit", "inherit"] });
+    children.add(child);
+    let output = "";
+    child.stdout?.on("data", chunk => { output = (output + chunk).slice(-8000); });
+    child.stderr?.on("data", chunk => { output = (output + chunk).slice(-8000); });
     child.on("error", reject);
-    child.on("exit", code => (code === 0 ? resolve() : reject(new Error(`${command} exited with ${code}`))));
+    child.on("close", code => {
+      children.delete(child);
+      if (code === 0) resolve();
+      else reject(new Error(`\`${command} ${args.join(" ")}\` exited with ${code}.\n${output}`.trim()));
+    });
   });
 }
 
@@ -287,12 +321,16 @@ if (!version || !versionPattern.test(version)) {
   fail("give a version such as 1.1.0 or 1.1.0-beta.1, or use --dry-run to rehearse the current version.");
 }
 if (!dryRun && !summary) fail('give one line for the update notice: --summary "What changed".');
-// A release that stopped after its version commit continues from that commit when it runs again.
+// A release that stopped after its version commit goes on from main when it runs again, with what was fixed since.
 const resuming = !dryRun && version === current
-  && run("git", ["log", "origin/main..HEAD", "--format=%s"], { quiet: true }).split("\n").includes(`chore: release ${version}`)
+  && run("git", ["log", "-200", "--format=%s"], { quiet: true }).split("\n").includes(`chore: release ${version}`)
   && !run("git", ["tag", "--list", `v${version}`], { quiet: true });
 if (!dryRun && !resuming && compareVersions(version, current) <= 0) fail(`${version} is not newer than ${current}.`);
 if (dryRun && version !== current) fail("a dry run rehearses the current version, so give no other version.");
+
+// From here on this runs in the copy. The checkout only starts it.
+const checkout = checkoutOfCopy();
+if (!checkout) process.exit(await runInCopy({ root, args, dryRun }).catch(error => fail(error.message)));
 
 const localFile = path.join(root, ".release.local.json");
 if (!fs.existsSync(localFile)) {
@@ -369,21 +407,10 @@ const diskImage = arch => path.join(packages, `Lazy-Worker-${arch === "arm64" ? 
 
 // ---------------------------------------------------------------------------------------------- checks
 
+building = version;
 step(dryRun ? `Dry run of ${version}` : `Release ${version}`);
 
-const branch = run("git", ["rev-parse", "--abbrev-ref", "HEAD"], { quiet: true });
-const dirty = run("git", ["status", "--porcelain"], { quiet: true });
-if (dryRun) {
-  if (dirty) console.log("Note: the working tree has changes. A release needs a clean one.");
-} else {
-  if (branch !== "main") fail(`releases come from main, and this is ${branch}.`);
-  if (dirty) fail("the working tree has changes. Commit or stash them, so the release matches a commit.");
-  run("git", ["fetch", "--quiet", "origin", "main"], { quiet: true });
-  if (run("git", ["rev-list", "--count", "HEAD..origin/main"], { quiet: true }) !== "0") {
-    fail("main is behind origin/main. Pull first.");
-  }
-  if (run("git", ["tag", "--list", tag], { quiet: true })) fail(`the tag ${tag} already exists.`);
-}
+if (!dryRun && run("git", ["tag", "--list", tag], { quiet: true })) fail(`the tag ${tag} already exists.`);
 
 // The panel shows the changes of each release from this file. A beta shows the entry of the release it leads to.
 if (!read("src/app/changelog.ts").includes(`version: "${baseVersion(version)}"`)) {
@@ -405,6 +432,17 @@ const published = JSON.parse(run("gh", ["release", "list", "--repo", repository,
   .filter(candidate => compareVersions(candidate, version) < 0)
   .sort(compareVersions);
 const previous = published.at(-1);
+
+// The README and the site are written by hand, so a release asks for a look at the ones that did not follow What's new. A
+// release that resumes passed here before.
+if (previous && !resuming && !args.includes("--pages-checked")) {
+  const pages = pagesToRead(run("git", ["diff", "--name-only", `v${previous}`, "HEAD"], { quiet: true }).split("\n"));
+  if (pages.length) {
+    const unread = `What's new changed since ${previous}, and ${pages.join(" and ")} did not`;
+    if (dryRun) console.log(`Note: ${unread}. A release needs them read first.`);
+    else fail(`${unread}.\nSee what is new with \`git diff v${previous} HEAD -- src/app/changelog.ts\`, and read them. Correct what is no longer true, or run the release again with --pages-checked when all of it still is.`);
+  }
+}
 
 if (!run("security", ["find-identity", "-v", "-p", "codesigning"], { quiet: true }).includes(local.signingIdentity)) {
   fail("the signing identity in `.release.local.json` is not in the keychain.");
@@ -430,26 +468,40 @@ const previousKey = previous ? updaterOf(`v${previous}`).pubkey : configuredKey;
 if (updaterKey.publicKey !== configuredKey || configuredKey !== previousKey) {
   fail(previous ? `the updater key must match the one release ${previous} used.` : "the updater key must match the configured one.");
 }
+// A picture that shows an older interface is a page that says something false, and taking them again is not work of a release.
+if (!picturesAreCurrent(root)) {
+  const old = "the interface changed after the pictures of the README, the site and Help";
+  if (dryRun) console.log(`Note: ${old}. A release needs them taken again: \`npm run pictures\`.`);
+  else fail(`${old}. Run \`npm run pictures\`, look at the ones that changed, and commit them.`);
+}
+if (run("xcrun", ["notarytool", "history", "--keychain-profile", local.notaryProfile, "--output-format", "json"],
+  { quiet: true, allowFailure: true }) === undefined) {
+  fail("Apple does not answer to the notary profile in `.release.local.json`, or this Mac has no network.");
+}
+// What an earlier run finished stays when it came from this same commit's files, and then its machine is not needed.
+const tree = run("git", ["rev-parse", "HEAD^{tree}"], { quiet: true });
+const stageSource = path.join(stage, "source.txt");
+const kept = fs.existsSync(stageSource) && fs.readFileSync(stageSource, "utf8") === tree;
+const missing = (out, targets, nameOf) => targets.filter(({ arch }) => !kept || !fs.existsSync(path.join(out, nameOf(arch))));
+const [windowsStage, linuxStage] = [path.join(stage, "windows"), path.join(stage, "linux")];
+if (local.windowsBuilder && missing(windowsStage, windowsTargets, windowsInstaller).length) {
+  try {
+    checkWindowsBuilder(local.windowsBuilder);
+  } catch (error) {
+    fail(`the Windows device is not ready. Turn it on (\`scripts/windows-vm/vm.sh start\` for the virtual machine) and run the release again.\n${error.message}`);
+  }
+}
+// The machine stays on for the build. The first time after a change of its recipe, this makes its images.
+const packagesToBuild = missing(linuxStage, linuxTargets, linuxPackage);
+if (packagesToBuild.length) atEnd.push(await prepareLinuxPackages(packagesToBuild).catch(error => fail(`the Ubuntu machine is not ready. ${error.message}`)));
 console.log(previous ? `Checks passed. The update will be rehearsed from ${previous}.`
   : "Checks passed. This is the first release, so there is no update to rehearse.");
-
-step("Build and test");
-fs.mkdirSync(buildTarget, { recursive: true });
-const buildSize = Number(run("du", ["-sk", buildTarget], { quiet: true }).split(/\s/)[0]) * 1024;
-if (buildSize > BUILD_LIMIT) {
-  console.log(`The build folder holds ${(buildSize / 1024 ** 3).toFixed(1)} GB, so it starts over.`);
-  fs.rmSync(buildTarget, { recursive: true, force: true });
-  fs.mkdirSync(buildTarget, { recursive: true });
-}
-console.log(`Building in ${buildTarget}.`);
-run("npm", ["run", "--silent", "build"]);
-await runTests(buildEnvironment);
 
 // ---------------------------------------------------------------------------------------------- version
 
 if (resuming) {
   step(`Continue the release of ${version}`);
-  console.log("The version commit of an earlier run is here and is not on GitHub yet. This run goes on from it.");
+  console.log("The version commit of an earlier run is here. This run goes on from it.");
 } else if (!dryRun) {
   step(`Set the version to ${version}`);
   for (const [file, text, count] of versionFiles) {
@@ -462,24 +514,73 @@ if (resuming) {
   }
   run("git", ["add", ...versionFiles.map(([file]) => file)]);
   run("git", ["commit", "--quiet", "-m", `chore: release ${version}`]);
+  // Main takes it at once, so what is committed there meanwhile comes after it.
+  try {
+    takeVersionCommit({ root, checkout });
+  } catch (error) {
+    fail(error.message);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------- test
+
+step("Build and test");
+fs.mkdirSync(buildTarget, { recursive: true });
+const buildSize = Number(run("du", ["-sk", buildTarget], { quiet: true }).split(/\s/)[0]) * 1024;
+// Not while it holds what this release finished.
+if (buildSize > BUILD_LIMIT && !kept) {
+  console.log(`The build folder holds ${(buildSize / 1024 ** 3).toFixed(1)} GB, so it starts over.`);
+  fs.rmSync(buildTarget, { recursive: true, force: true });
+  fs.mkdirSync(buildTarget, { recursive: true });
+}
+console.log(`Building in ${buildTarget}.`);
+run("npm", ["run", "--silent", "build"]);
+const sources = sourceKey(root);
+if (passed("tests", sources, buildEnvironment)) {
+  console.log("The tests passed for these same sources, so they do not run again.");
+} else {
+  run("npm", ["run", "--silent", "test:web"], { quiet: true });
+  await runTests(buildEnvironment);
+  remember("tests", sources, buildEnvironment);
 }
 
 // ---------------------------------------------------------------------------------------------- build
 
-fs.rmSync(stage, { recursive: true, force: true });
+if (!kept) fs.rmSync(stage, { recursive: true, force: true });
+fs.rmSync(packages, { recursive: true, force: true });
+fs.rmSync(path.join(stage, "rehearsal"), { recursive: true, force: true });
 fs.mkdirSync(packages, { recursive: true });
+// The version commit of this run came after the look above, so its files are named again.
+fs.writeFileSync(stageSource, run("git", ["rev-parse", "HEAD^{tree}"], { quiet: true }));
 
-// The Ubuntu packages build meanwhile in their own machine, by a process of their own because the steps below block this one.
-const linuxStage = path.join(stage, "linux");
-const linux = runAsync(process.execPath, ["scripts/linux-packages.mjs", "--out", linuxStage]).then(() => undefined, error => error);
+/** Runs a script that builds the files of `targets` in `out`, for the ones that are not there yet. A failure stops the release. */
+const buildBeside = (system, script, out, targets, nameOf) => {
+  const left = missing(out, targets, nameOf);
+  const only = left.length === 1 ? ["--arch", left[0].arch] : [];
+  if (left.length < targets.length) console.log(`${system}: an earlier run already built ${left.length ? "one of them" : "all of it"}.`);
+  return (left.length ? runAsync(process.execPath, [script, "--out", out, ...only]) : Promise.resolve())
+    .then(() => { for (const { arch } of targets) fs.copyFileSync(path.join(out, nameOf(arch)), path.join(packages, nameOf(arch))); })
+    .catch(error => fail(`${system} was not built. ${error.message}`));
+};
+// The Ubuntu packages build meanwhile in their own machine.
+const linux = buildBeside("Ubuntu", "scripts/linux-packages.mjs", linuxStage, linuxTargets, linuxPackage);
 
 const notarizations = [];
 for (const { arch, triple } of targets) {
   step(`Build ${arch}`);
-  run("npm", ["run", "--silent", "tauri", "--", "build", "--target", triple, "--bundles", "app"],
-    { env: { ...buildEnvironment, ...crossBuild(triple) }, quiet: true });
-  const built = path.join(buildTarget, triple, "release/bundle/macos/Lazy Worker.app");
   const app = path.join(stage, arch, "Lazy Worker.app");
+  // It exists once Apple accepted the app of these sources.
+  const accepted = path.join(stage, arch, "accepted");
+  if (fs.existsSync(accepted)) {
+    run("codesign", ["--verify", "--deep", "--strict", app], { quiet: true });
+    run("xcrun", ["stapler", "validate", "-q", app], { quiet: true });
+    console.log(`${arch}: an earlier run built it and Apple accepted it.`);
+    continue;
+  }
+  fs.rmSync(path.join(stage, arch), { recursive: true, force: true });
+  await runAsync("npm", ["run", "--silent", "tauri", "--", "build", "--target", triple, "--bundles", "app"],
+    { env: { ...buildEnvironment, ...crossBuild(triple) }, quiet: true }).catch(error => fail(`the ${arch} app was not built. ${error.message}`));
+  const built = path.join(buildTarget, triple, "release/bundle/macos/Lazy Worker.app");
   fs.mkdirSync(path.dirname(app), { recursive: true });
   run("ditto", [built, app]);
   // Tauri signed the Meetings helpers again without their entitlements. Sign them with their own, then the app.
@@ -537,23 +638,19 @@ for (const { arch, triple } of targets) {
     if (!report("spctl", "-a", "-vv", app).includes("Notarized Developer ID")) {
       fail(`Gatekeeper does not accept the ${arch} app as notarized.`);
     }
+    fs.writeFileSync(accepted, "");
     console.log(`${arch}: accepted by Apple, stapled, and accepted by Gatekeeper.`);
   }));
 }
 // Windows builds on its own device while Apple checks the apps.
 if (local.windowsBuilder) {
   step("Build Windows");
-  try {
-    buildWindowsInstallers({ builder: local.windowsBuilder, out: packages });
-  } catch (error) {
-    fail(`the Windows installers were not built. ${error.message}`);
-  }
+  await buildBeside("Windows", "scripts/windows-installers.mjs", windowsStage, windowsTargets, windowsInstaller);
 } else {
   console.log("`.release.local.json` has no `windowsBuilder`, so this dry run has no Windows installers.");
 }
 step("Wait for the Ubuntu packages");
-if (await linux) fail("the Ubuntu packages were not built. The reason is above.");
-for (const { arch } of linuxTargets) fs.renameSync(path.join(linuxStage, linuxPackage(arch)), path.join(packages, linuxPackage(arch)));
+await linux;
 step("Wait for the notarization of the apps");
 await Promise.all(notarizations);
 
@@ -696,7 +793,10 @@ ${isBeta(version) ? "\nThis is a beta: new features first, before they are fully
 If you use an earlier Lazy Worker, choose **Restart to update** when the update appears. To install it for the first time, download **Lazy-Worker-apple-silicon.dmg** or **Lazy-Worker-intel.dmg**, open it, and drag **Lazy Worker** to Applications. The [README](https://github.com/${repository}#install) shows how to tell which Mac you have. Every Mac package is signed with Developer ID and notarized.
 ${windows.length ? `\nOn Windows 11, download **${windowsInstaller("x64")}**, or **${windowsInstaller("arm64")}** for a device with an ARM processor, and open it. Windows can say that it does not know the publisher, because the installer has no Windows certificate yet: choose **More info**, then **Run anyway**. If Smart App Control is on, Windows blocks it and cannot allow a single app. This version is still being tested: the [README](https://github.com/${repository}#windows) says how far.\n` : ""}\nOn Ubuntu 26.04, download **${linuxPackage("x64")}**, or **${linuxPackage("arm64")}** for a device with an ARM processor, and open it with App Center. This version is still being tested: the [README](https://github.com/${repository}#ubuntu-2604) says how far.\n`);
 run("git", ["tag", "-a", tag, "-m", `Lazy Worker ${version}`]);
-run("git", ["push", "--quiet", "origin", "main", tag]);
+// Main may already be there with this commit and later ones.
+run("git", ["fetch", "--quiet", "origin", "main"], { quiet: true });
+const pushed = run("git", ["merge-base", "--is-ancestor", "HEAD", "origin/main"], { quiet: true, allowFailure: true }) !== undefined;
+run("git", ["push", "--quiet", "origin", ...(pushed ? [] : ["HEAD:refs/heads/main"]), tag]);
 const url = run("gh", ["release", "create", tag, "--repo", repository, "--verify-tag", "--draft",
   ...(isBeta(version) ? ["--prerelease"] : []),
   "--title", `Lazy Worker ${version}`, "--notes-file", notes, "--generate-notes",
