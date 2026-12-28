@@ -51,8 +51,8 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     var readsBadge = false
     /// The flags below are set on one queue and read on others, so they are read and written under `flagLock`.
     private let flagLock = NSLock()
-    private var flags = (readsState: false, readsReason: false, paused: false, movedLocally: false, closeAfterMinutes: 0)
-    private func flag<T>(_ read: (inout (readsState: Bool, readsReason: Bool, paused: Bool, movedLocally: Bool, closeAfterMinutes: Int)) -> T) -> T {
+    private var flags = (readsState: false, readsReason: false, paused: false, closeAfterMinutes: 0)
+    private func flag<T>(_ read: (inout (readsState: Bool, readsReason: Bool, paused: Bool, closeAfterMinutes: Int)) -> T) -> T {
         flagLock.lock(); defer { flagLock.unlock() }
         return read(&flags)
     }
@@ -62,17 +62,9 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     var readsState: Bool { get { flag { $0.readsState } } set { flag { $0.readsState = newValue } } }
     /// The viewer said that it reads `reason` frames (why the host ended the mirror).
     var readsReason: Bool { get { flag { $0.readsReason } } set { flag { $0.readsReason = newValue } } }
-    /// The person at this device is using the window: the mirror stopped moving it and stopped the picture, and
+    /// The person at this device is using it: the mirror gave the window back to them, stopped the capture, and
     /// waits for the viewer to ask to resume. It never fights the person who is here.
     var paused: Bool { get { flag { $0.paused } } set { flag { $0.paused = newValue } } }
-    /// The person here moved or resized the window, so it stays where they put it when the mirror ends.
-    var movedLocally: Bool { get { flag { $0.movedLocally } } set { flag { $0.movedLocally = newValue } } }
-    /// The window's frame and full screen when the mirror gave way, to see whether the person here changed it. Under `flagLock`.
-    private var pausedAtStore: (frame: CGRect, full: Bool)?
-    var pausedAt: (frame: CGRect, full: Bool)? {
-        get { flagLock.lock(); defer { flagLock.unlock() }; return pausedAtStore }
-        set { flagLock.lock(); pausedAtStore = newValue; flagLock.unlock() }
-    }
     /// When the viewer last sent input, and when it last said that someone looks at it (the host's own clock). Under `heldLock`.
     var lastRemoteNs: UInt64 = 0
     var lastPresentNs: UInt64 = 0
@@ -97,7 +89,10 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     let frames = DispatchQueue(label: "mirror.frames")
     let inputQueue = DispatchQueue(label: "mirror.input")
     let scanQueue = DispatchQueue(label: "mirror.scan")
+    /// The capture, none while the mirror gives way.
     var stream: SCStream?
+    /// What the display's capture shows, to start it again on a resume.
+    var captured: SCContentFilter?
     var session: VTCompressionSession?
     var encodedSize = (0, 0)
     var needKey = true
@@ -132,6 +127,13 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     /// The most bytes that may wait to be written before frames are skipped: a fifth of a second of the picture at
     /// its present quality, so the wait is short at any speed once the quality fits the connection.
     var backlogLimit: Int { max(bitrate / 40, 150_000) }
+    /// The window is where the person here has it, not on the mirror's display. Used on `inputQueue` only.
+    var givenBack = false
+    /// The other windows of the application that the mirror gave back: where each was on the mirror's display (from its
+    /// corner), and where the person here has it. Used on `inputQueue` only.
+    var companions: [(window: AXUIElement, there: CGRect, here: CGRect)] = []
+    /// The viewer asked to resume, and the window is on its way. Used on `frames` only.
+    var resuming = false
     /// Where the window was before the mirror moved it.
     var original: CGRect?
     /// The virtual display that the window fills.
@@ -155,6 +157,18 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         self.wire = wire
     }
 
+    /// Starts a capture. It is the current one before it runs, so its first frame counts: a still window sends no other.
+    func capture(_ filter: SCContentFilter) async throws {
+        // `stream` and `config` are used on `frames`, whose timers run while a resume starts a capture.
+        let made = try frames.sync {
+            let made = SCStream(filter: filter, configuration: config, delegate: self)
+            try made.addStreamOutput(self, type: .screen, sampleHandlerQueue: frames)
+            stream = made
+            return made
+        }
+        try await made.startCapture()
+    }
+
     func start(fps: Int32) async throws {
         lastSize = window.frame.size
         config.width = Int(window.frame.width * scale)
@@ -165,10 +179,7 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         config.showsCursor = false
         if #available(macOS 14.0, *) { config.ignoreShadowsSingleWindow = true }
         let filter = SCContentFilter(desktopIndependentWindow: window)
-        let stream = SCStream(filter: filter, configuration: config, delegate: self)
-        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: frames)
-        try await stream.startCapture()
-        self.stream = stream
+        try await capture(filter)
 
         let moveWatch = DispatchSource.makeTimerSource(queue: frames)
         moveWatch.schedule(deadline: .now() + 0.25, repeating: .milliseconds(16), leeway: .milliseconds(2))
@@ -186,7 +197,8 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             self.follow()
             self.followPlace()
             self.watchLocal()
-            self.watchPaused()
+            // A window that could not go back at once, or that appears there later, does so now.
+            if self.paused, !self.resuming, self.ticks % 4 == 0 { self.inputQueue.async { self.giveBack() } }
             self.watchIdle()
             self.pin()
             let tick = self.ticks
@@ -291,17 +303,18 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     func watchApp() {
         guard live else { return }
         if kill(pid, 0) != 0, errno == ESRCH { finish("the application quit") }
+        // While the person here has the window, what they hide, minimize, close or take to another Space is theirs:
+        // a resume finds the window again (`takeAgain`), and only then does one that is gone end the mirror.
+        if paused {
+            goneTicks = 0
+            return
+        }
         let shown = (CGWindowListCopyWindowInfo([.optionIncludingWindow], shownID) as? [[String: Any]])?.first
         if shown?[kCGWindowIsOnscreen as String] as? Bool == true {
             goneTicks = 0
             return
         }
         if shown != nil {
-            // While the person here uses the window, a window they hid or minimized stays as they left it.
-            if paused {
-                goneTicks = 0
-                return
-            }
             if let app = NSRunningApplication(processIdentifier: pid), app.isHidden {
                 app.unhide()
                 return
@@ -426,6 +439,7 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             fail("the application has no window on its display")
         }
         let filter = SCContentFilter(display: display, including: own, exceptingWindows: [])
+        captured = filter
         try await stream?.updateContentFilter(filter)
         try await stream?.updateConfiguration(config)
         // A window in place keeps the place the person or the application gives it, and the picture follows it.
@@ -460,8 +474,8 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
 
     /// Puts the window back at its place and size once the button is up.
     ///
-    /// The person here never reaches this: their input pauses the mirror first (`watchLocal`), and a change made while
-    /// paused is theirs (`watchPaused`). So a change seen here is the viewer's or the application's own: a full screen
+    /// The person here never reaches this: their input pauses the mirror first (`watchLocal`), which gives them the
+    /// window. So a change seen here is the viewer's or the application's own: a full screen
     /// is undone (on its own display the window stays windowed, as `control` keeps it), and a frame is written back.
     /// A frame that stays as the application made it after our own write (a size it clamps) is written back three
     /// times at most, then left; and an application that keeps moving its own window gets at most
@@ -527,15 +541,24 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         return Double(nowNs() &- lastRemoteNs) / 1e9
     }
 
-    /// The mirror yields to the person here: it stops moving the window and stops the picture, lets go of what the
-    /// viewer holds down, and tells a viewer that reads it, which shows "In use" and a way to resume.
+    /// The mirror yields to the person here: it lets go of what the viewer holds down, gives them the window where
+    /// they had it, and stops the capture, so the system no longer says that the window is shared. A viewer that
+    /// reads it is told, and shows "In use" and a way to resume.
     func giveWay(_ why: String) {
         guard !paused else { return }
-        pausedAt = windowState()
         paused = true
         note("\(why); the mirror yields and waits")
         if readsState { wire.send(.state, Data([1])) }
-        inputQueue.async { self.letGo() }
+        inputQueue.async {
+            self.letGo()
+            self.giveBack()
+        }
+        let running = stream
+        stream = nil
+        last = nil
+        running?.stopCapture { error in
+            if let error { note("the capture did not stop: \(error.localizedDescription)") }
+        }
     }
 
     /// Whether the person here used the pointer or the keyboard in the last `seconds`: input that no Lazy Worker
@@ -552,27 +575,6 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     func watchLocal() {
         guard live, !paused, !inPlace, fixed != nil, localInput(within: 0.5) else { return }
         giveWay("the person here is using this device")
-    }
-
-    /// The window's frame and full screen state, as Accessibility gives them.
-    func windowState() -> (frame: CGRect, full: Bool)? {
-        guard let element = axWindow(),
-              let place = attribute(element, kAXPositionAttribute), let extent = attribute(element, kAXSizeAttribute)
-        else { return nil }
-        var point = CGPoint.zero, size = CGSize.zero
-        AXValueGetValue(place as! AXValue, .cgPoint, &point)
-        AXValueGetValue(extent as! AXValue, .cgSize, &size)
-        return (CGRect(origin: point, size: size), attribute(element, "AXFullScreen") as? Bool == true)
-    }
-
-    /// While the mirror gives way, nothing from the viewer reaches the window, so a window that left the frame or the
-    /// full screen state it had when the mirror paused was changed by the person here: it stays as they left it when
-    /// the mirror ends (`restore`). A viewer that resumes takes it back.
-    func watchPaused() {
-        guard paused, !movedLocally, let was = pausedAt, let now = windowState() else { return }
-        guard now.full != was.full || (!now.full && !same(now.frame, was.frame)) else { return }
-        movedLocally = true
-        note(now.full ? "the person here put the window in full screen" : "the person here moved or resized the window")
     }
 
     /// Updates the idle auto-close timeout from the viewer (`0` = never). Changing to a positive limit starts the
@@ -608,23 +610,38 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         }
     }
 
-    /// The viewer asks to take the window back: it is placed on its display again and the picture goes on.
+    /// The viewer asks to take the window back: it is placed on its display again and the picture goes on. A viewer
+    /// that asks again meanwhile (an older one asks with each input) changes nothing.
     func resume() {
-        guard paused else { return }
+        guard paused, !resuming, let captured else { return }
+        resuming = true
         touchRemote()
         inputQueue.async {
-            self.place()
-            self.frames.async {
-                self.paused = false
-                self.movedLocally = false
-                self.pausedAt = nil
-                self.pinSeen = nil
-                self.pinWrote = false
-                self.pinWrites = 0
-                self.needKey = true
-                if self.readsState { self.wire.send(.state, Data([0])) }
-                if let last = self.last { self.encode(last, at: self.lastTime, again: true) }
-                note("resumed")
+            self.takeAgain()
+            Task {
+                var refused: Error?
+                do { try await self.capture(captured) } catch { refused = error }
+                self.frames.async {
+                    self.resuming = false
+                    // The system refused the capture, or stopped it at once: the person here keeps the window, and
+                    // the viewer, which still shows "In use", may ask again.
+                    guard refused == nil, self.stream != nil else {
+                        note("the capture did not start again: \(refused?.localizedDescription ?? "it stopped")")
+                        self.stream = nil
+                        self.last = nil
+                        self.inputQueue.async { self.giveBack() }
+                        return
+                    }
+                    self.paused = false
+                    self.pinSeen = nil
+                    self.pinWrote = false
+                    self.pinWrites = 0
+                    self.needKey = true
+                    if self.readsState { self.wire.send(.state, Data([0])) }
+                    // The first frame may have come while the mirror was still paused.
+                    if let last = self.last { self.encode(last, at: self.lastTime, again: true) }
+                    note("resumed")
+                }
             }
         }
     }
@@ -650,7 +667,6 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         ownScreen = now
         fixed = fixed?.offsetBy(dx: dx, dy: dy)
         pinSeen = pinSeen?.offsetBy(dx: dx, dy: dy)
-        if let was = pausedAt { pausedAt = (was.frame.offsetBy(dx: dx, dy: dy), was.full) }
         pinWrites = 0
         area = area?.offsetBy(dx: dx, dy: dy)
         lastOrigin = CGPoint(x: lastOrigin.x + dx, y: lastOrigin.y + dy)
@@ -719,11 +735,17 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     // MARK: capture and encode
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        fail("capture stopped: \(error.localizedDescription)")
+        frames.async {
+            // One that the mirror stopped itself, to give way, is not the current one any more.
+            guard stream === self.stream else { return }
+            // One that a resume is starting is for `resume` to tell.
+            if self.resuming { self.stream = nil; return }
+            fail("capture stopped: \(error.localizedDescription)")
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen,
+        guard type == .screen, stream === self.stream,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let raw = attachments.first?[.status] as? Int,
               SCFrameStatus(rawValue: raw) == .complete, let pixels = buffer.imageBuffer

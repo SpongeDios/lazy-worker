@@ -482,7 +482,7 @@ On a slow connection the picture skips frames to stay current, so it never falls
 
 Minimize the window to keep the application at hand in the Dock; the other device stops sending the picture until you bring the window back. The Dock icon is named after the application and the device, such as **Mail - iMac**, and shows the count that the application shows there. The window opens centered and whole on the screen, smaller when the application is larger than the screen.
 
-The window gives way to the person at the other device. When they move or click there, the window shows **In use on iMac** (the name of that device) with **Resume**, and nothing is sent or moved until you resume. With **Close unused app windows** on, it also ends by itself after the time you chose, and says why.
+The window gives way to the person at the other device. When they move the pointer, click, or type there, the application goes back to their screen, where they had it, so they can use it at once. Here the window shows **In use on iMac** (the name of that device) with **Resume**, and nothing is sent until you resume, which brings the application back to this window. With **Close unused app windows** on, it also ends by itself after the time you chose, and says why.
 
 The window ends by itself when the application quits on the other device or closes its last window. An application that keeps running with no window, as some do after their window is closed, is asked for a window first. An application that does not answer Accessibility cannot be moved to a display of its own, so it is shown where it is on the other device, and it comes to the front there while you use it.
 

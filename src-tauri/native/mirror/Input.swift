@@ -50,7 +50,8 @@ extension HostSession {
         var steady = 0, before = CGRect.null
         for _ in 0..<60 where steady < 4 {
             usleep(250_000)
-            let now = bounds() ?? .null
+            // Its own frame: `bounds` is the place on the mirror's display once it has one.
+            let now = frame(of: element) ?? .null
             let out = attribute(element, "AXFullScreen") as? Bool == false
             steady = out && !now.isNull && now == before ? steady + 1 : 0
             before = now
@@ -168,15 +169,49 @@ extension HostSession {
         note("ending: \(keys.count) keys and \(buttons.count) buttons let go")
     }
 
-    /// The mirror ends: the window goes back to the place, the size and the state the person there left it in.
-    func restore() {
-        guard let original, let element else { return }
-        fixed = nil
-        // The person here moved the window while the mirror gave way: it stays where they put it.
-        if movedLocally {
-            note("the window stays where the person here put it")
-            return
+    /// The person here uses this device: they get the window back where they had it, with every other window of the
+    /// application that is on the mirror's display, which nobody sees, and the pointer when the viewer left it there.
+    /// It runs again while the mirror waits (`ticker`), and does nothing once all of it is back.
+    func giveBack() {
+        restore()
+        for window in windows() where window != element && isOnMirror(window) {
+            // One in the Dock stays there. One in full screen leaves it first, and moves the next time.
+            if attribute(window, kAXMinimizedAttribute) as? Bool == true { continue }
+            if attribute(window, "AXFullScreen") as? Bool == true {
+                AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, kCFBooleanFalse)
+                continue
+            }
+            // A bubble or a bar of buttons comes and goes by itself.
+            guard let ownScreen, let now = frame(of: window), now.width > 100, now.height > 60 else { continue }
+            let known = companions.firstIndex { $0.window == window }
+            let here = onDisplayHere(known.map { companions[$0].here } ?? now)
+            if let known { companions.remove(at: known) }
+            companions.append((window, now.offsetBy(dx: -ownScreen.minX, dy: -ownScreen.minY), here))
+            setFrame(here, of: window)
+            note("another window of the application went back too")
         }
+        guard givenBack, let ownScreen, let pointer = CGEvent(source: nil)?.location, ownScreen.contains(pointer),
+              let element, let frame = self.frame(of: element), !ownScreen.intersects(frame)
+        else { return }
+        CGWarpMouseCursorPosition(CGPoint(x: frame.midX, y: frame.midY))
+    }
+
+    /// The windows of the application that Accessibility lists.
+    func windows() -> [AXUIElement] {
+        attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []
+    }
+
+    /// Whether the window is on the mirror's display. One that does not say where it is may be.
+    func isOnMirror(_ window: AXUIElement) -> Bool {
+        guard let ownScreen else { return false }
+        guard let frame = frame(of: window) else { return true }
+        return ownScreen.contains(CGPoint(x: frame.midX, y: frame.midY))
+    }
+
+    /// The window goes back to the place, the size and the state the person here left it in: when the mirror gives way
+    /// or ends. One that they already have stays as they have it.
+    func restore() {
+        guard !givenBack, let original, let element = axWindow() else { return }
         // A full screen that the viewer chose on the mirror's display ends first: a window in full screen takes no frame.
         if attribute(element, "AXFullScreen") as? Bool == true {
             AXUIElementSetAttributeValue(element, "AXFullScreen" as CFString, kCFBooleanFalse)
@@ -186,11 +221,15 @@ extension HostSession {
         }
         // A window that was in full screen first gets the frame it had as a window, so leaving full screen later
         // gives the person there the window they had.
-        if let frame = (wasFullScreen ? windowed : original).map(onDisplayHere) {
-            var (point, size) = (frame.origin, frame.size)
-            if let value = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, value) }
-            if let value = AXValueCreate(.cgPoint, &point) { AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value) }
+        let home = onDisplayHere(wasFullScreen ? windowed ?? original : original)
+        setFrame(home, of: element)
+        // The application may be busy, or still leaving full screen, and take no frame for a moment.
+        for _ in 0..<6 where isOnMirror(element) {
+            usleep(100_000)
+            setFrame(home, of: element)
         }
+        guard !isOnMirror(element) else { return note("the window did not leave the mirror's display yet") }
+        givenBack = true
         if wasFullScreen { AXUIElementSetAttributeValue(element, "AXFullScreen" as CFString, kCFBooleanTrue) }
         if wasMinimized { AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) }
         note("the window went back to \(Int(original.minX)),\(Int(original.minY)) \(Int(original.width))x\(Int(original.height))\(wasFullScreen ? ", full screen" : "")\(wasMinimized ? ", minimized" : "")")
@@ -210,25 +249,61 @@ extension HostSession {
         let main = CGDisplayBounds(CGMainDisplayID())
         guard let room = staying.first(where: { $0 == main }) ?? staying.first else { return frame }
         let size = CGSize(width: min(frame.width, room.width), height: min(frame.height, room.height))
-        note("the window's display is gone; it goes back to the main display")
         return CGRect(origin: CGPoint(x: room.midX - size.width / 2, y: room.midY - size.height / 2), size: size)
     }
 
-    /// Puts the window on its display again (a resume): out of minimized and full screen, at its place and size.
-    func place() {
-        guard let fixed, let element = axWindow() else { return }
+    /// Puts the window on its display again (a resume), out of minimized and full screen. How the person here has it now
+    /// is what they get back the next time.
+    func takeAgain() {
+        // From here on the window counts as taken: `pin` moves it also when it does not answer now.
+        let given = givenBack
+        givenBack = false
+        guard let fixed else { return }
+        // The window that the person here closed meanwhile gives its place to the largest one the application has.
+        if element.flatMap(frame(of:)) == nil {
+            func area(_ window: AXUIElement) -> CGFloat { frame(of: window).map { $0.width * $0.height } ?? 0 }
+            element = windows().max { area($0) < area($1) }
+        }
+        guard let element else { return }
+        var id: CGWindowID = 0
+        if axWindowID(element, &id) == .success { shownID = id }
+        if given, !isOnMirror(element), let now = frame(of: element) {
+            (original, windowed, wasFullScreen, wasMinimized) = (now, nil, false, false)
+        }
         if attribute(element, kAXMinimizedAttribute) as? Bool == true {
+            wasMinimized = true
             AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         }
-        // A full screen that the person here chose is not something to put back at the end, and the frame it had
-        // as a window before the mirror began stays the one to give back.
-        let (was, before) = (wasFullScreen, windowed)
         leaveFullScreen()
-        (wasFullScreen, windowed) = (was, before)
-        var (point, size) = (fixed.origin, fixed.size)
-        if let value = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, value) }
-        if let value = AXValueCreate(.cgPoint, &point) { AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value) }
+        setFrame(fixed, of: element)
+        // The other windows that were on the mirror's display go back there, and the person's place for each is kept.
+        if let ownScreen {
+            companions = companions.compactMap { one in
+                guard one.window != element, let here = frame(of: one.window) else { return nil }
+                setFrame(one.there.offsetBy(dx: ownScreen.minX, dy: ownScreen.minY), of: one.window)
+                return (one.window, one.there, here)
+            }
+        }
         note("the window was placed on its display again")
+    }
+
+    /// The window's frame, as Accessibility gives it.
+    func frame(of element: AXUIElement) -> CGRect? {
+        guard let place = attribute(element, kAXPositionAttribute), let extent = attribute(element, kAXSizeAttribute) else { return nil }
+        var point = CGPoint.zero, size = CGSize.zero
+        AXValueGetValue(place as! AXValue, .cgPoint, &point)
+        AXValueGetValue(extent as! AXValue, .cgSize, &size)
+        return CGRect(origin: point, size: size)
+    }
+
+    /// Moves the window to a frame that may be on another display. The size goes again after the move, because the
+    /// system keeps a window within the display it is on, and the one it leaves may be the smaller of the two.
+    func setFrame(_ frame: CGRect, of element: AXUIElement) {
+        var (point, size) = (frame.origin, frame.size)
+        guard let place = AXValueCreate(.cgPoint, &point), let extent = AXValueCreate(.cgSize, &size) else { return }
+        AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, extent)
+        AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, place)
+        AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, extent)
     }
 
     /// What the viewer says it reads. It may come before the picture is ready, when no other message counts yet.

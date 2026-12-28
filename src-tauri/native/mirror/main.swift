@@ -156,6 +156,8 @@ func runHost(bundle: String, path: String?, size: (Int, Int)) {
                     made.letGo()
                     let done = DispatchSemaphore(value: 0)
                     made.inputQueue.async {
+                        // Nothing pins the window from here on.
+                        made.fixed = nil
                         made.restore()
                         done.signal()
                     }
