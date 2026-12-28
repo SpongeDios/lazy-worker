@@ -1,5 +1,5 @@
 import "./tabs.css";
-import { h, setAttribute } from "./dom";
+import { h, scrollerOf, setAttribute } from "./dom";
 import { segmentIndicator, segmentsGroup } from "./ui";
 import type { Message } from "../i18n/messages";
 import { durations, fadeText, inTiming, outTiming, reducedMotion, hideNow, swap as fadeSwap } from "./motion";
@@ -26,7 +26,8 @@ export type TabSpec = { id: string; title: Message; panel: HTMLElement; icon?: s
  *
  * By default every panel has the height of the box (`--tab-panel-height`), so a change of tab only fades the panels
  * over each other. With `natural`, each panel keeps its own height: the old one fades out, and then the new one fades
- * in, so the content under the bar changes once instead of jumping.
+ * in, so the content under the bar changes once instead of jumping. The bar stays where it is on a page that is scrolled,
+ * also when the new panel is shorter (`holdBar`).
  */
 export function tabset(options: {
   id: string;
@@ -140,9 +141,27 @@ function mountTabs(
     window.setTimeout(end, durations.fadeOut + durations.fadeIn);
   };
 
+  /**
+   * Keeps the bar in its place on a page that scrolls. A shorter panel would leave the page with less to scroll, so the bar
+   * would move under the pointer, and a click that had begun on a tab would be lost. The box keeps the height that the place
+   * needs, and no more: a page scrolled past a bar that sticks to its top goes back to the start of the new panel.
+   */
+  const holdBar = (box: HTMLElement): void => {
+    const scroller = scrollerOf(box);
+    const barEnd = bar.getBoundingClientRect().bottom;
+    const start = box.getBoundingClientRect().top;
+    // Where the box starts once the page is back at the start of the panel, and how much of the page is still scrolled then.
+    const top = Math.max(start, barEnd);
+    const scrolled = scroller ? scroller.scrollTop - (top - start) : 0;
+    // A box that reaches the end of what shows, less the room that the page keeps there, leaves just that much to scroll.
+    box.style.minHeight = scroller && scrolled > 0
+      ? `${Math.ceil(scroller.getBoundingClientRect().bottom - top - parseFloat(getComputedStyle(scroller).paddingBottom))}px` : "";
+  };
+
   const select = (id: string, focus = false): void => {
     const entry = entries.find(item => item.id === id);
     if (!entry) return;
+    if (options.natural) holdBar(entry.panel.parentElement!);
     if (id !== current) {
       const from = entries.find(item => item.id === current)!.panel;
       current = id;

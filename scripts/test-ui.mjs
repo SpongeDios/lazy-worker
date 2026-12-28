@@ -858,7 +858,11 @@ async function run() {
         await unlock(p);
         await p.locator('[data-module-view="meetings"] :is([data-meetings-record], .lib-record):visible').first().click();
         await p.getByRole("button", { name: "Take notes without recording" }).click();
-        await p.locator("textarea.meeting-notes-only:visible").fill(text);
+        // The page gives the keyboard to its title a moment after it opens, but never takes it from who already writes.
+        await p.locator("textarea.meeting-notes-only:visible").focus();
+        await p.waitForTimeout(400);
+        await p.keyboard.type(text);
+        assert(await p.locator("textarea.meeting-notes-only:visible").inputValue() === text, "what is typed as the notes open is kept");
       };
       const anywhere = (p, text) => p.evaluate(words => document.body.textContent.includes(words) || [...document.querySelectorAll("textarea")].some(area => area.value.includes(words)), text);
       const lockByItself = async (p, text) => {
@@ -890,7 +894,6 @@ async function run() {
         await takeNotes(p, text);
         await lockByItself(p, text);
         await unlock(p);
-        await p.waitForTimeout(600);
         assert(await recover(p).count() === 0, "notes that could be saved after the unlock ask for nothing");
         await p.locator("[data-meeting-row]").first().click();
         await p.waitForFunction(words => document.body.textContent.includes(words) || [...document.querySelectorAll("textarea")].some(area => area.value.includes(words)), text, { timeout: 5000 });
@@ -916,6 +919,27 @@ async function run() {
         await p.locator(".doc-owner-panel:visible .menu-item").filter({ hasText: "Pedro" }).first().click();
         await p.waitForFunction(() => [...document.querySelectorAll('.summary-card[data-card="person"]')].some(card => card.innerText.includes("Pedro") && [...card.querySelectorAll("textarea")].some(field => field.value === "Send the report")), null, { timeout: 3000 });
         assert(!(await tasksOf(you)).includes("Send the report"), "a task is in one card only");
+        // The bar stays under the pointer when a shorter tab opens on a page that is scrolled, so the next click is never lost.
+        const place = () => p.evaluate(() => {
+          const page = [...document.querySelectorAll(".doc")].find(doc => doc.offsetParent !== null);
+          const bar = page.querySelector(".doc-tab-bar").getBoundingClientRect();
+          return { bar: Math.round(bar.top), below: Math.round(page.querySelector(".tab-panels").getBoundingClientRect().top - bar.bottom), left: page.scrollHeight - page.clientHeight };
+        });
+        const openTab = async (index, scroll) => {
+          if (scroll !== undefined) await p.evaluate(top => { [...document.querySelectorAll(".doc")].find(doc => doc.offsetParent !== null).scrollTop = top; }, scroll);
+          const before = await place();
+          await p.locator(".doc-tabs button").nth(index).click();
+          await p.waitForFunction(at => [...document.querySelectorAll(".doc-page .tab-panel")].filter(panel => panel.offsetParent !== null).map(panel => panel.id.split("-").pop()).join() === ["summary", "notes", "transcript"][at], index, { timeout: 3000 });
+          return { before, after: await place() };
+        };
+        const near = await openTab(1, 40);
+        assert(near.after.bar === near.before.bar, `the tabs stay in place on a shorter tab: ${JSON.stringify(near)}`);
+        await openTab(2);
+        const far = await openTab(1, 100000);
+        assert(far.after.bar === far.before.bar && far.after.below >= -1, `from the end of a long tab, a shorter one shows from its start: ${JSON.stringify(far)}`);
+        const top = await openTab(0, 0);
+        assert((await openTab(1)).after.left < top.after.left, "a page that is not scrolled keeps no empty room");
+        await openTab(0);
         // One copy button beside the tabs: it copies what the open tab shows, and nothing on the notes.
         const copies = p.locator(".doc-copy");
         assert(await copies.getAttribute("aria-label") === "Copy summary", "the copy button of the summary says what it copies");

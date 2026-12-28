@@ -171,3 +171,12 @@ export function disclosureTrigger(
   return h("button", { type: "button", class: [look, options.class].filter(Boolean).join(" "), ...options.attributes },
     ...(options.chevron === "end" ? [...label, chevron] : [chevron, ...label]));
 }
+
+/** The element that scrolls `node`: its nearest parent with a scroll of its own. */
+export function scrollerOf(node: HTMLElement): HTMLElement | undefined {
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    const overflow = getComputedStyle(parent).overflowY;
+    if (overflow === "auto" || overflow === "scroll") return parent;
+  }
+  return undefined;
+}

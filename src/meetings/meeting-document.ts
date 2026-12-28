@@ -1712,9 +1712,9 @@ export function mountMeetingDocument(host: Host) {
       docDirty = false;
       activeSource = undefined;
       setHidden(returnSource, true);
+      article.scrollTop = 0;
       tabs.select(tab);
       if (tab === "transcript") dockTranscript();
-      article.scrollTop = 0;
       show(next);
       void organize.load();
       void follow(id).catch(() => {});

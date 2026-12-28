@@ -1402,9 +1402,11 @@ export function mountMeetings(host: Host) {
     void desktop.getMeetingsState().then(now => { if (now.vault.locked !== known) return api.refresh(); }).catch(() => {});
   }, VAULT_LOOK_MS);
 
+  /** Gives the keyboard to the title of a page that opens, unless the person already went to a field of it: what they type would be lost. */
   function focusPage(element: HTMLElement, page: string): void {
     window.setTimeout(() => {
-      if (tabs.selected() === page) element.focus({ preventScroll: true });
+      if (tabs.selected() !== page || element.closest('[role="tabpanel"]')?.contains(document.activeElement)) return;
+      element.focus({ preventScroll: true });
     }, durations.fadeOut + 20);
   }
 
@@ -1595,7 +1597,7 @@ export function mountMeetings(host: Host) {
           if (current.vault.locked) {
             pages.clearPrivatePages();
             knownVoices.close();
-          } else live.releaseNotes();
+          } else void live.releaseNotes();
           return current;
         }),
         desktop.listMeetingVoices().catch(() => []),

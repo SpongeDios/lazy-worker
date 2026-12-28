@@ -652,12 +652,14 @@ export function mountLiveView(host: Host, bridge: Bridge = createBridge({
       model.notes = "";
       host.notesChanged?.();
     },
-    /** The vault opened: the notes that waited are saved now, and the ones that cannot be are offered again. */
-    releaseNotes(): void {
-      if (!held) return;
-      held = false;
-      for (const [id, draft] of drafts) if (draft.error !== "conflict") void writeDraft(id);
-      host.notesChanged?.();
+    /** The vault opened: the notes that waited are saved, and the ones that cannot be are offered again. It ends after the saves. */
+    async releaseNotes(): Promise<void> {
+      if (held) {
+        held = false;
+        for (const [id, draft] of drafts) if (draft.error !== "conflict") void writeDraft(id);
+        host.notesChanged?.();
+      }
+      await Promise.all([...drafts.values()].map(draft => draft.write));
     },
     /** Shows the live view while a recording runs, and reads its lines. It stops listening when the recording is over. */
     async show(on: boolean): Promise<void> {

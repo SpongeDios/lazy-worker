@@ -48,7 +48,7 @@ type Host = {
   /** The vault opened or locked: what else shows it reads it again. */
   vaultChanged?(): void;
   /** The live view of the meeting that runs (`meeting-view.ts`). */
-  live: { root: HTMLElement; show(on: boolean): Promise<void>; retranslate(): void };
+  live: { root: HTMLElement; show(on: boolean): Promise<void>; releaseNotes(): Promise<void>; retranslate(): void };
   /** Starts a recording: the action of the empty library. */
   record(): void;
 };
@@ -155,6 +155,8 @@ export function mountLibrary(host: Host) {
     setHidden(lockError, true);
     try {
       await run();
+      // Before any meeting shows, so none opens without the notes that waited for the unlock.
+      await host.live.releaseNotes();
       lock = null;
       await reload();
       host.vaultChanged?.();

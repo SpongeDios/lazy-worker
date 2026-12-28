@@ -3,7 +3,7 @@ import {
   type ProviderServerState, type ProviderTemplate, type ProviderTest,
 } from "../bridge/desktop";
 import { anyIcon } from "../ui/cards";
-import { fill, h, icon, setText } from "../ui/dom";
+import { fill, h, icon, scrollerOf, setText } from "../ui/dom";
 import type { Language, Message } from "../i18n/messages";
 import { errorKey, modelName, ModelPicker, recommendedModels } from "../ui/model-picker";
 import { actionButton, chip as chipOf, copyButton, iconButton, notice, searchField, segments, settingRow, switchControl, textField, tip } from "../ui/ui";
@@ -956,15 +956,6 @@ export function mountEnginePicker(host: EnginePickerHost) {
       : spend.kind === "uses" ? (spend.uses === 1 ? t("runUse") : fill(t("runUses"), { count: count(spend.uses) }))
       : spend.kind === "dollars" ? fill(t("runDollars"), { amount: spend.dollars.toLocaleString(language, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: spend.dollars < 0.01 ? 4 : 2 }) })
       : spend.kind === "calls" ? (spend.calls === 1 ? t("runCall") : fill(t("runCalls"), { count: count(spend.calls) })) : "";
-  }
-
-  /** The element that scrolls `node`: its nearest parent with a scroll of its own. */
-  function scrollerOf(node: HTMLElement): HTMLElement | undefined {
-    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
-      const overflow = getComputedStyle(parent).overflowY;
-      if (overflow === "auto" || overflow === "scroll") return parent;
-    }
-    return undefined;
   }
 
   /** Why a model of the person's own server cannot do a job, in their words. */
