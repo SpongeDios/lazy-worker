@@ -849,6 +849,52 @@ async function run() {
         await p.locator("#meetings-settings-tab-voice").click();
         await p.locator(".meetings-glossary-chip").first().waitFor({ state: "visible", timeout: 5000 });
       });
+      // A lock that comes by itself takes the notes off the page and keeps what was not saved: the unlock saves it, or offers it again.
+      const unlock = async p => {
+        await p.locator(".lib-lock .lib-unlock:visible").first().click();
+        await p.locator("[data-meeting-row]").first().waitFor({ state: "visible", timeout: 5000 });
+      };
+      const takeNotes = async (p, text) => {
+        await unlock(p);
+        await p.locator('[data-module-view="meetings"] :is([data-meetings-record], .lib-record):visible').first().click();
+        await p.getByRole("button", { name: "Take notes without recording" }).click();
+        await p.locator("textarea.meeting-notes-only:visible").fill(text);
+      };
+      const anywhere = (p, text) => p.evaluate(words => document.body.textContent.includes(words) || [...document.querySelectorAll("textarea")].some(area => area.value.includes(words)), text);
+      const lockByItself = async (p, text) => {
+        await p.evaluate(() => window.dispatchEvent(new Event("vault-locked")));
+        await p.locator(".lib-lock .lib-unlock:visible").first().waitFor({ state: "visible", timeout: 8000 });
+        assert(!(await anywhere(p, text)), "no unsaved note stays on a page while the vault is locked");
+      };
+      const recover = p => p.getByRole("button", { name: "Recover notes" }).filter({ visible: true });
+      await open("?meetings=locked&multiple-sources&notes-failure=persistent", async p => {
+        const text = "Order the blue tiles";
+        await takeNotes(p, text);
+        await p.getByText("Some meeting notes have not been saved.").filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5000 });
+        await lockByItself(p, text);
+        await unlock(p);
+        await recover(p).first().click();
+        await p.waitForFunction(words => [...document.querySelectorAll("textarea")].some(area => area.offsetParent && area.value === words), text, { timeout: 5000 });
+        // The person locks and gives them up: nothing waits.
+        await p.getByRole("button", { name: "Back to your meetings" }).filter({ visible: true }).first().click();
+        await p.locator(".meetings-gear").click();
+        await p.locator("#meetings-settings-tab-privacy").click();
+        await p.getByRole("button", { name: "Lock meetings" }).filter({ visible: true }).first().click();
+        await p.getByRole("button", { name: "Discard changes and lock" }).filter({ visible: true }).first().click();
+        await unlock(p);
+        await p.waitForTimeout(600);
+        assert(await recover(p).count() === 0 && !(await anywhere(p, text)), "notes that the person gave up do not come back");
+      });
+      await open("?meetings=locked&multiple-sources", async p => {
+        const text = "Call the tile shop";
+        await takeNotes(p, text);
+        await lockByItself(p, text);
+        await unlock(p);
+        await p.waitForTimeout(600);
+        assert(await recover(p).count() === 0, "notes that could be saved after the unlock ask for nothing");
+        await p.locator("[data-meeting-row]").first().click();
+        await p.waitForFunction(words => document.body.textContent.includes(words) || [...document.querySelectorAll("textarea")].some(area => area.value.includes(words)), text, { timeout: 5000 });
+      });
       await open("", async p => {
         await p.locator('[data-meeting-row="0000000000000001"]').click();
         const you = p.locator('.summary-card[data-card="you"]').filter({ visible: true });

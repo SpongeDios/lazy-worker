@@ -290,8 +290,13 @@ pub struct Preferences {
     /// keeps it, and no setting of the person changes it.
     pub meeting_models: Vec<crate::meetings::settings::Followed>,
     /// Whether "Ask for Touch ID" of Meetings is as this version or the person left it. An older version turned it on by
-    /// itself, so a file without this mark has it turned off once (`settle_meetings_lock`).
+    /// itself, so a device without this mark has it turned off once (`settle_meetings_lock`). The mark is a file of its own
+    /// (`LOCK_SETTLED`): an older version writes the preferences again without the fields that it does not know.
+    #[serde(skip)]
     pub meetings_lock_settled: bool,
+    /// The file did not say whether Meetings asks for Touch ID (`keep_unread_lock`).
+    #[serde(skip)]
+    meetings_lock_unread: bool,
     /// What the Mac does with its lid closed while Caffeinate is on.
     pub lid_awake: crate::lid::LidMode,
     /// The tools pinned to the front of Tools, in the order they were pinned.
@@ -336,6 +341,7 @@ impl Default for Preferences {
             meetings: crate::meetings::Settings::default(),
             meeting_models: Vec::new(),
             meetings_lock_settled: false,
+            meetings_lock_unread: false,
             lid_awake: crate::lid::LidMode::default(),
             pinned: Vec::new(),
             last_used: LastUsed::default(),
@@ -386,16 +392,34 @@ impl Preferences {
         turns_off
     }
 
+    /// Meetings that exist stay locked when the file did not say whether they ask for Touch ID (it is gone, or that part is
+    /// damaged): the default would open them to whoever is at the device.
+    pub fn keep_unread_lock(&mut self, meetings_exist: bool) {
+        if std::mem::take(&mut self.meetings_lock_unread) && meetings_exist {
+            self.meetings.require_touch_id = true;
+            self.meetings_lock_settled = true;
+        }
+    }
+
     /// Keeps the schedule on exactly while Activity runs on it, so an older version reads the same choice.
     pub fn sync_schedule(&mut self) {
         self.schedule.enabled = self.activity_run.mode == RunMode::Schedule;
     }
 }
 
+/// The mark of `Preferences::meetings_lock_settled`, an empty file beside the preferences.
+const LOCK_SETTLED: &str = "meetings-lock-settled";
+
 pub fn load(path: &Path) -> Result<Preferences, Box<dyn std::error::Error>> {
     match fs::read(path) {
         Ok(data) => {
             let mut preferences = read_tolerant(&data)?;
+            // Read on its own: something else that this version does not know in Meetings never loses the lock.
+            match saved_lock(&data) {
+                Some(asks) => preferences.meetings.require_touch_id = asks,
+                None => preferences.meetings_lock_unread = true,
+            }
+            preferences.meetings_lock_settled = path.with_file_name(LOCK_SETTLED).exists();
             preferences.migrate();
             remember_language(preferences.language);
             Ok(preferences)
@@ -405,10 +429,16 @@ pub fn load(path: &Path) -> Result<Preferences, Box<dyn std::error::Error>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Preferences {
             meetings: crate::meetings::Settings { shared_screens: false, propose_names: false, ..Default::default() },
             meetings_lock_settled: true,
+            meetings_lock_unread: true,
             ..Preferences::default()
         }),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Whether the file says that Meetings asks for Touch ID, and nothing when it does not say.
+fn saved_lock(data: &[u8]) -> Option<bool> {
+    serde_json::from_slice::<serde_json::Value>(data).ok()?.get("meetings")?.get("requireTouchId")?.as_bool()
 }
 
 /// Reads the preferences, also those that a newer version wrote, such as a beta before a return to the stable version.
@@ -600,6 +630,11 @@ pub fn save(path: &Path, preferences: &Preferences) -> Result<(), &'static str> 
         saved["proxyEnforceApps"] = serde_json::json!(enforce_apps);
     }
     let data = serde_json::to_vec_pretty(&saved).map_err(|_| "saveFailed")?;
+    // Before the preferences: if they fail after it, the lock stays on instead of going off again.
+    let settled = path.with_file_name(LOCK_SETTLED);
+    if preferences.meetings_lock_settled && !settled.exists() {
+        platform::open_private(&settled, false).map_err(|_| "saveFailed")?;
+    }
     let temporary = path.with_extension("tmp");
     {
         use std::io::Write;
@@ -1031,9 +1066,18 @@ mod tests {
         assert!(old.settle_meetings_lock());
         assert!(!old.meetings.require_touch_id);
         old.meetings.require_touch_id = true;
-        let mut again = migrated(&serde_json::to_string(&old).unwrap());
+        let directory = crate::remote::testing::scratch("preferences-lock-again");
+        let path = directory.join("preferences.json");
+        save(&path, &old).unwrap();
+        let mut again = load(&path).unwrap();
         assert!(!again.settle_meetings_lock(), "turned on again by the person, it stays on");
         assert!(again.meetings.require_touch_id);
+        // An older version in between writes only what it knows.
+        fs::write(&path, r#"{"meetings":{"requireTouchId":true}}"#).unwrap();
+        let mut back = load(&path).unwrap();
+        assert!(!back.settle_meetings_lock(), "also after a visit to an older version");
+        assert!(back.meetings.require_touch_id);
+        fs::remove_dir_all(directory).unwrap();
 
         let mut chosen = migrated(r#"{"meetings":{"requireTouchId":true}}"#);
         chosen.change_meetings(|meetings| meetings.shared_screens = !meetings.shared_screens);
@@ -1051,6 +1095,29 @@ mod tests {
         new.meetings.require_touch_id = true;
         assert!(!new.settle_meetings_lock(), "a new device that turns it on in the setup keeps it");
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn meetings_that_exist_stay_locked_when_the_file_does_not_say_whether_they_ask() {
+        // A newer version wrote something in Meetings that this one refuses: the part takes its defaults, the lock does not.
+        let newer = migrated(r#"{"meetings":{"requireTouchId":true,"someNewSetting":1}}"#);
+        assert!(newer.meetings.require_touch_id);
+        let mut off = migrated(r#"{"meetings":{"requireTouchId":false,"someNewSetting":1}}"#);
+        off.keep_unread_lock(true);
+        assert!(!off.meetings.require_touch_id, "who had it off is not asked");
+
+        let directory = crate::remote::testing::scratch("preferences-lock-unread");
+        let gone = load(&directory.join("preferences.json")).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+        for unread in [gone, migrated("[1]"), migrated(r#"{"meetings":{"requireTouchId":"maybe"}}"#)] {
+            let mut new = unread.clone();
+            new.keep_unread_lock(false);
+            assert!(!new.meetings.require_touch_id, "a new device has nothing to lock");
+            let mut kept = unread;
+            kept.keep_unread_lock(true);
+            assert!(kept.meetings.require_touch_id);
+            assert!(!kept.settle_meetings_lock(), "and the first unlock does not turn it off");
+        }
     }
 
     #[test]

@@ -263,12 +263,13 @@ export function mountMeetingPages(host: MeetingPagesHost) {
     return saved;
   }
 
-  function clearPrivatePages(): void {
+  /** The vault locked. `discard`: the person locked it, so no unsaved note waits (`forgetNotes`). */
+  function clearPrivatePages(discard = false): void {
     if (notesId) clearScratch();
     recoveryId = recoveryWriting = undefined;
     recoveryText.value = "";
     recoveryChoice.replaceChildren();
-    live.forgetNotes();
+    live.forgetNotes(discard);
     if (finished) {
       finished = undefined;
       setText(finishName, "");

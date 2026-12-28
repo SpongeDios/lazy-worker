@@ -1031,7 +1031,7 @@ export function mountMeetings(host: Host) {
   const library = mountLibrary({
     translate: t, language: host.language, refreshIcons: host.refreshIcons, fail: error => host.fail(error), remote: host.remote,
     settings: () => settings, change, live, record: () => record.click(),
-    beforeLock: () => pages.prepareNotesForLock(), onLocked: () => pages.clearPrivatePages(),
+    beforeLock: () => pages.prepareNotesForLock(), onLocked: byPerson => pages.clearPrivatePages(byPerson),
     vaultChanged: () => void api.refresh().catch(() => {}),
     summaries: host.remote ? undefined : { chosen: () => !state || summariesChosen(settings), choose: from => jobs.open(from, "summary") },
   });
@@ -1595,7 +1595,7 @@ export function mountMeetings(host: Host) {
           if (current.vault.locked) {
             pages.clearPrivatePages();
             knownVoices.close();
-          }
+          } else live.releaseNotes();
           return current;
         }),
         desktop.listMeetingVoices().catch(() => []),

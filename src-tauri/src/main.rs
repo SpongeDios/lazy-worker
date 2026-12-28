@@ -438,6 +438,9 @@ fn main() {
             }
             app.manage(FirstRun(first_run));
             let mut preferences = preferences::load(&path)?;
+            let vault = Arc::new(meetings::Vault::new(directory.join("meetings"), system.secrets.clone(), system.verification.clone(), system.session_activity.clone()));
+            // Before anything saves them.
+            preferences.keep_unread_lock(vault.state().exists);
             // A client that went through the typed Pass-through address, which is gone, now leaves from
             // this Mac. The preferences say so once: saved now, and told in the bell below.
             let moved = std::mem::take(&mut preferences.proxy.moved);
@@ -446,7 +449,6 @@ fn main() {
             }
             let start_tools_on_launch = preferences.start_tools_on_launch;
             let detect_meetings = preferences.quick_start.meetings;
-            let vault = Arc::new(meetings::Vault::new(directory.join("meetings"), system.secrets.clone(), system.verification.clone(), system.session_activity.clone()));
             // A person who used Meetings before the first-use steps existed never sees them.
             if !preferences.meetings.first_use_done && vault.state().exists {
                 preferences.meetings.first_use_done = true;

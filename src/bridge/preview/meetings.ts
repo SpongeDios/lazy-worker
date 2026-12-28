@@ -503,6 +503,8 @@ export function onMeetingsLockOff(off: () => void): void {
 export async function lockMeetings(): Promise<void> {
   previewLocked = true;
 }
+// The preview has no screen lock or idle time: `window.dispatchEvent(new Event("vault-locked"))` stands in for them.
+window.addEventListener("vault-locked", () => { previewLocked = true; });
 
 export async function recoverMeetings(): Promise<void> {
   previewGate("recoverMeetings");

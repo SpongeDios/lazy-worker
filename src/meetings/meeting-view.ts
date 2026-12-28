@@ -70,6 +70,8 @@ export function mountLiveView(host: Host, bridge: Bridge = createBridge({
   let visibility = 0;
   type Draft = { fromFloating?: boolean; base: string; value: string; label: string; error?: "save" | "conflict"; write?: Promise<boolean>; copied?: string };
   const drafts = new Map<string, Draft>();
+  /** The vault locked with notes that were not saved: they wait here, and no page shows them until it opens. */
+  let held = false;
   let retryPending = false;
 
   // --- The capsule -------------------------------------------------------------------------------------------------
@@ -632,14 +634,29 @@ export function mountLiveView(host: Host, bridge: Bridge = createBridge({
       const draft = drafts.get(id);
       if (draft?.value === value) draft.copied = value;
     },
-    noteDrafts: () => [...drafts].flatMap(([id, draft]) => draft.error ? [{ id, label: draft.label, error: draft.error }] : []),
-    noteDraft: (id: string) => drafts.get(id)?.value,
-    forgetNotes(): void {
-      drafts.clear();
+    noteDrafts: () => held ? [] : [...drafts].flatMap(([id, draft]) => draft.error ? [{ id, label: draft.label, error: draft.error }] : []),
+    noteDraft: (id: string) => held ? undefined : drafts.get(id)?.value,
+    /**
+     * The vault locked: no note stays on a page. With `discard` the person locked it, after each note was saved, copied or
+     * given up. A lock that came by itself asked nothing, so what was not saved waits for `releaseNotes`.
+     */
+    forgetNotes(discard: boolean): void {
+      if (discard) drafts.clear();
+      held = drafts.size > 0;
       visibility += 1;
       end();
+      // Nothing is written to a vault that is locked.
+      window.clearTimeout(notesTimer);
+      notesMeeting = undefined;
       detachNotes();
       model.notes = "";
+      host.notesChanged?.();
+    },
+    /** The vault opened: the notes that waited are saved now, and the ones that cannot be are offered again. */
+    releaseNotes(): void {
+      if (!held) return;
+      held = false;
+      for (const [id, draft] of drafts) if (draft.error !== "conflict") void writeDraft(id);
       host.notesChanged?.();
     },
     /** Shows the live view while a recording runs, and reads its lines. It stops listening when the recording is over. */

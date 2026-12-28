@@ -43,7 +43,8 @@ type Host = {
   /** Who writes the summaries: whether the person chose it, and the place where they do. */
   summaries?: { chosen(): boolean; choose(from: HTMLElement): void };
   beforeLock?(): Promise<boolean>;
-  onLocked?(): void;
+  /** `byPerson`: with the button, not by itself (the screen, the idle time). */
+  onLocked?(byPerson: boolean): void;
   /** The vault opened or locked: what else shows it reads it again. */
   vaultChanged?(): void;
   /** The live view of the meeting that runs (`meeting-view.ts`). */
@@ -224,7 +225,7 @@ export function mountLibrary(host: Host) {
       if (lock !== null) return;
       await desktop.lockMeetings();
       lock = "locked";
-      await forget();
+      await forget(true);
       render();
       host.vaultChanged?.();
     } finally {
@@ -1302,9 +1303,9 @@ export function mountLibrary(host: Host) {
   }
 
   /** The vault locked: nothing of a meeting stays on the page. */
-  async function forget(): Promise<void> {
+  async function forget(byPerson = false): Promise<void> {
     vaultEpoch += 1;
-    host.onLocked?.();
+    host.onLocked?.(byPerson);
     hideNow(main, true);
     hideNow(column, true);
     data = { meetings: [], folders: [], tags: [] };
