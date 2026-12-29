@@ -1,6 +1,4 @@
 # Media that someone opened and that holds nothing real: the id of its content and its path. `node scripts/check-private.mjs --seen <file>` writes it.
-2b4633aa5979c577e392f7b09bbb3bb0bfe6bcd9 ctx-doc.png
-2b4633aa5979c577e392f7b09bbb3bb0bfe6bcd9 ctx-list.png
 e7687d1f84ec74e8efd0378711f664153630336b docs/design/clay-workshop/assets/ai-cloud.webp
 1b7cad88451b2637ddb36bca5a06c0849cca0fe7 docs/design/clay-workshop/assets/bubble-1.webp
 005609db1e8bba398204870d966577bc3c0f3081 docs/design/clay-workshop/assets/bubble-2.webp
@@ -143,8 +141,6 @@ b583dad1a32f2b4fad0d0a69c9171c7622aaffbf docs/images/meetings.gif
 a7491157b6010e430875c2dfa88f506916f0705c docs/images/whiteboard.gif
 f5f279dcf8b19b6253ec7fbaf3613d3c9ece4bd2 scripts/disk-image/background.png
 9a66c29083d3ba19519fb3d9ccfd76e81d5b47d8 scripts/disk-image/background@2x.png
-e53e33066199cae92cc93ac1106788427ccee0e4 shots/walk50/z-awake.png
-1b74575620ea5a59cb976ffee52ddff521f1dca9 shots/walk50/z-people.png
 12099516ac315c7071b4553ad0a173b456a87380 src-tauri/icons/icon.png
 53079e94d51490daf4c66337ff58bfb14fb7bc33 src-tauri/icons/linux/128.png
 98c06b85ea7d01295225e670aee451e50664459f src-tauri/icons/linux/256.png
