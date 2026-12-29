@@ -697,6 +697,15 @@ export type DeviceKind = "laptop" | "desktop";
 /** Stable installs tested releases only; Beta also the betas, which bring new features first. */
 export type UpdateChannel = "stable" | "beta";
 export type MailboxParty = { device: string } | { peer: string };
+/**
+ * The one conversation with a device. The app keeps it apart by who opens the link: `device` is what goes through this
+ * device's control of it, and `peer` what goes through its control of this one.
+ */
+export type MailboxWith = { id: string; device: boolean; peer: boolean };
+/** The sides that a conversation has, the one that this device opens first. */
+export function mailboxParties({ id, device, peer }: MailboxWith): MailboxParty[] {
+  return [...(device ? [{ device: id }] : []), ...(peer ? [{ peer: id }] : [])];
+}
 /** What a paste sent from the pasteboard: copied files and folders, a picture as a PNG file, or nothing. */
 export type MailboxPasted = { sent: "files" | "image" | "none"; count: number };
 export type MailboxStatus = "compressing" | "queued" | "sending" | "delivered" | "waiting" | "pickingUp" | "arriving"
@@ -754,8 +763,7 @@ export type Controller = {
   lastAccess: number | null;
   /** True while the device has an open connection. */
   connected: boolean;
-  /** `custom` is the list that choosing Custom brings back: the last one, or the one a pairing offers. */
-  permissions: Record<ControllerPermission, boolean> & { level: AccessLevel; custom: CapabilityId[] };
+  permissions: Record<ControllerPermission, boolean> & { level: AccessLevel };
   /** The shell that this device granted it. Only the person at this device turns it on. */
   shell: ShellState;
   /** The files that this device shared with it, or `null` while they are off. Only the person at this device turns them on. */
@@ -867,6 +875,11 @@ export type BridgeChoice = { name: string; device: string; title: string | null;
  * of services it bridges from other devices it controls.
  */
 export type HubShare = { noPassThrough?: boolean; noProviders?: string[]; noBridged?: string[] };
+/** Stands in `noProviders` for every provider server, those added later too. */
+export const everyProvider = "every-provider";
+/** Whether a share lends any provider, and whether it lends the server `id`. */
+export const lendsProviders = (share: HubShare): boolean => !share.noProviders?.includes(everyProvider);
+export const lendsProvider = (share: HubShare, id: string): boolean => lendsProviders(share) && !share.noProviders?.includes(id);
 /** How this device lets others in over SSH. `macosMajor` is the major version of macOS. */
 export type RemoteAccess = {
   remoteLogin: "off" | "on";
@@ -884,7 +897,8 @@ export type RemoteAccess = {
 /** `ours` says that the switch is here and not in the settings of the system. */
 export type ScreenSharing = { on: boolean; userAllowed: boolean | null; ours?: boolean };
 /** Whether this device lets another one pair with it. `expires` is Unix seconds. */
-export type PairingState = { open: boolean; expires: number | null; attemptsLeft: number };
+/** `paired` is the id of the device that came in with the code of the last window, once that window is closed. */
+export type PairingState = { open: boolean; expires: number | null; attemptsLeft: number; paired?: string };
 /** What this device shows while it waits for another one to pair. `account` is the name the other device types. */
 export type OpenedPairing = { code: string; account: string; expires: number };
 /** A device that announced an SSH server on this network. */

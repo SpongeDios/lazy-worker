@@ -122,6 +122,13 @@ pub enum Request {
         #[serde(default)]
         dials: Option<String>,
     },
+    /// Lets a device that this one just paired with control it too, with the level chosen here and no second code
+    /// (`remote::pair_back`). Only the person here sends it.
+    PairBack { id: String, level: Level },
+    /// Asks for the public key of this device, right after the sender proved its code.
+    GetPairBackKey,
+    /// Says where the sender is, so this device can control it. The sender already let this one in.
+    AcceptPairBack { offer: crate::remote::pair_back::Offer },
     ForgetDevice { id: String },
     /// Sent by a device that controls this one when the person there removes this device: this
     /// device takes the key of the sender out, as Remove does here. It names no device: the sender

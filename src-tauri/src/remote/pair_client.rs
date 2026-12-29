@@ -115,9 +115,19 @@ pub fn controller_session(
     })
 }
 
+/// Refuses a device that says it is `id`, one that this device controls already, and that is found behind another host key
+/// (`key`), or that cannot be dialed when the known one can.
+pub(super) fn same_device(layout: &Layout, store: &Store, id: &str, key: Option<&HostKey>) -> Result<(), &'static str> {
+    if store.get(id).is_none_or(|known| known.held) {
+        return Ok(());
+    }
+    let pinned = known_hosts::pinned(layout, &DeviceId::parse(id)?)?;
+    (key.is_some() && pinned.as_ref() == key).then_some(()).ok_or("pairingHostMismatch")
+}
+
 /// Pins the host key under the id of the target and saves the device. A failure puts the pin
 /// back as it was, so nothing stays half done.
-fn conclude(
+pub(super) fn conclude(
     layout: &Layout,
     store: &Store,
     destination: &Destination,
@@ -192,11 +202,13 @@ fn connect<T>(
 pub struct Dialer {
     layout: Layout,
     homes: Store,
+    /// The devices that this one controls, whose host key a pairing never replaces.
+    controlled: Option<Store>,
 }
 
 impl Dialer {
-    pub fn new(layout: Layout, homes: Store) -> Self {
-        Self { layout, homes }
+    pub fn new(layout: Layout, homes: Store, controlled: Option<Store>) -> Self {
+        Self { layout, homes, controlled }
     }
 }
 
@@ -210,6 +222,9 @@ impl Dial for Dialer {
     }
 
     fn keep(&self, controller: &Party, at: &Destination, key: &HostKey) -> Result<(), &'static str> {
+        if let Some(controlled) = &self.controlled {
+            same_device(&self.layout, controlled, &controller.id, Some(key))?;
+        }
         let target = TargetInfo { id: controller.id.clone(), name: controller.name.clone(), kind: controller.kind };
         let reached = discovery::address_of(at.host());
         let paired = Paired { target, account: at.user().to_owned() };
@@ -566,6 +581,25 @@ mod tests {
         // The last choice holds, and pairing never grants the shell.
         assert_eq!(rig.peers.get(ID_A).unwrap().permissions, PeerPermissions { shell: false, ..chosen.clone() });
         assert_eq!(rig.pairing.set_permissions(chosen), Err("pairingClosed"));
+    }
+
+    #[test]
+    fn a_code_never_replaces_the_key_of_a_known_device_and_the_window_says_who_came() {
+        let rig = rig("pair-claims");
+        // Any valid key that is not the one of the device that comes in.
+        let mut known = crate::remote::peers::testing::peer(ID_A, "Known");
+        known.public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHKjGk2Wx4XBjjiB3D8MToO7hsZa2IGGUxDFhJHVv/Lo".into();
+        rig.peers.insert(known.clone()).unwrap();
+        let code = rig.open(true, true, true);
+        assert!(rig.plain(&code).is_err());
+        assert_eq!(rig.peers.get(ID_A).unwrap().public_key, known.public_key);
+        assert_eq!(rig.pairing.state().paired, None);
+        // Once the person removes it here, it can pair again.
+        rig.peers.remove(ID_A).unwrap();
+        let code = rig.open(true, true, true);
+        assert_eq!(rig.pairing.state().paired, None);
+        rig.plain(&code).unwrap();
+        assert_eq!(rig.pairing.state().paired.as_deref(), Some(ID_A));
     }
 
     #[test]

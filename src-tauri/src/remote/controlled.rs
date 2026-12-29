@@ -83,6 +83,10 @@ const HELD_USER: &str = "device";
 /// other device, and their Pass-throughs.
 pub const MAX_BRIDGED: usize = 4 * crate::providers::MAX_SERVERS;
 
+/// Stands in `Share::no_providers` for every provider server, those added later too. A version that does not
+/// know it reads it as one more id.
+pub const EVERY_PROVIDER: &str = "every-provider";
+
 /// What this Mac, as the hub, keeps back from a device it controls. By default it keeps back
 /// nothing: everything that is on here (its Pass-through and each provider server) is shared with every device it controls. Only what is kept back is stored. The device reaches the
 /// rest only through channels that this Mac opens to it (`super::hub`).
@@ -120,9 +124,41 @@ impl Share {
         if valid && bridged_valid { Ok(()) } else { Err("badRequest") }
     }
 
+    /// Whether the device may use provider servers through this one at all.
+    pub fn lends_providers(&self) -> bool {
+        !self.no_providers.iter().any(|kept| kept == EVERY_PROVIDER)
+    }
+
     /// Whether the provider server `id` is shared, when it is on here.
     pub fn covers_provider(&self, id: &str) -> bool {
-        !self.no_providers.iter().any(|kept| kept == id)
+        self.lends_providers() && !self.no_providers.iter().any(|kept| kept == id)
+    }
+
+    /// This share with the internet and the providers on or off as a whole. The providers kept back one by one stay so.
+    pub fn lending(&self, pass_through: bool, providers: bool) -> Self {
+        let mut share = Self { no_pass_through: !pass_through, ..self.clone() };
+        // What stands after the mark is not a choice of the person (`naming`).
+        if let Some(mark) = share.no_providers.iter().position(|kept| kept == EVERY_PROVIDER) {
+            share.no_providers.truncate(mark);
+        }
+        if !providers {
+            share.no_providers.truncate(crate::providers::MAX_SERVERS - 1);
+            share.no_providers.push(EVERY_PROVIDER.to_owned());
+        }
+        share
+    }
+
+    /// This share as it is saved: with every provider kept back, `servers` follow the mark by name, because an older
+    /// version does not know the mark and would lend them again.
+    pub fn naming(mut self, servers: &[String]) -> Self {
+        if !self.lends_providers() {
+            for server in servers {
+                if self.no_providers.len() < crate::providers::MAX_SERVERS && !self.no_providers.contains(server) {
+                    self.no_providers.push(server.clone());
+                }
+            }
+        }
+        self
     }
 
     /// Whether `service` is shared, when it is on here.
@@ -132,7 +168,13 @@ impl Share {
             super::stream::Service::Provider(id) => self.covers_provider(id),
             // A hub shares no screen and no application.
             super::stream::Service::Screen | super::stream::Service::UseApplication | super::stream::Service::Control => false,
-            super::stream::Service::Bridged { .. } => !self.no_bridged.iter().any(|kept| *kept == service.argument()),
+            // The internet and the providers of another device go through this one, so its two switches cover them too.
+            super::stream::Service::Bridged { service: inner, .. } => {
+                (match &**inner {
+                    super::stream::Service::PassThrough => !self.no_pass_through,
+                    _ => self.lends_providers(),
+                }) && !self.no_bridged.iter().any(|kept| *kept == service.argument())
+            }
         }
     }
 
@@ -1118,6 +1160,11 @@ mod tests {
         assert!(!kept.covers(&Service::PassThrough));
         assert!(!kept.covers(&Service::Provider("p-kimi".into())) && kept.covers(&Service::Provider("p-new".into())));
         assert!(Share { no_providers: vec!["p-kimi".into(), "p-kimi".into()], ..Default::default() }.validate().is_err());
+        // Every provider off is saved with their names too, for an older version, and those names are no choice of the person.
+        let off = Share { no_providers: vec!["p-kimi".into()], ..Default::default() }.lending(true, false).naming(&["p-glm".to_owned(), "p-kimi".to_owned()]);
+        assert_eq!(off.no_providers, ["p-kimi", EVERY_PROVIDER, "p-glm"]);
+        assert!(off.validate().is_ok() && off.lending(true, false).naming(&["p-glm".to_owned()]) == off);
+        assert_eq!(off.lending(true, true).no_providers, ["p-kimi"]);
         // A bridged service is kept back by its name, and only that one.
         let other = "fedcba9876543210fedcba9876543210";
         let kimi = Service::bridged(other, Service::Provider("p-kimi".into()));

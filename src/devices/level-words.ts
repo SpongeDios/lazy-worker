@@ -2,45 +2,67 @@ import type { AccessLevel, CapabilityId } from "../bridge/desktop";
 import type { Message } from "../i18n/messages";
 import { fill } from "../ui/fill";
 
-// The words and the reading of access levels, apart from the window that shows them so they can be tested without a page.
+// The words and the reading of what a device may do here, apart from the panel that shows them so they can be tested
+// without a page. A level is what the app stores; the person sees two shortcuts and the permissions they turn on.
 
-export type LevelKind = AccessLevel["kind"];
+/** A shortcut turns a set of permissions on or off at once. Neither one is ever chosen by another device. */
+export type Shortcut = "messages" | "recommended";
 
-/** The three levels, from the most to the least, with their icon, word, and plain hint. */
-export const levels: { kind: LevelKind; icon: string; label: Message; hint: Message }[] = [
-  { kind: "full", icon: "shield-check", label: "levelFull", hint: "levelFullHint" },
-  { kind: "custom", icon: "sliders-horizontal", label: "levelCustom", hint: "levelCustomHint" },
-  { kind: "paired", icon: "link", label: "levelPaired", hint: "levelPairedHint" },
-];
-export const levelOf = (kind: LevelKind) => levels.find(item => item.kind === kind)!;
-
-/**
- * The word of a level. Custom says how many capabilities its list grants, also while another level is on: `custom` is
- * the list it brings back.
- */
-export function levelWord(t: (key: Message) => string, level: AccessLevel | undefined, kind: LevelKind, total: number,
-  custom?: readonly CapabilityId[], recommended?: readonly CapabilityId[]): string {
-  if (kind === "custom") {
-    const list = level?.kind === "custom" ? level.capabilities : custom;
-    // The list that the app recommends for a device of the person's own has its own name; any other list is Custom.
-    if (list) return fill(t(recommended && sameList(list, recommended) ? "levelRecommendedCount" : "levelCustomCount"), { n: list.length, m: total });
-  }
-  return t(levelOf(kind).label);
-}
+/** The one that runs in the other direction: that device lends this one its own. It is shown apart and never counted. */
+export const reverseCapability: CapabilityId = "hub";
 
 /** Whether two capability lists hold the same capabilities, in any order. */
 export function sameList(a: readonly CapabilityId[], b: readonly CapabilityId[]): boolean {
   return a.length === b.length && a.every(id => b.includes(id));
 }
 
-/** Who a device is for: the person's own (`mine`), which the app offers its recommended level for, or another person's. */
-export type Owner = "mine" | "other";
-/** The two levels the owner question picks between, as the app offers them. Neither is ever chosen by another device. */
-export type OwnerLevels = { recommended: AccessLevel; other: AccessLevel };
-
-/** The answer that the level in force reads as, or nothing for a level that is neither of the two. */
-export function ownerOf(level: AccessLevel, offered: OwnerLevels): Owner | undefined {
-  const same = (other: AccessLevel): boolean => level.kind === "custom" && other.kind === "custom" && sameList(level.capabilities, other.capabilities);
-  return same(offered.recommended) ? "mine" : same(offered.other) ? "other" : undefined;
+/** What a level grants, of what this device offers and in its order. */
+export function grantedBy(level: AccessLevel, offered: readonly CapabilityId[]): CapabilityId[] {
+  if (level.kind === "full") return [...offered];
+  const list: readonly CapabilityId[] = level.kind === "paired" ? ["mailbox"] : level.capabilities;
+  return offered.filter(id => list.includes(id));
 }
 
+/**
+ * The shortcut that a level reads as, or nothing for a list the person made. Messages only says that the mailbox is all
+ * there is, so it is not that while Files or Terminal is on (`sensitive`). The recommended one never speaks for those two.
+ */
+export function shortcutOf(level: AccessLevel, recommended: AccessLevel | undefined, sensitive = false): Shortcut | undefined {
+  if (level.kind === "paired" || (level.kind === "custom" && sameList(level.capabilities, ["mailbox"]))) return sensitive ? undefined : "messages";
+  return level.kind === "custom" && recommended?.kind === "custom" && sameList(level.capabilities, recommended.capabilities) ? "recommended" : undefined;
+}
+
+/** The one name of what a device may do here: a shortcut, a list the person made, or all of it, which an earlier version offered. */
+export function levelName(level: AccessLevel, recommended: AccessLevel | undefined, sensitive = false): Message {
+  const shortcut = shortcutOf(level, recommended, sensitive);
+  return shortcut === "messages" ? "levelMessages" : shortcut === "recommended" ? "levelRecommended" : level.kind === "full" ? "levelFull" : "levelCustom";
+}
+
+/** How many permissions are on: `8 of 10 on`, `Custom · 7 of 10 on`, or that all of them are. */
+export function levelCount(t: (key: Message) => string, level: AccessLevel, offered: readonly CapabilityId[], recommended: AccessLevel | undefined, sensitive = false): string {
+  if (level.kind === "full") return t("permsAll");
+  const counted = offered.filter(id => id !== reverseCapability);
+  return fill(t(shortcutOf(level, recommended, sensitive) ? "permsCount" : "permsCustomCount"), { n: grantedBy(level, counted).length, m: counted.length });
+}
+
+/** Names as one phrase: `Kimi`, `Kimi and OpenRouter`, `Kimi, OpenRouter and Groq`. */
+export function joinNames(t: (key: Message) => string, names: string[]): string {
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} ${t("permsAnd")} ${names[names.length - 1]}`;
+}
+
+/** The level with one capability on or off. Using an application needs the list of them, so the two move together where one needs the other. */
+export function withCapability(level: AccessLevel, id: CapabilityId, on: boolean, offered: readonly CapabilityId[]): AccessLevel {
+  const list = new Set(grantedBy(level, offered));
+  if (on) list.add(id); else list.delete(id);
+  if (id === "useApplications" && on) list.add("applications");
+  if (id === "applications" && !on) list.delete("useApplications");
+  return { kind: "custom", capabilities: offered.filter(item => list.has(item)) };
+}
+
+/** The level with Screen too, granting nothing else more: Full already has it, Custom takes it, Messages only becomes the
+ *  mailbox with it. It is `Level::with` of the app. */
+export function withScreen(level: AccessLevel): AccessLevel {
+  if (level.kind === "full") return level;
+  const list: CapabilityId[] = level.kind === "custom" ? level.capabilities : ["mailbox"];
+  return list.includes("screen") ? level : { kind: "custom", capabilities: [...list, "screen"] };
+}

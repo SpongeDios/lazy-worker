@@ -2,10 +2,11 @@ import { type DiscoveredDevice, desktop } from "../bridge/desktop";
 import { type Message } from "../i18n/messages";
 import { note, h, disclosure, icon, collapse, setCollapse, fill, setText, setAttribute } from "../ui/dom";
 import { fadeText, focusShown, only, setHidden } from "../ui/motion";
-import { textField, settingRow as settingRowOf, infoTip, tip, actionButton, emptyState } from "../ui/ui";
+import { textField, settingRow as settingRowOf, infoTip, tip, actionButton, emptyState, segments } from "../ui/ui";
 import { askKnown, rememberExplained, wasExplained } from "../ui/permission";
 import { mountWindow } from "../ui/windows";
 import { resultPanel, connectVisual } from "../ui/success";
+import { mutualSection } from "./device-mutual";
 import type { AppWindow } from "../ui/windows";
 import type { DevicesContext } from "./device-context";
 import { type Row } from "./device-context";
@@ -23,6 +24,8 @@ const stopErrors = new Set(["pairingHostMismatch", "sshHostKeyChanged"]);
 type Found = DiscoveredDevice & { id: string };
 type Chosen = { name: string; host: string; port: number; pairing: DiscoveredDevice["pairing"] };
 type AddStep = "client" | "choose" | "access" | "pair" | "done";
+/** The two halves of the window: this device controls another one, or another one controls this one. */
+type Mode = "control" | "allow";
 /** What this part gives the others (the type is written out so the parts do not depend on each other's inferred types). */
 export type ConnectApi = {
   codeFilter: (text: string) => string;
@@ -31,15 +34,18 @@ export type ConnectApi = {
   renderAddress: () => void;
   renderPairForm: () => void;
   addOverlay: AppWindow;
-  /** Opens Connect a device, from `trigger`. */
-  openAdd: (trigger: HTMLElement) => void;
+  /** Opens Connect a device from `trigger`, on one of its halves. A code that waits here always shows. */
+  openConnect: (trigger: HTMLElement, mode?: Mode) => void;
+  /** Draws what the two halves share: the choice between them and the buttons of the title bar. */
+  renderConnect: () => void;
 };
 
 export function mountConnectDevice(ctx: DevicesContext): ConnectApi {
   const { iconButton, t, bindTip, host, list, bind, overlayRow, kindIcon, oneLine, setOpen, filtered, addButton } = ctx;
 
 
-  // ---- Add device: choose a device on this network or type its address, then pair with its code ----
+  // ---- Connect a device: who controls whom, then one half of the window for each answer ----
+  // ---- Control another device: choose a device on this network or type its address, then pair with its code ----
   const addWindow = document.getElementById("add-device-window")!;
   const addBody = document.getElementById("add-device-body")!;
   const addBack = document.getElementById("add-device-back") as HTMLButtonElement;
@@ -125,16 +131,10 @@ export function mountConnectDevice(ctx: DevicesContext): ConnectApi {
     pairError.root,
     h("div", { class: "guide-actions" }, pairButton));
   // The end of a pairing that worked: the two devices connect, and the window stays with what the person can do next.
-  const addOpen = actionButton({ tone: "primary", icon: "arrow-right", label: h("span") });
-  const addReverse = actionButton({ icon: "lock-keyhole-open", label: bind(h("span"), "pairReverse") });
-  const addDone = actionButton({ icon: "check", label: bind(h("span"), "pairDone") });
-  const addReverseTitle = h("strong");
-  const addReverseNote = h("span", { class: "setting-note" });
+  const addDone = actionButton({ tone: "primary", icon: "check", label: bind(h("span"), "pairDone") });
   // A system that no device can control has no other direction to offer.
-  const addResult = resultPanel({
-    visual: connectVisual(), actions: [addOpen, addDone],
-    next: desktop.system.can.controlled ? { icon: "arrow-left-right", title: addReverseTitle, text: addReverseNote, action: addReverse } : undefined,
-  });
+  const mutual = desktop.system.can.controlled ? mutualSection(ctx, { accessMissing: () => ctx.accessMissing(), showCode: () => openConnect(addButton, "allow") }) : undefined;
+  const addResult = resultPanel({ visual: connectVisual(), actions: [addDone], next: mutual?.root });
   const doneStep = h("div", { class: "pair-step pair-result" }, addResult.root);
   // Windows can come without its SSH client. Nothing here works without it, so it goes first, with what it is and what Windows asks.
   const clientLabel = h("span");
@@ -156,7 +156,50 @@ export function mountConnectDevice(ctx: DevicesContext): ConnectApi {
   const accessStep = h("div", { class: "pair-step pair-result" }, emptyState({
     icon: remoteLogin ? "shield-check" : "monitor", title: accessTitle, text: accessWhy, action: remoteLogin ? accessEnable : undefined,
   }));
-  addBody.append(clientStep, chooseStep, accessStep, pairStep, doneStep);
+  // The window asks for the result, not for who shows the code: each half says that by itself.
+  let mode: Mode = "control";
+  const { controlled } = desktop.system.can;
+  const modeWords: Record<Mode, HTMLElement> = { control: bind(h("span"), "modeControl"), allow: bind(h("span"), "modeAllow") };
+  const modes = segments({ name: "mode", icons: true, class: "connect-modes", choices: [
+    { value: "control", icon: "arrow-up-right", label: modeWords.control }, { value: "allow", icon: "arrow-down-left", label: modeWords.allow },
+  ] });
+  bind(modes, "modeLabel", "aria-label");
+  const modeNote = bind(h("p", { class: "setting-note connect-note" }), "modeControlNote");
+  const controlHalf = h("div", { class: "connect-half" }, clientStep, chooseStep, accessStep, pairStep, doneStep);
+  addBody.append(modes, modeNote, controlHalf);
+  modes.addEventListener("click", event => {
+    const next = (event.target as Element).closest<HTMLElement>("[data-mode]")?.dataset.mode as Mode | undefined;
+    if (next && next !== mode) showMode(next);
+  });
+
+  /** Shows one half. Leaving the other one ends what it was doing: a search, or a code that waited. */
+  function showMode(next: Mode): void {
+    mode = next;
+    if (next === "allow") {
+      stopSearch();
+      ctx.startAllow();
+    } else {
+      ctx.stopAllow();
+      startControl();
+    }
+    renderConnect();
+  }
+
+  function renderConnect(): void {
+    for (const button of modes.querySelectorAll<HTMLElement>("[data-mode]")) setAttribute(button, "aria-pressed", String(button.dataset.mode === mode));
+    mutual?.render();
+    const allowing = mode === "allow";
+    // The choice shows while nothing was chosen in a half yet. A device that waits for its code, or the result, needs none.
+    const first = allowing ? ctx.allowStage() !== "done" : step === "choose" || step === "client";
+    setHidden(modes, !controlled || !first);
+    setHidden(modeNote, allowing || step !== "choose");
+    only([controlHalf, ctx.allowBody], [allowing ? ctx.allowBody : controlHalf]);
+    setHidden(addBack, allowing || (step !== "pair" && step !== "access"));
+    // While a code waits, the close button says that it also ends the pairing.
+    const closeKey = allowing && ctx.allowStage() === "open" ? "pairClosePairing" : "close";
+    if (addClose.dataset.label !== closeKey) addClose.dataset.label = closeKey;
+    setAttribute(addClose, "aria-label", t(closeKey));
+  }
 
   function renderAccess(): void {
     const name = selected?.name ?? "";
@@ -384,9 +427,9 @@ export function mountConnectDevice(ctx: DevicesContext): ConnectApi {
     step = next;
     const shown = { client: clientStep, choose: chooseStep, access: accessStep, pair: pairStep, done: doneStep }[next];
     only([clientStep, chooseStep, accessStep, pairStep, doneStep], [shown]);
-    setHidden(addBack, next !== "pair" && next !== "access");
     renderPairForm();
     renderAccess();
+    renderConnect();
   }
 
   function choose(device: Chosen): void {
@@ -423,17 +466,9 @@ export function mountConnectDevice(ctx: DevicesContext): ConnectApi {
   }
 
   addDone.addEventListener("click", () => addOverlay.close());
-  // The device is already selected under this window, so opening it is closing the window on it.
-  addOpen.addEventListener("click", () => addOverlay.close());
-  // The other direction is the ordinary way in: Allow control here shows a code, and that device enters it in Connect a device.
-  // Nothing is granted by this button, and each device decides at its own window.
-  addReverse.addEventListener("click", () => {
-    addOverlay.close(false);
-    ctx.allowButton.click();
-  });
-  const addOverlay = mountWindow(addWindow, addClose, { onClose: () => {
-    // A successful pairing opened the detail and hid the old trigger.
-    if (step === "done") ctx.detailHost.querySelector<HTMLElement>(".device-pane[data-open] h1")?.focus();
+  /** Ends the search and an attempt that waits, and clears what was typed. */
+  function stopSearch(): void {
+    mutual?.clear();
     scanSequence += 1;
     window.clearTimeout(rescanTimer);
     scanning = false;
@@ -444,11 +479,20 @@ export function mountConnectDevice(ctx: DevicesContext): ConnectApi {
     accountField.value = "";
     codeField.value = "";
     pairErrorKey = undefined;
+  }
+
+  const addOverlay = mountWindow(addWindow, addClose, { onClose: () => {
+    // A successful pairing opened the detail and hid the old trigger.
+    if (mode === "control" && step === "done") ctx.detailHost.querySelector<HTMLElement>(".device-pane[data-open] h1")?.focus();
+    stopSearch();
+    ctx.stopAllow();
+    mode = "control";
     showStep("choose");
     renderAddress();
   } });
 
-  function openAdd(trigger: HTMLElement): void {
+  /** Shows the first step of the half that controls another device, and searches. */
+  function startControl(): void {
     found = [];
     showOthers = false;
     scanError = undefined;
@@ -456,8 +500,17 @@ export function mountConnectDevice(ctx: DevicesContext): ConnectApi {
     showStep(missing ? "client" : "choose");
     renderAddress();
     renderClient();
-    addOverlay.open(trigger, missing ? clientInstall : addressField);
-    if (!missing) void scan();
+    if (!missing && addOverlay.isOpen()) void scan();
+  }
+
+  function openConnect(trigger: HTMLElement, wanted: Mode = "control"): void {
+    const next = controlled && (wanted === "allow" || ctx.overview?.thisDevice.pairing.open === true) ? "allow" : "control";
+    if (!addOverlay.isOpen()) {
+      if (!ctx.allowBody.isConnected) addBody.append(ctx.allowBody);
+      addOverlay.open(trigger, addClose);
+    }
+    showMode(next);
+    if (next === "control") focusShown(step === "client" ? clientInstall : addressField);
   }
 
   async function submitPair(): Promise<void> {
@@ -476,10 +529,8 @@ export function mountConnectDevice(ctx: DevicesContext): ConnectApi {
       if (attempt === addAttempt) {
         showStep("done");
         addResult.show(fill(t("pairPaired"), { name: device.name }), true);
-        setText(addOpen.querySelector("span")!, fill(t("pairOpenDevice"), { name: device.name }));
-        setText(addReverseTitle, fill(t("pairReverseHereTitle"), { name: device.name }));
-        setText(addReverseNote, fill(t("pairReverseHere"), { name: device.name }));
-        focusShown(addOpen);
+        mutual?.show(device);
+        focusShown(addDone);
       }
       await ctx.refresh();
       return;
@@ -526,6 +577,10 @@ export function mountConnectDevice(ctx: DevicesContext): ConnectApi {
   });
 
   addButton.setAttribute("aria-haspopup", "dialog");
-  addButton.addEventListener("click", () => openAdd(addButton));
-  return { codeFilter, settleIcons, renderFound, renderAddress, renderPairForm, addOverlay, openAdd };
+  addButton.addEventListener("click", () => openConnect(addButton));
+  ctx.track(() => {
+    ctx.setTip(addButton.parentElement!, t("addDeviceTip"));
+    setAttribute(addButton, "aria-label", t("addDevice"));
+  }, false);
+  return { codeFilter, settleIcons, renderFound, renderAddress, renderPairForm, addOverlay, openConnect, renderConnect };
 }

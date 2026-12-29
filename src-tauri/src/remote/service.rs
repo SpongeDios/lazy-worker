@@ -13,8 +13,9 @@ use super::{
     log::{Entry, Log},
     mirror,
     mirror_quick,
+    pair_back::{self, Door, Offer},
     pair_client,
-    pake::{Own, OwnDevice},
+    pake::{Own, OwnDevice, TargetInfo},
     pairing::{Opened, Pairing},
     peers::{clean_name, Peer, PeerPermissions, Peers},
     route::Route,
@@ -88,6 +89,10 @@ impl Handler for Dispatcher {
 
     fn controls_held(&self, peer: &str) -> bool {
         self.0.try_state::<Service>().and_then(|service| service.device(peer)).is_some_and(|device| device.held)
+    }
+
+    fn keeps_provider_back(&self, peer: &str, server: &str) -> bool {
+        self.0.try_state::<Service>().is_some_and(|service| service.keeps_provider_back(peer, server))
     }
 
     /// The Pass-through of this Mac, while it is on. A target it refuses is a security event, with
@@ -285,6 +290,9 @@ impl HubApp {
         else {
             return std::collections::HashMap::new();
         };
+        if let Some(Ok(running)) = self.0.try_state::<Service>().as_ref().map(|service| service.running()) {
+            *running.providers_known.lock().unwrap_or_else(|error| error.into_inner()) = servers.iter().map(|server| server.id.clone()).collect();
+        }
         // Model names go with the share, so the device can launch with them. Never a key or an address.
         let servers = providers.shared(&servers, true);
         hub_wanted(devices, pass_through_on, &servers, &bridges)
@@ -397,6 +405,39 @@ fn hub_wanted(
     wanted
 }
 
+/// Whether `peer` controls this device, and is not here only for the link by which this one controls it.
+fn controls_here(peer: &Peer, device: &Controlled) -> bool {
+    !(device.held && peer.permissions.is_nothing())
+}
+
+/// What `device` may use of this one. A device that also controls this one has one permission for the internet and one
+/// for the providers, those of its level here, whichever way it reaches them.
+fn lent(peers: &super::peers::Peers, device: &Controlled) -> super::controlled::Share {
+    match peers.get(&device.id).filter(|peer| controls_here(peer, device)) {
+        Some(peer) => device.share.lending(peer.permissions.allows(Capability::PassThrough), peer.permissions.allows(Capability::Providers)),
+        None => device.share.clone(),
+    }
+}
+
+/// An older version kept the two ways apart. What the person closed in the share of a device closes in its level too,
+/// so the update opens nothing.
+fn close_both_ways(peers: &super::peers::Peers, store: &Store) {
+    let can = crate::platform::system().capabilities;
+    for device in store.list() {
+        let Some(peer) = peers.get(&device.id).filter(|peer| controls_here(peer, &device)) else { continue };
+        let mut level = peer.permissions.level.clone();
+        if device.share.no_pass_through {
+            level = level.without(Capability::PassThrough, &can);
+        }
+        if !device.share.lends_providers() {
+            level = level.without(Capability::Providers, &can);
+        }
+        if level != peer.permissions.level {
+            let _ = peers.set_permissions(&device.id, level);
+        }
+    }
+}
+
 /// How often the hub reads what each device it controls has on, to bridge it to the others.
 const BRIDGE_TICK: Duration = Duration::from_secs(15);
 /// How long the hub waits before it reads a device again that did not answer.
@@ -502,6 +543,14 @@ struct Running {
     /// When the pending removals were last tried, and whether a try is running.
     leaves_tried: Mutex<Option<Instant>>,
     leaves_running: AtomicBool,
+    /// The device that this one is letting in with no second code (`pair_back`). It may ask who answers here.
+    offered: Mutex<Option<String>>,
+    /// Held while a pairing is made to go both ways, on either side.
+    pair_back_gate: Mutex<()>,
+    /// Counts what takes access away here, so a device that is being let in meanwhile stays out.
+    cuts: AtomicU64,
+    /// The provider servers of this device, as its hub read them last (`Share::naming`).
+    providers_known: Mutex<Vec<String>>,
     /// Held while one pending removal is tried, brought back, or dropped, so the three never race.
     leave_gate: Mutex<()>,
 }
@@ -755,11 +804,14 @@ impl Service {
             layout.devices_file(),
             Arc::new(SshProbe::new(layout.clone(), hub_channels.clone())),
         );
+        if let Ok(store) = &controlled {
+            close_both_ways(&peers, store);
+        }
         let homes = Store::open(layout.homes_file(), Arc::new(SshProbe::new(layout.clone(), hub_channels.clone())))?;
         let pairing = Pairing::new(peers.clone(), log.clone(), keys.clone(), own.clone());
         // On a system that no other device can dial, the person still gives the same code, and this device dials.
         let pairing = Arc::new(match dials {
-            true => pairing.dialing(Arc::new(pair_client::Dialer::new(layout.clone(), homes.clone()))),
+            true => pairing.dialing(Arc::new(pair_client::Dialer::new(layout.clone(), homes.clone(), controlled.as_ref().ok().cloned()))),
             false => pairing,
         });
         // The host file of a try or a pairing that a crash left behind, or of a device that is gone.
@@ -819,6 +871,10 @@ impl Service {
             leave_clients: Clients::new(SshTransport::new(layout.clone(), None, hub_channels.clone())),
             leaves_tried: Mutex::default(),
             leaves_running: AtomicBool::new(false),
+            offered: Mutex::default(),
+            pair_back_gate: Mutex::default(),
+            cuts: AtomicU64::default(),
+            providers_known: Mutex::default(),
             leave_gate: Mutex::default(),
         })
     }
@@ -1031,7 +1087,47 @@ impl Service {
         if before.level != level.normalized() {
             let _ = running.log.append(&Entry::new(Some(id), Some(&name), "peerPermissions", "ok"));
         }
+        // What goes off closes in the share too, also for a device whose level says nothing any more (`controls_here`).
+        if let (Ok(store), Some(device)) = (&running.controlled, self.device(id)) {
+            let keeps = |capability, lends| lends && !lost.contains(&capability);
+            let share = device.share.lending(keeps(Capability::PassThrough, !device.share.no_pass_through), keeps(Capability::Providers, device.share.lends_providers()));
+            if share.no_pass_through != device.share.no_pass_through || share.lends_providers() != device.share.lends_providers() {
+                store.set_share(id, &share)?;
+            }
+        }
+        Self::settle_share(running, id);
         Ok(lost)
+    }
+
+    /// Saves in the share of a device what its level here says of the internet and the providers, so it stays when the
+    /// device no longer controls this one. The links of this hub follow at once.
+    fn settle_share(running: &Running, id: &str) {
+        let Ok(store) = &running.controlled else { return };
+        let Some(device) = store.get(id) else { return };
+        let servers = running.providers_known.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        let share = lent(&running.peers, &device).naming(&servers);
+        if share != device.share && store.set_share(id, &share).is_ok() {
+            if let Some(hub) = running.hub.get() {
+                hub.sync_now();
+            }
+        }
+    }
+
+    /// Puts the share of a device back as it was, when the device is still here.
+    fn put_share_back(running: &Running, id: &str, share: Option<super::controlled::Share>) {
+        if let (Ok(store), Some(share)) = (&running.controlled, share) {
+            if store.get(id).is_some_and(|device| device.share != share) && store.set_share(id, &share).is_ok() {
+                if let Some(hub) = running.hub.get() {
+                    hub.sync_now();
+                }
+            }
+        }
+    }
+
+    /// Whether the person here keeps the provider server `server` back from the device `id`.
+    pub fn keeps_provider_back(&self, id: &str, server: &str) -> bool {
+        let Ok(running) = self.running() else { return true };
+        self.device(id).is_some_and(|device| !lent(&running.peers, &device).covers_provider(server))
     }
 
     /// Whether a device is paired and its level grants `capability` here.
@@ -1091,10 +1187,12 @@ impl Service {
     pub fn remove_peer(&self, id: &str) -> Result<(), &'static str> {
         DeviceId::parse(id)?;
         let running = self.running()?;
+        running.cuts.fetch_add(1, Ordering::AcqRel);
         // This device still controls it, over a link that needs its key here: it only loses what it may do.
         if self.device(id).is_some_and(|device| device.held) {
             return self.leave_only_its_link(id);
         }
+        Self::settle_share(running, id);
         let peer = running.peers.remove(id)?.ok_or("notPaired")?;
         running.uploads.cancel_peer(id);
         running.hub_channels.forget(id);
@@ -1103,7 +1201,9 @@ impl Service {
             if let Some(hub) = running.hub.get() {
                 hub.cut(id);
             }
-            if self.device(id).is_none() {
+            // A device that still has to take the key of this one out is asked only behind its pinned host key.
+            let leaving = running.leaving.as_ref().is_ok_and(|leaving| leaving.list().iter().any(|device| device.id == id));
+            if self.device(id).is_none() && !leaving {
                 DeviceId::parse(id).and_then(|id| known_hosts::unpin(&running.layout, &id))?;
             }
         }
@@ -1131,9 +1231,13 @@ impl Service {
     fn leave_only_its_link(&self, id: &str) -> Result<(), &'static str> {
         let running = self.running()?;
         let name = running.peers.get(id).ok_or("notPaired")?.name;
+        Self::settle_share(running, id);
+        let share = self.device(id).map(|device| device.share);
         let _ = self.revoke_shell(id);
         let _ = self.revoke_files(id);
         let outcome = self.set_permissions(id, Level::custom([])).map(|_| ());
+        // It only stops controlling this one. What this one lends it stays, as for any other device.
+        Self::put_share_back(running, id, share);
         let _ = running.log.append(&Entry::new(Some(id), Some(&name), "removePeer", outcome.err().unwrap_or("ok")));
         outcome
     }
@@ -1316,10 +1420,11 @@ impl Service {
         Ok(streams)
     }
 
-    /// The devices this Mac controls, which are the only ones that its hub shares with.
+    /// The devices this Mac controls, which are the only ones that its hub shares with, each with what it may use now.
     fn hub_devices(&self) -> Vec<Controlled> {
-        self.running().ok().and_then(|running| running.controlled.as_ref().ok().map(Store::list))
-            .unwrap_or_default()
+        let Ok(running) = self.running() else { return Vec::new() };
+        let Ok(store) = &running.controlled else { return Vec::new() };
+        store.list().into_iter().map(|device| Controlled { share: lent(&running.peers, &device), ..device }).collect()
     }
 
     /// Whether the peer `id` is here only to keep the link by which this device controls it: it may do nothing.
@@ -1343,20 +1448,40 @@ impl Service {
     /// Whether this Mac shares `service` with `device`, when it is on here: only with a device it
     /// controls, and only what the person here did not keep back.
     fn hub_covers(&self, device: &str, service: &super::stream::Service) -> bool {
-        self.device(device).is_some_and(|found| found.share.covers(service))
+        let Ok(running) = self.running() else { return false };
+        self.device(device).is_some_and(|found| lent(&running.peers, &found).covers(service))
     }
 
     /// Saves what this Mac keeps back from a device it controls, and applies it at once: a service
-    /// kept back loses its link, and every connection in it. Only the person here sets it.
+    /// kept back loses its link, and every connection in it. The internet and the providers as a whole
+    /// change in the level of a device that also controls this one. Only the person here sets it.
     pub fn set_hub_share(&self, id: &str, share: &super::controlled::Share) -> Result<(), &'static str> {
         DeviceId::parse(id)?;
         let running = self.running()?;
         let store = running.controlled.as_ref().map_err(|code| *code)?;
         let device = store.get(id).ok_or("notPaired")?;
-        if device.share == *share {
+        share.validate()?;
+        let before = lent(&running.peers, &device);
+        if before == *share {
             return Ok(());
         }
+        if let Some(peer) = running.peers.get(id).filter(|peer| controls_here(peer, &device)) {
+            let can = crate::platform::system().capabilities;
+            let mut level = peer.permissions.level.clone();
+            for (capability, on) in [(Capability::PassThrough, !share.no_pass_through), (Capability::Providers, share.lends_providers())] {
+                level = if on { level.with(capability) } else { level.without(capability, &can) };
+            }
+            if level != peer.permissions.level {
+                self.set_permissions(id, level)?;
+            }
+        }
         store.set_share(id, share)?;
+        // A provider kept back ends for the links that the device opened here too.
+        if before.no_providers != share.no_providers {
+            if let Ok(server) = &running.server {
+                server.close_links(id);
+            }
+        }
         let _ = running.log.append(&Entry::new(Some(id), Some(&device.name), "hubShareChanged", "ok"));
         if let Some(hub) = running.hub.get() {
             hub.sync_now();
@@ -1633,7 +1758,7 @@ impl Service {
         outcome
     }
 
-    /// Ends the grants whose time has come, and compares `authorized_keys` once a minute while a
+    /// Ends the grants whose time has come, settles what each device may use, and compares `authorized_keys` once a minute while a
     /// shell is open. The timer calls it with the wall clock.
     pub fn tick(&self, at: u64) {
         let Ok(running) = self.running() else { return };
@@ -1650,6 +1775,12 @@ impl Service {
             })
         });
         self.retry_lines(running);
+        // A device that this one controls was paired the other way too: its new level says what it may use.
+        if let Ok(store) = &running.controlled {
+            for device in store.list() {
+                Self::settle_share(running, &device.id);
+            }
+        }
         let last = running.last_keys_check.load(Ordering::Relaxed);
         if running.watch.active() && at.saturating_sub(last) >= shell::CHECK_EVERY.as_secs() {
             running.last_keys_check.store(at, Ordering::Relaxed);
@@ -2090,6 +2221,7 @@ impl Service {
             .map(|(device, checked)| {
                 let online = seen_online(device, running.clients.connected(&device.id), checked);
                 let mut remote = Remote::new(device, online);
+                remote.share = lent(&running.peers, device);
                 remote.last_version = store.seen_version(&device.id);
                 // A check logs in anew, so its refusal is newer than a session that worked before it: that session
                 // is over, and its link goes, so the next request logs in again.
@@ -2173,14 +2305,184 @@ impl Service {
         self.device(&party.id).map(|device| Remote::new(&device, None)).ok_or("pairingSaveFailed")
     }
 
-    /// Removes a device from this one: the entry, the pinned host key, and the open connection. A
-    /// device that answers takes our key out first (`leaveDevice`). One out of reach is kept in
-    /// `leaving`, with its host key still pinned, and asked when this Mac reaches it again.
+    /// Lets the device `id`, which this one just paired with, control it too, with `level` and no second code
+    /// (`super::pair_back`). It waits for that device, so call it off the main thread.
+    pub fn pair_back(&self, id: &str, level: Level) -> Result<(), &'static str> {
+        let running = self.running()?;
+        self.pair_back_with(id, level, || self.offer(), |device, request, wait| running.clients.call_within(device, request, wait))
+    }
+
+    fn pair_back_with(
+        &self,
+        id: &str,
+        level: Level,
+        offer: impl FnOnce() -> Result<Offer, &'static str>,
+        ask: impl Fn(&Controlled, &Value, Duration) -> Result<Value, &'static str>,
+    ) -> Result<(), &'static str> {
+        let target = DeviceId::parse(id)?;
+        let running = self.running()?;
+        let _gate = running.pair_back_gate.try_lock().map_err(|_| "pairingBusy")?;
+        let cuts = running.cuts.load(Ordering::Acquire);
+        let device = self.device(id).ok_or("notPaired")?;
+        let known = running.peers.get(id);
+        if known.as_ref().is_some_and(|peer| controls_here(peer, &device)) {
+            return self.set_permissions(id, level).map(|_| ());
+        }
+        let ask = |request: Value, wait| {
+            ask(&device, &request, wait).map_err(|code| if leave_unsupported(code) { "pairBackUnsupported" } else { code })
+        };
+        let key = ask(serde_json::json!({ "command": pair_back::KEY }), pair_back::KEY_WAIT)?;
+        let key = key.as_str().ok_or("remoteFailed")?;
+        let mut peer = Peer::new(&target, &device.name, device.kind, key, now()).map_err(|_| "remoteFailed")?;
+        // It may do nothing here until it proved that it reaches this device, and what it was not lent stays so.
+        peer.permissions = PeerPermissions::new(Level::custom([]));
+        let can = crate::platform::system().capabilities;
+        let level = if device.share.no_pass_through { level.without(Capability::PassThrough, &can) } else { level };
+        let level = if device.share.lends_providers() { level } else { level.without(Capability::Providers, &can) };
+        // The key of a device that keeps a link here is the one that the code proved.
+        if known.is_some_and(|known| known.public_key != peer.public_key) {
+            return Err("pairingHostMismatch");
+        }
+        let offer = offer()?;
+        running.peers.insert(peer.clone())?;
+        *running.offered.lock().unwrap_or_else(|error| error.into_inner()) = Some(id.to_owned());
+        let accepted = running
+            .keys
+            .as_ref()
+            .map_err(|code| *code)
+            .and_then(|keys| keys.install(&peer, &running.peers.networks()))
+            // A device that no other one can dial keeps the link by which that one controls it.
+            .and_then(|()| if offer.door.is_none() { running.homes.insert(device.clone()) } else { Ok(()) })
+            // The person can take access away while this waits, before the device was in the list or after.
+            .and_then(|()| if running.cuts.load(Ordering::Acquire) == cuts { Ok(()) } else { Err("notPaired") })
+            .and_then(|()| ask(serde_json::json!({ "command": pair_back::ACCEPT, "args": { "offer": offer } }), pair_back::ACCEPT_WAIT))
+            .and_then(|_| if running.cuts.load(Ordering::Acquire) == cuts { self.set_permissions(id, level) } else { Err("notPaired") })
+            .and_then(|_| if running.cuts.load(Ordering::Acquire) == cuts { Ok(()) } else { Err("notPaired") });
+        *running.offered.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        if accepted.is_err() {
+            // That device does not control this one, so nothing of its access stays, and it is lent what it was before.
+            let _ = self.remove_peer(id);
+            Self::put_share_back(running, id, Some(device.share.clone()));
+        }
+        let _ = running.log.append(&Entry::new(Some(id), Some(&device.name), "pairBack", accepted.as_ref().err().copied().unwrap_or("ok")));
+        accepted?;
+        self.hub_changed();
+        Ok(())
+    }
+
+    /// Where another device finds this one.
+    fn offer(&self) -> Result<Offer, &'static str> {
+        let running = self.running()?;
+        let network = crate::proxy::network();
+        let tailnet = super::authorized_keys::tailnet_address(&crate::platform::device().interfaces()).map(|address| address.to_string());
+        let hosts = network.hostname.into_iter().chain(network.addresses).chain(tailnet);
+        let door = match running.pairing.dials() {
+            true => None,
+            false => running.pairing.reached_at().map(|(account, host_key)| Some(Door { account, host_key }))?,
+        };
+        Offer::new(hosts, door).map_err(|_| "addressUnknown")
+    }
+
+    /// The public key of this device, for the one that just proved a code here, and for the one that this device is
+    /// letting in now, which so finds out who answers.
+    pub fn pair_back_key(&self, peer: &str) -> Result<String, &'static str> {
+        let running = self.running()?;
+        let offered = running.offered.lock().unwrap_or_else(|error| error.into_inner()).as_deref() == Some(peer);
+        if !offered && !running.pairing.just_paired(peer, pair_back::FRESH) {
+            return Err("pairBackClosed");
+        }
+        (running.own)().map(|own| own.public_key)
+    }
+
+    /// Saves the device `id`, which just proved a code here, as one that this device controls, at the place that it
+    /// says. Answers its name. It connects there, so call it off the main thread.
+    pub fn accept_pair_back(&self, id: &str, offer: &Offer) -> Result<String, &'static str> {
+        let running = self.running()?;
+        self.accept_pair_back_with(id, offer, |at, key| {
+            // Its host key is pinned under a name that lasts only for this call.
+            let temporary = identity::random_id()?;
+            known_hosts::pin(&running.layout, &temporary, key)?;
+            let answer = ssh::ask_address(&running.layout, at, &temporary, &serde_json::json!({ "command": pair_back::KEY }));
+            let _ = known_hosts::unpin(&running.layout, &temporary);
+            answer?.as_str().map(str::to_owned).ok_or("remoteFailed")
+        })
+        .map_err(|code| {
+            let _ = running.log.append(&Entry::new(Some(id), None, "acceptPairBack", code));
+            // What is at the addresses that it named stays here: it only hears that nothing came of it.
+            if matches!(code, "pairBackClosed" | "pairingBusy" | "badMessage" | "notPaired") { code } else { "sshUnreachable" }
+        })
+    }
+
+    fn accept_pair_back_with(
+        &self,
+        id: &str,
+        offer: &Offer,
+        who_answers: impl Fn(&Destination, &known_hosts::HostKey) -> Result<String, &'static str>,
+    ) -> Result<String, &'static str> {
+        let target = DeviceId::parse(id)?;
+        let running = self.running()?;
+        offer.validate()?;
+        let _gate = running.pair_back_gate.try_lock().map_err(|_| "pairingBusy")?;
+        if !running.pairing.take_offer(id, pair_back::FRESH) {
+            return Err("pairBackClosed");
+        }
+        let peer = running.peers.get(id).ok_or("notPaired")?;
+        let store = running.controlled.as_ref().map_err(|code| *code)?;
+        let name = offer.hosts.first().ok_or("badMessage")?;
+        match &offer.door {
+            None => {
+                pair_client::same_device(&running.layout, store, id, None)?;
+                let known = store.get(id).is_some();
+                store.insert(Controlled::held(&target, &peer.name, peer.kind, name, now())?)?;
+                // The person here chose what it may use when it paired, and being controlled gives it no more.
+                if !known {
+                    let share = super::controlled::Share::default();
+                    store.set_share(id, &share.lending(peer.permissions.allows(Capability::PassThrough), peer.permissions.allows(Capability::Providers)))?;
+                }
+            }
+            Some(door) => {
+                let key = door.key()?;
+                pair_client::same_device(&running.layout, store, id, Some(&key))?;
+                let mut reached = Err("sshUnreachable");
+                for host in &offer.hosts {
+                    reached = who_answers(&Destination::new(&door.account, host, None)?, &key).map(|public| (host, public));
+                    if reached.is_ok() {
+                        break;
+                    }
+                }
+                let (host, public) = reached?;
+                // The host can be another device that this one controls. Only the device that offers counts.
+                if public != peer.public_key {
+                    return Err("pairingHostMismatch");
+                }
+                let paired = pair_client::Paired { target: TargetInfo { id: id.to_owned(), name: peer.name.clone(), kind: peer.kind }, account: door.account.clone() };
+                let at = Destination::new(&door.account, name, None)?;
+                pair_client::conclude(&running.layout, store, &at, (host != name).then_some(host.as_str()), &key, &paired)?;
+            }
+        }
+        if let Ok(leaving) = &running.leaving {
+            let _ = leaving.remove(id);
+        }
+        // A session of an earlier pairing, or its last refusal, is not of this one.
+        running.clients.close(id);
+        Self::settle_share(running, id);
+        let _ = running.log.append(&Entry::new(Some(id), Some(&peer.name), "acceptPairBack", "ok"));
+        self.hub_changed();
+        Ok(peer.name)
+    }
+
+    /// Removes a device from this one, both ways: the entry, the pinned host key, the open connection, and what the
+    /// device may do here. A device that answers takes our key out first (`leaveDevice`). One out of reach is kept in
+    /// `leaving`, with its host key still pinned, and asked when this Mac reaches it again. Its access here ends now.
     pub fn forget_device(&self, id: &str) -> Result<Forgotten, &'static str> {
         let device_id = DeviceId::parse(id)?;
         let running = self.running()?;
         let store = running.controlled.as_ref().map_err(|code| *code)?;
         let device = store.get(id).ok_or("notPaired")?;
+        running.cuts.fetch_add(1, Ordering::AcqRel);
+        // Its access here ends before it is asked, so one that is slow to answer keeps nothing. A device that keeps the
+        // link itself needs its key here until it answered.
+        let unlisted = if !device.held && running.peers.get(id).is_some() { self.remove_peer(id) } else { Ok(()) };
         // Only a device that answers now is asked here, so a device out of reach never makes the
         // person wait. The others are asked later.
         let reachable = store.known_online(id) || running.clients.connected(id);
@@ -2189,6 +2491,7 @@ impl Service {
         } else {
             Err("sshUnreachable")
         };
+        Self::settle_share(running, id);
         let device = store.remove(id)?.ok_or("notPaired")?;
         if let Some(hub) = running.hub.get() {
             hub.cut(id);
@@ -2225,14 +2528,8 @@ impl Service {
             },
         };
         // The device is gone either way. A step that fails is reported after the others ran.
-        // The key of a held device leaves too, unless it controls this one.
-        let unlisted = match running.peers.get(id).filter(|_| device.held) {
-            Some(peer) if peer.permissions.is_nothing() => self.remove_peer(id),
-            _ => Ok(()),
-        };
-        // This device may still dial it, so that it controls this one.
-        let pinned = forgotten.pending || running.homes.get(id).is_some();
-        let unpinned = if pinned { Ok(()) } else { known_hosts::unpin(&running.layout, &device_id) };
+        let unlisted = unlisted.and(if running.peers.get(id).is_some() { self.remove_peer(id) } else { Ok(()) });
+        let unpinned = if forgotten.pending { Ok(()) } else { known_hosts::unpin(&running.layout, &device_id) };
         ssh::forget_host(&running.layout, &device_id);
         let outcome = unpinned.and(stopped).and(unlisted);
         let _ = running.log.append(
@@ -2281,7 +2578,8 @@ impl Service {
     }
 
     /// Brings back a device forgotten while it was out of reach. It never got the request, so it
-    /// still holds our key, and its host key is still pinned: it is controlled again as before.
+    /// still holds our key, and its host key is still pinned: it is controlled again as before. What it
+    /// could do here does not come back: the person allows it again.
     pub fn undo_forget(&self, id: &str) -> Result<(), &'static str> {
         DeviceId::parse(id)?;
         let running = self.running()?;
@@ -2356,8 +2654,12 @@ impl Service {
 
     pub fn cut_all(&self) -> Result<(), &'static str> {
         let running = self.running()?;
-        // Nobody can pair while access is being cut.
+        // Nobody can pair while access is being cut, in either way.
+        running.cuts.fetch_add(1, Ordering::AcqRel);
         let _ = running.pairing.close();
+        for device in self.hub_devices() {
+            Self::settle_share(running, &device.id);
+        }
         let gone = running.peers.clear()?;
         for peer in &gone {
             running.uploads.cancel_peer(&peer.id);
@@ -2931,13 +3233,324 @@ mod tests {
             let forgotten = service.forget_device(ID_A).unwrap();
             assert!(forgotten.remove_on_device && !forgotten.pending);
             assert!(running.peers.get(ID_A).is_none() && !has_key());
-            // One that also controls this device stays as a controller.
+            // One that also controls this device stops doing it.
             pair(granted);
             service.forget_device(ID_A).unwrap();
-            assert!(service.controllers().len() == 1 && has_key());
+            assert!(service.controllers().is_empty() && !has_key());
             service.stop();
             fs::remove_dir_all(home).unwrap();
             fs::remove_dir_all(short).unwrap();
+        }
+
+        #[test]
+        fn forgetting_a_device_ends_both_ways_at_once_and_undoing_it_brings_back_only_this_one() {
+            let fixture = fixture("svc-both");
+            let (service, running) = (&fixture.service, fixture.service.running().unwrap());
+            let has_key = || fs::read_to_string(fixture.home.join(".ssh/authorized_keys")).unwrap_or_default().contains(ID_A);
+            running.controlled.as_ref().unwrap().insert(crate::remote::controlled::testing::device(ID_A, "Studio")).unwrap();
+            service.grant_shell(ID_A, None).unwrap();
+            assert!(service.controllers().len() == 1 && has_key());
+            // It is out of reach, so this device asks it later. Its own access here does not wait for that.
+            let forgotten = service.forget_device(ID_A).unwrap();
+            assert!(forgotten.pending && !forgotten.remove_on_device);
+            assert!(service.remote_devices().is_empty() && service.controllers().is_empty() && !has_key());
+            service.undo_forget(ID_A).unwrap();
+            assert_eq!(service.remote_devices().len(), 1);
+            assert!(service.controllers().is_empty() && !has_key(), "what it could do here is allowed again only by the person");
+        }
+
+        /// Two devices in this process. The first one typed the code of the second.
+        struct Two {
+            here: Fixture,
+            there: Fixture,
+            here_id: String,
+            there_id: String,
+        }
+
+        const DOOR_KEY: &str = crate::remote::pake::testing::HOST_KEY;
+
+        fn two(label: &str) -> Two {
+            let (here, there) = (fixture(&format!("{label}-a")), fixture(&format!("{label}-b")));
+            let own = |fixture: &Fixture| (fixture.service.running().unwrap().own)().unwrap();
+            let (me, other) = (own(&here), own(&there));
+            here.service.running().unwrap().controlled.as_ref().unwrap().insert(crate::remote::controlled::testing::device(other.id.as_str(), "Studio")).unwrap();
+            let mut peer = Peer::new(&me.id, "Laptop", crate::devices::Kind::Laptop, &me.public_key, 1).unwrap();
+            peer.permissions = PeerPermissions::new(Level::Paired);
+            let running = there.service.running().unwrap();
+            running.peers.insert(peer.clone()).unwrap();
+            running.keys.as_ref().unwrap().install(&peer, &[]).unwrap();
+            running.pairing.note_proved(me.id.as_str());
+            Two { here, there, here_id: me.id.as_str().to_owned(), there_id: other.id.as_str().to_owned() }
+        }
+
+        impl Two {
+            fn offer(&self) -> Result<Offer, &'static str> {
+                Offer::new(["laptop.local".to_owned(), "192.168.1.7".to_owned()], Some(Door { account: "ana".into(), host_key: DOOR_KEY.into() }))
+            }
+
+            /// What the second device answers, when `who` says who is at each address.
+            fn answer(&self, request: &Value, who: impl Fn(&Destination, &known_hosts::HostKey) -> Result<String, &'static str>) -> Result<Value, &'static str> {
+                match serde_json::from_value(request.clone()).unwrap() {
+                    Request::GetPairBackKey => self.there.service.pair_back_key(&self.here_id).map(Value::String),
+                    Request::AcceptPairBack { offer } => self.there.service.accept_pair_back_with(&self.here_id, &offer, who).map(|_| Value::Null),
+                    _ => panic!("{request}"),
+                }
+            }
+
+            /// The person at the first device turns on mutual control.
+            fn turn_on(&self, who: impl Fn(&Destination, &known_hosts::HostKey) -> Result<String, &'static str>) -> Result<(), &'static str> {
+                self.here.service.pair_back_with(&self.there_id, Level::custom([Capability::Tools, Capability::Mailbox]), || self.offer(), |_, request, _| self.answer(request, &who))
+            }
+
+            fn here_has_key(&self) -> bool {
+                fs::read_to_string(self.here.home.join(".ssh/authorized_keys")).unwrap().contains(&self.there_id)
+            }
+
+            fn nothing_changed(&self) {
+                assert!(self.here.service.peer_name(&self.there_id).is_none() && !self.here_has_key(), "no access stays here");
+                assert!(self.there.service.device(&self.here_id).is_none(), "nothing is saved there");
+                assert_eq!(known_hosts::pinned(&self.there.layout, &DeviceId::parse(&self.here_id).unwrap()), Ok(None));
+            }
+        }
+
+        #[test]
+        fn a_fresh_pairing_goes_both_ways_with_no_second_code_and_each_side_keeps_what_it_gave() {
+            let two = two("svc-back");
+            let tried = Mutex::new(Vec::new());
+            // The name does not resolve there yet, and the address answers with the key of the device that offers.
+            two.turn_on(|at, key| {
+                tried.lock().unwrap().push(format!("{}@{}:{}", at.user(), at.host(), at.port()));
+                assert_eq!(format!("{} {}", key.kind, key.key), DOOR_KEY);
+                if at.host() == "laptop.local" {
+                    return Err("sshUnreachable");
+                }
+                // It is let in here before it is asked to come, and only the two of them learn a key.
+                assert!(two.here_has_key());
+                assert_eq!(two.here.service.pair_back_key(ID_A), Err("pairBackClosed"));
+                two.here.service.pair_back_key(&two.there_id)
+            })
+            .unwrap();
+            assert_eq!(*tried.lock().unwrap(), ["ana@laptop.local:22", "ana@192.168.1.7:22"]);
+            // Here, it may do what the person here chose, and nothing sensitive.
+            let given = two.here.service.running().unwrap().peers.get(&two.there_id).unwrap().permissions;
+            assert_eq!(given.level, Level::custom([Capability::Tools, Capability::Mailbox]));
+            assert!(!given.shell && two.here.service.shell_of(&two.there_id).is_none() && two.here.service.files_for(&two.there_id).is_err());
+            // There, this device is one that it controls, and still may do there only what it could.
+            let saved = two.there.service.device(&two.here_id).unwrap();
+            assert_eq!((saved.name.as_str(), saved.user.as_str(), saved.host.as_str(), saved.last_address.as_deref()), ("Laptop", "ana", "laptop.local", Some("192.168.1.7")));
+            assert_eq!(two.there.service.running().unwrap().peers.get(&two.here_id).unwrap().permissions.level, Level::Paired);
+            // Being controlled lends nothing to it: that device keeps its internet and its providers.
+            assert!(saved.share.no_pass_through && !saved.share.lends_providers());
+            two.there.service.remove_peer(&two.here_id).unwrap();
+            assert!(!two.there.service.hub_covers(&two.here_id, &crate::remote::stream::Service::PassThrough));
+            // Once it is done, this device tells its key to nobody.
+            assert_eq!(two.here.service.pair_back_key(&two.there_id), Err("pairBackClosed"));
+        }
+
+        #[test]
+        fn only_the_device_that_just_proved_a_code_can_offer_itself() {
+            let two = two("svc-back-old");
+            let there = &two.there.service;
+            let offer = two.offer().unwrap();
+            let who = |_: &Destination, _: &known_hosts::HostKey| -> Result<String, &'static str> { panic!("no address is tried") };
+            // Paired long ago, or the window of another device: nothing is told and no address is tried.
+            there.running().unwrap().pairing.note_proved(ID_B);
+            assert_eq!(there.pair_back_key(&two.here_id), Err("pairBackClosed"));
+            assert_eq!(there.accept_pair_back_with(&two.here_id, &offer, who), Err("pairBackClosed"));
+            assert_eq!(two.turn_on(who), Err("pairBackClosed"));
+            two.nothing_changed();
+            // A device that was removed meanwhile is no peer any more, and an offer that is not valid is not tried.
+            there.running().unwrap().pairing.note_proved(&two.here_id);
+            assert_eq!(there.accept_pair_back_with(&two.here_id, &Offer { hosts: vec!["127.0.0.1".into()], door: offer.door.clone() }, who), Err("badMessage"));
+            there.remove_peer(&two.here_id).unwrap();
+            assert_eq!(there.accept_pair_back_with(&two.here_id, &offer, who), Err("notPaired"));
+        }
+
+        #[test]
+        fn an_address_where_another_device_answers_or_nobody_does_leaves_no_access_on_either_side() {
+            let two = two("svc-back-other");
+            // The address of a third device, which lets that one in as well.
+            assert_eq!(two.turn_on(|_, _| Ok(peer(ID_B, "Third").public_key)), Err("pairingHostMismatch"));
+            two.nothing_changed();
+            for code in ["sshHostKeyChanged", "sshUnreachable", "sshDenied"] {
+                assert_eq!(two.turn_on(|_, _| Err(code)), Err(code));
+                two.nothing_changed();
+            }
+            // An older version does not know the request.
+            let old = two.here.service.pair_back_with(&two.there_id, Level::Full, || two.offer(), |_, _, _| Err("badRequest"));
+            assert_eq!(old, Err("pairBackUnsupported"));
+            two.nothing_changed();
+        }
+
+        #[test]
+        fn a_device_that_proved_a_code_never_takes_the_place_of_one_that_is_in_the_list() {
+            let two = two("svc-back-claims");
+            let there = two.there.service.running().unwrap();
+            let store = there.controlled.as_ref().unwrap();
+            let key_of = |line: &str| Door { account: "ana".into(), host_key: line.into() }.key().unwrap();
+            // The id that it says is the one of a device that is controlled already, behind another host key.
+            let id = DeviceId::parse(&two.here_id).unwrap();
+            let known = crate::remote::controlled::testing::device(&two.here_id, "Mine");
+            store.insert(known.clone()).unwrap();
+            let pinned = key_of(crate::remote::pake::testing::OTHER_HOST_KEY);
+            known_hosts::pin(&two.there.layout, &id, &pinned).unwrap();
+            let key = || two.here.service.pair_back_key(&two.there_id);
+            assert_eq!(two.turn_on(|_, _| -> Result<String, &'static str> { panic!("no address is tried") }), Err("pairingHostMismatch"));
+            // Nor by saying that nobody can dial it.
+            let dials = || Offer::new(["pc.local".to_owned()], None);
+            let held = two.here.service.pair_back_with(&two.there_id, Level::Full, dials, |_, request, _| two.answer(request, |_, _| key()));
+            assert_eq!(held, Err("pairingHostMismatch"));
+            assert_eq!(store.get(&two.here_id).unwrap(), known);
+            assert_eq!(known_hosts::pinned(&two.there.layout, &id), Ok(Some(pinned)));
+            // The same device, behind the key that is pinned, is welcome.
+            known_hosts::pin(&two.there.layout, &id, &key_of(DOOR_KEY)).unwrap();
+            two.turn_on(|_, _| key()).unwrap();
+        }
+
+        #[test]
+        fn a_try_that_fails_lends_nothing_and_one_that_is_cut_lets_nobody_in() {
+            use crate::remote::{controlled::Share, stream::Service as Shared};
+            let two = two("svc-back-cut");
+            let here = &two.here.service;
+            let store = here.running().unwrap().controlled.as_ref().unwrap();
+            let kept = Share { no_pass_through: true, no_providers: vec!["p-kimi".into()], ..Share::default() };
+            store.set_share(&two.there_id, &kept).unwrap();
+            let full = |during: &dyn Fn()| {
+                here.pair_back_with(&two.there_id, Level::Full, || two.offer(), |_, request, _| {
+                    let accepts = request["command"] == pair_back::ACCEPT;
+                    if accepts {
+                        // Until the other device answers, it may do nothing here.
+                        assert!(here.running().unwrap().peers.get(&two.there_id).is_none_or(|peer| peer.permissions.is_nothing()));
+                        during();
+                    }
+                    if accepts { Err("sshUnreachable") } else { two.answer(request, |_, _| panic!("not asked")) }
+                })
+            };
+            assert_eq!(full(&|| ()), Err("sshUnreachable"));
+            two.nothing_changed();
+            assert_eq!(store.get(&two.there_id).unwrap().share, kept);
+            assert!(!here.hub_covers(&two.there_id, &Shared::PassThrough));
+            // The person takes all access away, or this device, while the other one is still being asked.
+            for cut in [true, false] {
+                let code = here.pair_back_with(&two.there_id, Level::Full, || two.offer(), |_, request, _| {
+                    if request["command"] == pair_back::ACCEPT {
+                        if cut { here.cut_all().unwrap() } else { here.forget_device(&two.there_id).map(|_| ()).unwrap() }
+                        return Ok(Value::Null);
+                    }
+                    two.answer(request, |_, _| panic!("not asked"))
+                });
+                assert_eq!(code, Err("notPaired"));
+                assert!(here.peer_name(&two.there_id).is_none() && !two.here_has_key(), "nobody was let in");
+            }
+        }
+
+        #[test]
+        fn a_device_that_offers_itself_again_and_again_is_heard_only_a_few_times() {
+            let two = two("svc-back-often");
+            let (tried, offer) = (Mutex::new(0), two.offer().unwrap());
+            let there = &two.there.service;
+            for _ in 0..20 {
+                let _ = there.accept_pair_back_with(&two.here_id, &offer, |_, _| {
+                    *tried.lock().unwrap() += 1;
+                    Err("sshDenied")
+                });
+            }
+            // Five offers, of two addresses each.
+            assert_eq!(*tried.lock().unwrap(), 10);
+            assert_eq!(there.accept_pair_back_with(&two.here_id, &offer, |_, _| Err("sshDenied")), Err("pairBackClosed"));
+        }
+
+        #[test]
+        fn what_a_device_loses_is_closed_also_when_it_may_do_nothing_here_any_more() {
+            use crate::remote::{controlled::Share, stream::Service as Shared};
+            let fixture = fixture("svc-held-off");
+            let (service, running) = (&fixture.service, fixture.service.running().unwrap());
+            let store = running.controlled.as_ref().unwrap();
+            store.insert(Controlled::held(&DeviceId::parse(ID_A).unwrap(), "PC", crate::devices::Kind::Desktop, "pc.local", 1).unwrap()).unwrap();
+            // The person turns everything off, one by one, on the page of the device.
+            service.set_permissions(ID_A, Level::custom([Capability::PassThrough])).unwrap();
+            store.set_share(ID_A, &Share::default()).unwrap();
+            service.set_permissions(ID_A, Level::custom([])).unwrap();
+            assert!(!service.hub_covers(ID_A, &Shared::PassThrough));
+        }
+
+        #[test]
+        fn a_device_that_nobody_can_dial_is_controlled_back_over_its_own_link() {
+            let two = two("svc-back-dials");
+            let offer = || Offer::new(["pc.local".to_owned()], None);
+            two.here
+                .service
+                .pair_back_with(&two.there_id, Level::recommended(&crate::platform::fake::system().capabilities), offer, |_, request, _| two.answer(request, |_, _| panic!("nobody dials it")))
+                .unwrap();
+            // It keeps a link open to the device that controls it now, which waits for that link.
+            assert_eq!(two.here.service.controllers_to_hold(), std::slice::from_ref(&two.there_id));
+            assert!(two.there.service.device(&two.here_id).unwrap().held);
+            // Taking that access away ends both.
+            two.here.service.remove_peer(&two.there_id).unwrap();
+            assert!(two.here.service.controllers_to_hold().is_empty() && !two.here_has_key());
+        }
+
+        #[test]
+        fn the_internet_and_the_providers_are_one_permission_whichever_way_a_device_reaches_them() {
+            use crate::remote::{controlled::Share, stream::Service as Shared};
+            let fixture = fixture("svc-lend");
+            let (service, running) = (&fixture.service, fixture.service.running().unwrap());
+            let store = running.controlled.as_ref().unwrap();
+            store.insert(crate::remote::controlled::testing::device(ID_A, "Studio")).unwrap();
+            let kimi = Shared::Provider("p-kimi".into());
+            let allows = |capability| service.peer_allows(ID_A, capability);
+            let covers = |shared: &Shared| service.hub_covers(ID_A, shared);
+            service.set_permissions(ID_A, Level::Full).unwrap();
+            assert!(covers(&Shared::PassThrough) && covers(&kimi));
+
+            // Off in its level closes the way of the hub too, and what goes through this device from another one.
+            service.set_permissions(ID_A, Level::Paired).unwrap();
+            assert!(!covers(&Shared::PassThrough) && !covers(&kimi));
+            assert!(!covers(&Shared::bridged(ID_B, Shared::PassThrough)) && !covers(&Shared::bridged(ID_B, kimi.clone())));
+            assert!(service.remote_devices()[0].share.no_pass_through);
+
+            // On in the share turns it on in the level, and nothing else.
+            service.set_hub_share(ID_A, &Share::default().lending(true, false)).unwrap();
+            assert_eq!(running.peers.get(ID_A).unwrap().permissions.level, Level::custom([Capability::Mailbox, Capability::PassThrough]));
+            assert!(covers(&Shared::PassThrough) && !covers(&kimi));
+
+            // One provider kept back is kept back both ways, and the others are not.
+            service.set_hub_share(ID_A, &Share { no_providers: vec!["p-kimi".into()], ..Share::default() }).unwrap();
+            assert!(allows(Capability::Providers) && service.keeps_provider_back(ID_A, "p-kimi") && !service.keeps_provider_back(ID_A, "p-glm"));
+            assert!(!covers(&kimi) && covers(&Shared::Provider("p-glm".into())));
+            // It stays so when the providers go off and on again.
+            service.set_permissions(ID_A, Level::Paired).unwrap();
+            assert!(service.keeps_provider_back(ID_A, "p-glm"));
+            service.set_permissions(ID_A, Level::Full).unwrap();
+            assert!(service.keeps_provider_back(ID_A, "p-kimi") && !service.keeps_provider_back(ID_A, "p-glm"));
+
+            // A device that stops controlling this one keeps what it was lent, no more.
+            service.set_permissions(ID_A, Level::Paired).unwrap();
+            service.remove_peer(ID_A).unwrap();
+            assert!(!covers(&Shared::PassThrough) && !covers(&kimi));
+            // Its new level counts from the pairing on, and is saved with the next tick.
+            let mut again = peer(ID_A, "Studio");
+            again.permissions = PeerPermissions::new(Level::Full);
+            running.peers.insert(again).unwrap();
+            assert!(covers(&Shared::PassThrough));
+            service.tick(now());
+            assert!(!store.get(ID_A).unwrap().share.no_pass_through);
+        }
+
+        #[test]
+        fn what_an_older_version_closed_in_one_place_is_closed_in_both() {
+            use crate::remote::controlled::Share;
+            let fixture = fixture("svc-old");
+            let running = fixture.service.running().unwrap();
+            let store = running.controlled.as_ref().unwrap();
+            store.insert(crate::remote::controlled::testing::device(ID_A, "Studio")).unwrap();
+            running.peers.set_permissions(ID_A, Level::Full).unwrap();
+            close_both_ways(&running.peers, store);
+            assert_eq!(running.peers.get(ID_A).unwrap().permissions.level, Level::Full, "nothing was closed");
+            store.set_share(ID_A, &Share { no_pass_through: true, ..Share::default() }).unwrap();
+            close_both_ways(&running.peers, store);
+            let level = running.peers.get(ID_A).unwrap().permissions.level;
+            assert!(!level.allows(Capability::PassThrough) && level.allows(Capability::Providers) && level.allows(Capability::Tools));
         }
 
         #[test]

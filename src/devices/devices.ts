@@ -29,8 +29,8 @@ export function mountDevices(host: Host) {
   Object.assign(ctx, mountActionRows(ctx));
   Object.assign(ctx, mountDeviceApps(ctx));
   Object.assign(ctx, mountDeviceShare(ctx));
-  Object.assign(ctx, mountRemoteDevice(ctx));
   Object.assign(ctx, mountControllers(ctx));
+  Object.assign(ctx, mountRemoteDevice(ctx));
   Object.assign(ctx, mountThisDevice(ctx));
   Object.assign(ctx, mountDeviceAccess(ctx));
   Object.assign(ctx, mountDeviceLeaving(ctx));
@@ -41,29 +41,21 @@ export function mountDevices(host: Host) {
   const view = mountDevicesView(ctx);
   Object.assign(ctx, view);
   const { refresh, render, reset, readMailboxes } = view;
-  /** Opens this device on its Access tab, with the focus on the way to turn on or protect remote access. */
-  function showAccess(): void {
-    ctx.select("this");
-    ctx.revealAccess?.();
-  }
-  /** Selects a device that this one controls, or this device itself (`this`), where the devices that control it are. */
+  /** Selects a paired device, or this device itself (`this`). */
   function showDevice(id: string): void {
     ctx.select(id === "this" ? "this" : `r:${id}`);
   }
-  /** From AI apps, go straight to the chosen device's existing Share tab. */
+  /** From AI apps, go straight to what this device lends to the chosen one, which is part of its permissions here. */
   function showShare(id: string): void {
     const device = ctx.overview?.devices.find(entry => entry.id === id);
     if (!device || device.refusal != null || ctx.overview?.leaving.some(entry => entry.id === id)) return;
     showDevice(id);
-    ctx.detailHost.querySelector<HTMLButtonElement>('.device-pane[data-open] [data-tab="share"]')?.click();
+    ctx.detailHost.querySelector<HTMLButtonElement>('.device-pane[data-open] [data-tab="permissions"]')?.click();
   }
-  /** Opens the permissions window of a device that controls this one, on Permissions of this device, lit at `focus`. */
+  /** Opens the page of a device on what it may do here, lit at `focus`. */
   function showPermissions(peer: string, focus?: "files" | "shell"): void {
-    ctx.select("this");
-    ctx.detailHost.querySelector<HTMLButtonElement>('.device-pane[data-open] [data-tab="who"]')?.click();
-    const open = (): void => ctx.openPermissions(peer, focus);
-    if (ctx.overview?.thisDevice.controllers.some(({ id }) => id === peer)) window.setTimeout(open, 280);
-    else void ctx.refresh().then(() => window.setTimeout(open, 280));
+    if (ctx.controllerOf(peer)) ctx.openPermissions(peer, focus);
+    else void ctx.refresh().then(() => ctx.openPermissions(peer, focus));
   }
-  return { refresh, render, reset, readMailboxes, showAccess, showDevice, showShare, showPermissions };
+  return { refresh, render, reset, readMailboxes, showAccess: ctx.showAccess, showDevice, showShare, showPermissions };
 }

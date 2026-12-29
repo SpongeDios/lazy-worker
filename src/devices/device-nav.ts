@@ -54,7 +54,6 @@ export function mountDeviceNav(ctx: DevicesContext): NavApi {
       return;
     }
     if (opened) setOpen(opened, false);
-    ctx.pairAfterAccess = false;
     // A closed device stops its reading.
     ctx.watchTools(true);
     ctx.watchApps(true);
@@ -92,7 +91,7 @@ export function mountDeviceNav(ctx: DevicesContext): NavApi {
     swap(show, hide, () => {
       if (!focus || view.hidden || split || open !== !!opened) return;
       // Pairing can select a device while its confirmation still holds the focus.
-      if (ctx.addOverlay.isOpen() || ctx.pairOverlay.isOpen()) return;
+      if (ctx.addOverlay.isOpen()) return;
       const target = open ? detailHost.querySelector<HTMLElement>(".device-pane[data-open] h1")
         : returnTo?.isConnected && !returnTo.disabled ? returnTo : ctx.addButton;
       target?.focus();
@@ -103,7 +102,6 @@ export function mountDeviceNav(ctx: DevicesContext): NavApi {
     if (!opened) return;
     if (split) { returnTo?.focus(); return; }
     ctx.confirming = undefined;
-    ctx.pairAfterAccess = false;
     setOpen(opened, false);
     ctx.render();
   }
@@ -118,15 +116,15 @@ export function mountDeviceNav(ctx: DevicesContext): NavApi {
     ctx.watchSessions(true);
     ctx.watchLog(true);
     const id = key.startsWith("r:") ? key.slice(2) : undefined;
-    if (id !== undefined && !was && !reaching.has(id)) void ctx.checkReach(id);
+    if (id !== undefined && !was && !reaching.has(id) && ctx.overview?.devices.some(device => device.id === id)) void ctx.checkReach(id);
   }
 
-  /** The devices whose pane can show: this one, and each paired device that lets this one in. */
+  /** The devices whose pane can show: this one, each that lets this one in, and each that is paired the other way, for its permissions here. */
   function selectable(): string[] {
     const leaving = new Set((ctx.overview?.leaving ?? []).map(({ id }) => id));
-    return [...(ctx.overview?.devices ?? [])
-      .filter(device => !leaving.has(device.id) && device.refusal == null)
-      .map(device => `r:${device.id}`), "this"];
+    const peers = (ctx.overview?.thisDevice.controllers ?? []).map(({ id }) => id);
+    const mine = (ctx.overview?.devices ?? []).filter(device => !leaving.has(device.id) && (device.refusal == null || peers.includes(device.id)));
+    return [...new Set([...mine.map(({ id }) => id), ...peers])].map(id => `r:${id}`).concat("this");
   }
 
   /** A forgotten or newly unavailable device must not leave an empty detail pane behind. */

@@ -1,4 +1,4 @@
-import { desktop, type MailboxCheck, type MailboxConversation, type MailboxItem, type MailboxParty } from "../bridge/desktop";
+import { desktop, type MailboxCheck, type MailboxItem, mailboxParties, type MailboxParty, type MailboxWith } from "../bridge/desktop";
 import { formatBytes } from "../bridge/files";
 import { messages, type Language, type Message } from "../i18n/messages";
 import { age, formatCountdown, type AgeUnit } from "../ui/time";
@@ -8,6 +8,7 @@ import { moreMenu } from "../ui/menus";
 import { actionButton, confirmCard, iconButton, textLink, tip } from "../ui/ui";
 import { setHidden } from "../ui/motion";
 import { splitLinks } from "./links";
+import { type Filed, mergeSides, sendingSide, type Side } from "./mailbox-sides";
 
 const ageMessages: Record<Exclude<AgeUnit, "seconds">, Message> = {
   minutes: "minutesAgo", hours: "hoursAgo", days: "daysAgo",
@@ -87,11 +88,10 @@ type Row = {
   /** The actions that the row's More menu holds now. */
   overflow: ActionKey[];
   more: ReturnType<typeof moreMenu>;
-  item: MailboxItem;
+  item: Filed;
   iconName: string;
 };
-
-/** The mailbox window with one device. Every text and name that a device sent is set as text only. */
+/** The mailbox window with one device: one conversation, whichever way each part of it came. Every text and name that a device sent is set as text only. */
 export function mountMailbox({ translate, language, refreshIcons, onChange, openRoute }: {
   translate: (message: Message) => string;
   language: () => Language;
@@ -138,14 +138,16 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
     detail: h("span", { "data-text": "mailboxClearDetail" }, messages.en.mailboxClearDetail),
     yes: h("span", { "data-text": "mailboxClearYes" }, messages.en.mailboxClearYes), yesIcon: "list-x",
     onYes: () => {
-      if (party) run(desktop.mailboxClear(party));
+      if (parties.length) run(Promise.all(parties.map(party => desktop.mailboxClear(party))).then(() => {}));
     },
   });
   const rows = new Map<string, Row>();
-  let party: MailboxParty | undefined;
+  /** The device whose conversation shows, and its sides. */
+  let shownWith: MailboxWith | undefined;
+  let parties: MailboxParty[] = [];
   let name = "";
   let online: boolean | null = null;
-  let conversation: MailboxConversation | undefined;
+  let sides: Side[] = [];
   let revision = 0;
   let timer: number | undefined;
   let liveTimer: number | undefined;
@@ -197,7 +199,7 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
     }));
   }
 
-  function build(item: MailboxItem): Row {
+  function build(item: Filed): Row {
     const root = document.createElement("li");
     const bubble = document.createElement("div");
     bubble.className = "mailbox-bubble";
@@ -224,21 +226,20 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
     actionsBox.className = "mailbox-actions";
     let self: Row;
     const current = () => self;
-    const target = () => party!;
     const actions = {
       copy: action("mailboxCopy", "copy", row => {
         // A secret is copied by the app from its memory. The window never holds its text.
-        const copied = row.item.secret ? desktop.mailboxCopySecret(target(), row.item.id) : desktop.copyText(row.item.text ?? "");
+        const copied = row.item.secret ? desktop.mailboxCopySecret(row.item.party, row.item.id) : desktop.copyText(row.item.text ?? "");
         void copied.then(() => {
           row.actions.copy.root.dataset.tip = translate("mailboxCopied");
           window.setTimeout(() => { row.actions.copy.root.dataset.tip = translate(row.actions.copy.root.dataset.tipLabel as Message); }, copiedFor);
         }).catch(code => showError(code));
       }, current),
-      open: action("mailboxOpenFile", "square-arrow-out-up-right", row => run(desktop.mailboxOpen(target(), row.item.id)), current),
-      reveal: action("mailboxReveal", "folder-open", row => run(desktop.mailboxReveal(target(), row.item.id)), current),
-      retry: action("mailboxRetry", "rotate-ccw", row => run(desktop.mailboxRetry(target(), row.item.id)), current),
-      cancel: action("mailboxCancelItem", "x", row => run(desktop.mailboxCancel(target(), row.item.id)), current),
-      remove: action("mailboxRemoveItem", "trash-2", row => run(desktop.mailboxRemove(target(), row.item.id)), current),
+      open: action("mailboxOpenFile", "square-arrow-out-up-right", row => run(desktop.mailboxOpen(row.item.party, row.item.id)), current),
+      reveal: action("mailboxReveal", "folder-open", row => run(desktop.mailboxReveal(row.item.party, row.item.id)), current),
+      retry: action("mailboxRetry", "rotate-ccw", row => run(desktop.mailboxRetry(row.item.party, row.item.id)), current),
+      cancel: action("mailboxCancelItem", "x", row => run(desktop.mailboxCancel(row.item.party, row.item.id)), current),
+      remove: action("mailboxRemoveItem", "trash-2", row => run(desktop.mailboxRemove(row.item.party, row.item.id)), current),
     };
     const more = moreMenu({
       label: translate("mailboxMore"), class: "mailbox-action", fail: code => showError(code),
@@ -281,7 +282,7 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
     }
   }
 
-  function update(row: Row, item: MailboxItem): string | undefined {
+  function update(row: Row, item: Filed): string | undefined {
     row.item = item;
     // A secret shows as a masked line with a lock, in the place of a file.
     const isText = item.text !== null && !item.secret;
@@ -315,7 +316,7 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
     if (showBar) row.fill.style.transform = `scaleX(${Math.min(1, item.done / item.size)})`;
     const status = statusText(item);
     if (row.status.textContent !== status) row.status.textContent = status;
-    const isDevice = party !== undefined && "device" in party;
+    const isDevice = "device" in item.party;
     const ended = !moving(item);
     const secretHere = item.secret && !item.mine && item.status === "received" && item.expiresAt !== null;
     const show = {
@@ -342,7 +343,9 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
   }
 
   function render(): void {
-    if (!conversation || !party) return;
+    const sending = sendingSide(sides);
+    if (!sending) return;
+    const conversation = { ...sides.find(({ party }) => party === sending)!.conversation, items: mergeSides(sides) };
     const languageChanged = renderedLanguage !== language();
     renderedLanguage = language();
     if (languageChanged) {
@@ -360,17 +363,17 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
     let added = false;
     const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
     const shown = conversation.items.map(item => {
-      let row = rows.get(item.id);
+      let row = rows.get(item.key);
       if (!row) {
         row = build(item);
-        rows.set(item.id, row);
+        rows.set(item.key, row);
         added = true;
       }
       if (update(row, item)) added = true;
       return row.root;
     });
     for (const [id, row] of rows) {
-      if (!conversation.items.some(item => item.id === id)) {
+      if (!conversation.items.some(item => item.key === id)) {
         row.root.remove();
         rows.delete(id);
       }
@@ -379,13 +382,13 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
     setHidden(empty, conversation.items.length > 0);
     clear.disabled = conversation.items.length === 0;
     // One explanation, from the last check: the mailbox is off there, the device was not reached, or it has not answered yet.
-    const blocked = "device" in party ? mailboxBlocked(conversation.granted, conversation.check, name, translate, language()) : undefined;
+    const blocked = "device" in sending ? mailboxBlocked(conversation.granted, conversation.check, name, translate, language()) : undefined;
     setHidden(note, !blocked);
     if (blocked) {
       if (noteText.textContent !== blocked.text) noteText.textContent = blocked.text;
       if (noteChecked.textContent !== blocked.checked) noteChecked.textContent = blocked.checked;
     }
-    const notGranted = "device" in party && conversation.granted === false;
+    const notGranted = "device" in sending && conversation.granted === false;
     for (const control of [input, attach.button, secretToggle, send]) control.disabled = notGranted;
     showState();
     folderText.textContent = fill(translate("mailboxSaveTo"), { folder: conversation.folder });
@@ -397,22 +400,27 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
 
   function schedule(): void {
     window.clearTimeout(timer);
-    if (!party) return;
-    const busy = conversation?.items.some(moving) ?? false;
+    if (!parties.length) return;
+    const busy = sides.some(({ conversation }) => conversation.items.some(moving));
     timer = window.setTimeout(() => void refresh(), busy ? busyPoll : idlePoll);
   }
 
+  const readSides = (asked: MailboxParty[]): Promise<Side[]> =>
+    Promise.all(asked.map(async party => ({ party, conversation: await desktop.mailboxList(party) })));
+
   async function refresh(): Promise<void> {
-    const asked = party;
-    if (!asked) return;
+    const asked = parties;
+    if (!asked.length) return;
     const current = ++revision;
     try {
-      const next = await desktop.mailboxList(asked);
-      if (current !== revision || !party || !sameParty(party, asked)) return;
-      conversation = next;
+      const next = await readSides(asked);
+      if (current !== revision || parties !== asked) return;
+      sides = next;
       render();
       // What arrives while the window is open is read.
-      if (next.items.some(item => !item.read)) void desktop.mailboxMarkRead(asked).then(onChange).catch(() => {});
+      for (const { party, conversation } of next) {
+        if (conversation.items.some(item => !item.read)) void desktop.mailboxMarkRead(party).then(onChange).catch(() => {});
+      }
     } catch {
       // The window keeps what it showed. The next round reads it again.
     }
@@ -421,12 +429,12 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
 
   // A note from a device that controls this one may be a request. This leads to what that device may do here, the one
   // place where the person at this device changes it. The note itself grants nothing.
-  const manageWords = h("span");
-  const manage = actionButton({ icon: "shield", label: manageWords, class: "mailbox-manage" });
-  state.after(manage);
-  manage.addEventListener("click", () => {
-    if (!party || !("peer" in party)) return;
-    const peer = party.peer;
+  const manageButton = iconButton({ icon: "shield", label: translate("permsHere") });
+  const manage = manageButton.root;
+  close.before(manage);
+  manageButton.button.addEventListener("click", () => {
+    if (!shownWith?.peer) return;
+    const peer = shownWith.id;
     setOpen(false);
     openRoute(`permissions:${peer}`);
   });
@@ -434,8 +442,9 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
   const dialog = mountWindow(overlay, close, { onClose: () => {
     window.clearTimeout(timer);
     window.clearInterval(liveTimer);
-    party = undefined;
-    conversation = undefined;
+    shownWith = undefined;
+    parties = [];
+    sides = [];
     for (const row of rows.values()) row.root.remove();
     rows.clear();
     input.value = "";
@@ -461,10 +470,12 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
 
   /** The header says whether the device answers and whether its mailbox is on, from what this device saw last. */
   function showState(): void {
-    if (!party || !("device" in party)) {
+    const own = sides.find(({ party }) => "device" in party);
+    if (!shownWith?.device) {
       setHidden(state, true);
       return;
     }
+    const conversation = own?.conversation;
     const check = conversation?.check ?? null;
     const reachable = online !== false && check?.outcome !== "unreachable";
     const granted = conversation?.granted ?? null;
@@ -477,16 +488,15 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
   }
 
   /** While the window is open for a device that this one controls, it asks the device every 10 s and follows its state. */
-  function watchDevice(watched: MailboxParty): void {
+  function watchDevice(watched: MailboxWith): void {
     window.clearInterval(liveTimer);
-    if (!("device" in watched)) return;
+    if (!watched.device) return;
     liveTimer = window.setInterval(() => {
-      // Opening the same device again gives a new party object, so the watch compares by device.
-      if (!party || !sameParty(party, watched)) return;
-      void desktop.mailboxCheck(watched).catch(() => {}).then(() => refresh());
+      if (shownWith?.id !== watched.id) return;
+      void desktop.mailboxCheck({ device: watched.id }).catch(() => {}).then(() => refresh());
       void desktop.getDevices().then(overview => {
-        if (!party || !sameParty(party, watched)) return;
-        const device = overview.devices.find(entry => entry.id === watched.device);
+        if (shownWith?.id !== watched.id) return;
+        const device = overview.devices.find(entry => entry.id === watched.id);
         if (device) showOnline(device.online === true);
       }).catch(() => {});
     }, devicePoll);
@@ -508,17 +518,19 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
   }
 
   function submit(): void {
-    if (!party || !input.value.trim()) return;
+    const to = sendingSide(sides);
+    if (!to || !input.value.trim()) return;
     const text = input.value;
     const secret = secretToggle.getAttribute("aria-pressed") === "true";
     input.value = "";
     resize();
     if (secret) setSecretMode(false);
-    run(desktop.mailboxSendText(party, text, secret));
+    run(desktop.mailboxSendText(to, text, secret));
   }
 
   function sendPaths(paths: string[]): void {
-    if (party && paths.length) run(desktop.mailboxSendPaths(party, paths));
+    const to = sendingSide(sides);
+    if (to && paths.length) run(desktop.mailboxSendPaths(to, paths));
   }
 
   function resize(): void {
@@ -527,10 +539,9 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
   }
 
   checkNow.addEventListener("click", () => {
-    const asked = party;
-    if (!asked || !("device" in asked)) return;
+    if (!shownWith?.device) return;
     checkNow.disabled = true;
-    void desktop.mailboxCheck(asked).catch(() => {}).then(() => refresh()).finally(() => { checkNow.disabled = false; });
+    void desktop.mailboxCheck({ device: shownWith.id }).catch(() => {}).then(() => refresh()).finally(() => { checkNow.disabled = false; });
   });
   input.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -543,7 +554,8 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
   // A secret holds text only, so there the paste stays text.
   input.addEventListener("paste", event => {
     const data = event.clipboardData;
-    if (!party || !data || secretToggle.getAttribute("aria-pressed") === "true") return;
+    const to = sendingSide(sides);
+    if (!to || !data || secretToggle.getAttribute("aria-pressed") === "true") return;
     const types = Array.from(data.types);
     const fileLike = types.includes("Files") || types.some(type => type.startsWith("image/"))
       || data.getData("text/uri-list").includes("file://");
@@ -551,7 +563,7 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
     event.preventDefault();
     const text = data.getData("text/plain");
     setHidden(error, true);
-    void desktop.mailboxPaste(party).then(pasted => {
+    void desktop.mailboxPaste(to).then(pasted => {
       if (pasted.sent !== "none") return refresh();
       // Nothing to send, such as cells of a table that carry a picture of themselves: the text goes into the field.
       if (!text) return;
@@ -568,7 +580,7 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
     void desktop.pickFolder().then(path => (path ? run(desktop.mailboxSetFolder(path)) : undefined)).catch(code => showError(code));
   });
   void desktop.onFileDrag(event => {
-    if (!party) return;
+    if (!parties.length) return;
     if (event.kind === "over") {
       drop.toggleAttribute("data-over", true);
       dropText.textContent = translate("mailboxDropHere");
@@ -580,41 +592,43 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
   });
   void desktop.onMailboxChanged(changed => {
     onChange();
-    if (party && sameParty(changed, party)) void refresh();
+    if (parties.some(party => sameParty(changed, party))) void refresh();
   });
 
   return {
-    /** Opens the conversation with a device. `online` is nothing for a device that controls this one. */
-    open(next: MailboxParty, deviceName: string, deviceOnline: boolean | null, from?: HTMLElement): void {
-      if (party && !sameParty(party, next)) setOpen(false);
-      party = next;
+    /** Opens the conversation with a device. `online` is nothing for a device that only controls this one. */
+    open(next: MailboxWith, deviceName: string, deviceOnline: boolean | null, from?: HTMLElement): void {
+      if (shownWith && shownWith.id !== next.id) setOpen(false);
+      shownWith = next;
+      const asked = mailboxParties(next);
+      parties = asked;
       name = deviceName;
       online = deviceOnline;
       trigger = from;
       title.textContent = fill(translate("mailboxWith"), { name });
-      manageWords.textContent = translate("mailboxManage");
-      setHidden(manage, !("peer" in next));
+      manageButton.setLabel(translate("permsHere"));
+      setHidden(manage, !next.peer);
       showOnline(deviceOnline);
       renderedLanguage = undefined;
       const current = ++revision;
       // The window opens once its rows and their icons are in place, at the newest message, so nothing shows half built.
-      void desktop.mailboxList(next)
-        .catch((): MailboxConversation => ({ items: [], folder: "", granted: null, check: null }))
+      void readSides(asked)
+        .catch((): Side[] => asked.map(party => ({ party, conversation: { items: [], folder: "", granted: null, check: null } })))
         .then(first => {
           // A read that started meanwhile may have shown newer data already, but the window still opens and starts its watch.
-          if (!party || !sameParty(party, next)) return;
-          if (current === revision || !conversation) conversation = first;
+          if (parties !== asked) return;
+          if (current === revision || !sides.length) sides = first;
           render();
           setOpen(true);
           body.scrollTop = body.scrollHeight;
           schedule();
           watchDevice(next);
-          void desktop.mailboxMarkRead(next).then(onChange).catch(() => {});
+          for (const party of asked) void desktop.mailboxMarkRead(party).then(onChange).catch(() => {});
           // A device that this one controls is asked at once for what waits for this one.
-          if ("device" in next) void desktop.mailboxCheck(next).then(() => refresh()).catch(() => {});
+          if (next.device) void desktop.mailboxCheck({ device: next.id }).then(() => refresh()).catch(() => {});
         });
     },
-    isOpen: () => party !== undefined,
+    isOpen: () => shownWith !== undefined,
     render,
   };
 }

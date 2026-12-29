@@ -78,7 +78,7 @@ Never use the installed app of the Mac for a test. Use one of these:
 
 The order that works, for either:
 
-1. On Ubuntu, **Devices → Allow control**: turn on remote access, then make a code. Turning it on asks for the password of an administrator, which this account does not have: see [Questions for a password](#questions-for-a-password).
+1. On Ubuntu, **Devices → Connect a device → Let another control this one**: turn on remote access, then make a code. Turning it on asks for the password of an administrator, which this account does not have: see [Questions for a password](#questions-for-a-password).
 2. On the Mac, **Connect a device** with the address of `vm.sh status`, the user `lw` and the code.
 3. Repeat it the other way round. The Mac needs its own remote access on.
 4. Try what the change touches **in both directions**, and compare it with [What works on each system](../platforms.md): tools, actions, terminal, mailbox, files, screen, applications, shared internet and the Hub.

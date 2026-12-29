@@ -31,12 +31,13 @@ pub const MAX_AGE: u64 = 7 * 24 * 60 * 60;
 /// The same for an entry that asks for nothing (1 day).
 const QUIET_AGE: u64 = 24 * 60 * 60;
 /// What only informs: it asks the person for nothing.
-const QUIET: [&str; 7] = [
+const QUIET: [&str; 8] = [
     "meetingsDownloadsDone",
     "meetingsDownloadsLive",
     "meetingsModelMovedFormat",
     "meetingsModelMovedSummary",
     "meetingsModelMovedSlides",
+    "pairedBack",
     "peerLeft",
     "proxyAppReopened",
 ];

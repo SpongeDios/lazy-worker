@@ -115,6 +115,12 @@ async function capture(page, base, language, theme, article, index, system) {
       await page.mouse.up();
       continue;
     }
+    if ("type" in step) {
+      await page.locator(say(step.in)).first().fill(step.type);
+      if (step.wait) await clockAt(page, waited += step.wait);
+      await page.waitForTimeout(step.wait ?? 550);
+      continue;
+    }
     const control = page.locator(say(step.click)).first();
     if (step.optional && !(await control.isVisible())) continue;
     // A row whose name runs long can sit over its own button; the press then goes to the button itself, never to what covers it.

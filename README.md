@@ -103,7 +103,8 @@ Control your other Macs over an end-to-end encrypted, multiplexed SSH link (`yam
 
 - Turns on remote access with one button, allowing key-only SSH login (nothing is reachable beforehand). Turning it off preserves paired devices while blocking connections.
 - Pairs two devices with a one-time 6-digit SPAKE2 code that is never transmitted over the network.
-- Per-device access levels: **Full control**, **Custom** (per subsystem), or **Messages only**. Screen, Files, and Terminal stay separate and are enabled only locally at the host device.
+- Per-device permissions, set only at the host device: two shortcuts (**Messages only** and **Recommended**) or one switch per subsystem. Files and Terminal stay separate, each for a chosen time.
+- **Mutual control**: one code pairs two devices, and one switch then lets each control the other, each with its own permissions.
 - Opens a full Lazy Worker window for another device; every request executes on the target Mac and is verified there.
 - Live online status with periodic checks, manual re-check, and clear state when a device turned remote access off or removed this Mac.
 - Reaches paired Macs across networks automatically via Tailscale when both devices use it.

@@ -50,6 +50,7 @@ const KNOWN_CODES: &[&str] = &[
     "lidAuthorizationFailed", "lidChangeFailed", "lidNeedsLocalPermission", "lineTooLong",
     "localOnly", "loginLaunchCheckFailed", "loginLaunchRequiresBundle",
     "loginLaunchSaveFailed", "networkInvalid", "notPaired", "notPermitted", "pairingBusy",
+    "pairBackClosed", "pairingHostMismatch",
     "pairingClosed", "pairingCodeInvalid", "pairingFailed", "pairingSaveFailed",
     "peerInvalid", "peersFileInvalid", "peersFull", "permissionRequired", "proxyExited",
     "proxyLaunchFailed", "proxyLaunchUnsupported", "proxyPortInUse", "proxyServerInvalid",
@@ -194,7 +195,7 @@ impl Link {
 }
 
 /// `{"ok":…}` or `{"error":"<word>"}` and nothing else. Anything more or less is not an answer.
-fn parse(line: &[u8]) -> Option<Result<Value, &'static str>> {
+pub(super) fn parse(line: &[u8]) -> Option<Result<Value, &'static str>> {
     let Value::Object(mut object) = serde_json::from_slice(line).ok()? else {
         return None;
     };

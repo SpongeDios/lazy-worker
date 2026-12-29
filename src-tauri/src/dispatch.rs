@@ -385,6 +385,9 @@ async fn run(
             | Request::OpenSharingSettings
             | Request::OpenShell { .. }
             | Request::PairDevice { .. }
+            | Request::PairBack { .. }
+            | Request::GetPairBackKey
+            | Request::AcceptPairBack { .. }
             | Request::RemoteCall { .. }
             | Request::RemovePeer { .. }
             | Request::RevokeShell { .. }

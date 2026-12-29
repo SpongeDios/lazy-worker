@@ -1,10 +1,11 @@
-import { withScreen } from "./device-capabilities";
+import { canControl } from "../bridge/relation";
+import { withScreen } from "./level-words";
 import { type RemoteLogEntry, type Controller, type SavedAction, type DevicesOverview, desktop, levelAllows } from "../bridge/desktop";
 import { formatBytes } from "../bridge/files";
 import { type Message, messages } from "../i18n/messages";
 import { h, icon, note, collapse, setAttribute, fill, setText } from "../ui/dom";
 import { fadeText, only, setHidden, enterNode, spotlight } from "../ui/motion";
-import { infoTip, actionButton, tip, settingRow as settingRowOf, notice } from "../ui/ui";
+import { infoTip, actionButton, tip, settingRow as settingRowOf } from "../ui/ui";
 import { formatCountdown, formatLogMoment } from "../ui/time";
 import type { DevicesContext } from "./device-context";
 import { type WarningItem } from "./device-context";
@@ -20,6 +21,8 @@ const logOutcomes: Record<string, Message> = {
 /** What this part gives the others (the type is written out so the parts do not depend on each other's inferred types). */
 export type ThisApi = {
   watchLog: (now?: boolean) => void;
+  /** Opens this device on its Access tab, with the focus on the way to turn on or protect remote access. */
+  showAccess: () => void;
   thisDeviceBody: () => { root: HTMLDivElement; update(data: DevicesOverview["thisDevice"]): void; };
 };
 
@@ -104,7 +107,7 @@ export function mountThisDevice(ctx: DevicesContext): ThisApi {
       if (screenFor) void setPermissions(screenFor, withScreen(screenFor.permissions.level)).catch(() => undefined);
       else {
         ctx.render();
-        tabs.select("who", true);
+        spotlight(each);
       }
     });
     screenDisable.addEventListener("click", () => { void ctx.disableScreen(); });
@@ -123,20 +126,15 @@ export function mountThisDevice(ctx: DevicesContext): ThisApi {
     }));
     mirrorRequest.addEventListener("click", () => { void requestMirrorAccess(mirrorRequest); });
     const smoothBox = smoothRow();
-    const pairingLabel = h("span", { class: "setting-label" }, t("addDeviceTitle"));
-    // The count of paired devices leads to the Permissions tab, where each of them is listed.
-    const pairingCount = h("span", {});
-    const pairingLink = h("button", { type: "button", class: "paired-link" }, pairingCount, icon("chevron-right"));
-    const pairingState = h("p", { class: "setting-note pairing-state" }, pairingLink);
-    pairingLink.addEventListener("click", () => tabs.select("who", true));
-    // Allow control, at the top of the view, opens the window. This row says how many devices are paired.
-    const pairingText = h("div", { class: "access-text" }, pairingLabel, pairingState);
-    const pairingRow = settingRowOf({ icon: "lock-keyhole", label: pairingText, plain: true, class: "device-access" });
-
+    // Who can come in, one line each, with the name of what it may do. Its own page is where that changes.
+    const eachCount = h("span", { class: "setting-note" });
+    const eachNone = bind(h("p", { class: "setting-note each-none" }), "noControllers");
     const socketNote = note();
     const controllerRows = h("div", { class: "device-rows" });
     const controllerList = list<Controller>(
       controllerRows, controller => JSON.stringify([host.language(), controller.name, controller.kind]), controllerRow);
+    const each = h("section", { class: "each-device" },
+      h("div", { class: "permissions-count" }, bind(h("span"), "eachTitle"), eachCount), controllerRows, eachNone);
     const warningRows = h("div", { class: "device-rows" });
     const warningList = list<WarningItem>(warningRows, warning => JSON.stringify([host.language(), warning.name]), warningRow);
 
@@ -152,25 +150,15 @@ export function mountThisDevice(ctx: DevicesContext): ThisApi {
     const logCount = h("span", { class: "setting-note" });
     const logList = h("ol", { class: "proxy-log device-log-list", "data-mode": "log" });
     const logBody = tabBody(logList, bind(h("p", { class: "setting-note" }), "remoteLogNote"));
-    // With remote access off, the paired Macs stay, but none of them can connect: a warning says so and leads to the
-    // place that turns it on, and their rows dim and take no input, so nothing reads as active.
-    const pausedText = bind(h("span", {}), "controllersPaused");
-    const pausedLabel = bind(h("span", {}), "controllersPausedGo");
-    const pausedGo = actionButton({ tone: "primary", icon: "power", label: pausedLabel });
-    pausedGo.addEventListener("click", () => ctx.revealAccess?.());
-    const pausedBox = collapse(notice({ icon: "lock-keyhole", text: pausedText, tone: "warning", class: "controllers-paused", action: pausedGo }));
-    const controllersBody = tabBody(pausedBox.root, controllerRows);
     let logDrawn = -1;
 
-    const cutLabel = h("span", { class: "setting-label" }, t("cutAll"));
-    const cutButton = settingRowOf({ icon: "hand", label: cutLabel, as: "button", class: "device-cut" }) as HTMLButtonElement;
-    const cutTip = tip({ class: "device-cut-tip" }, cutButton);
+    const cutButton = actionButton({ icon: "hand", tone: "danger", label: t("cutAll") });
     const cutAsk = confirmAsk(t("cutConfirm"), t("cutAll"), () => { void cutAll(); }, () => {
       if (ctx.confirming !== "cut") return;
       ctx.confirming = undefined;
       ctx.render();
     }, { icon: "hand" });
-    const cut = h("div", { class: "device-cut-box" }, cutTip);
+    const cut = h("div", { class: "permissions-remove" }, bind(h("p", { class: "setting-note" }), "cutAllNote"), cutButton);
     cutButton.addEventListener("click", () => {
       ctx.confirming = "cut";
       cutAsk.open(cutButton);
@@ -182,10 +170,11 @@ export function mountThisDevice(ctx: DevicesContext): ThisApi {
       bind(h("p", { class: "setting-note" }), "thisDialsText"));
     const dialsRow = settingRowOf({ icon: "shield-check", label: dialsText, plain: true, class: "device-access" });
     const limit = bind(h("p", { class: "setting-note ways-limit" }), "thisControlLimit");
+    const screenHead = h("div", { class: "permissions-count" }, bind(h("span"), "screenAndApps"));
     const accessBody = remoteLogin
-      ? tabBody(access.root, desktop.system.can.screenSharing && screenRow, mirrorBox.root, smoothBox.root, pairingRow, cut)
-      : tabBody(dialsRow, pairingRow, cut, limit);
-    // Allow control without remote access leads here: the Access tab opens and its Turn on button takes the focus.
+      ? tabBody(access.root, each, screenHead, desktop.system.can.screenSharing && screenRow, mirrorBox.root, smoothBox.root, cut)
+      : tabBody(dialsRow, each, limit, cut);
+    // What needs remote access leads here: the Access tab opens and its Turn on button takes the focus.
     ctx.revealAccess = () => {
       tabs.select("access", true);
       window.setTimeout(() => {
@@ -195,7 +184,6 @@ export function mountThisDevice(ctx: DevicesContext): ThisApi {
     };
     const tabs = deviceTabs("this", t("tabListThis"), [
       { id: "access", title: "tabAccess", icon: "shield-check", panel: tabColumn(accessBody) },
-      { id: "who", title: "tabWho", icon: "user-round", panel: tabColumn(controllersBody) },
       {
         id: "actions", title: "sectionActions", icon: "square-terminal",
         panel: tabColumn(actionsBody, h("div", { class: "tab-head" }, actionSearch.root, actionsSummary, addAction.root)),
@@ -292,6 +280,7 @@ export function mountThisDevice(ctx: DevicesContext): ThisApi {
       setHidden(screenAllowTip, !ctx.offerScreen);
       const lets = data.controllers.some(controller => levelAllows(controller.permissions.level, "useApplications"));
       mirrorBox.set(lets);
+      setHidden(screenHead, !desktop.system.can.screenSharing && !lets);
       smoothBox.update({ shown: lets });
       const mirror = ctx.localMirror();
       const mirrorReady = mirror?.supported === true && mirror.screenRecording && mirror.accessibility;
@@ -311,17 +300,16 @@ export function mountThisDevice(ctx: DevicesContext): ThisApi {
       update(data: DevicesOverview["thisDevice"]): void {
         if (remoteLogin) updateServer(data);
         const paired = data.controllers.length;
-        const pairingText = data.pairing.open && data.pairing.expires !== null
+        const able = data.controllers.filter(canControl).length;
+        const countText = data.pairing.open && data.pairing.expires !== null
           ? fill(t("pairingWaiting"), { time: formatCountdown(data.pairing.expires - seconds()) })
-          : fill(t(paired === 0 ? "pairedNone" : paired === 1 ? "pairedOne" : "pairedMany"), { count: String(paired) });
+          : paired === 0 ? "" : ctx.paused() ? t("eachKept") : fill(t(able === 1 ? "eachOne" : "eachMany"), { count: able });
         // The countdown changes every second and only sets the text. A change of wording fades.
-        const pairingKind = data.pairing.open ? "open" : `closed:${paired}`;
-        if (pairingState.dataset.kind === pairingKind) setText(pairingCount, pairingText);
-        else fadeText(pairingCount, pairingText);
-        // While the pairing window counts down, or with no device yet, there is nothing to open.
-        const linkOff = data.pairing.open || paired === 0;
-        if (pairingLink.disabled !== linkOff) pairingLink.disabled = linkOff;
-        pairingState.dataset.kind = pairingKind;
+        const countKind = data.pairing.open ? "open" : `closed:${able}`;
+        if (eachCount.dataset.kind === countKind) setText(eachCount, countText);
+        else fadeText(eachCount, countText);
+        eachCount.dataset.kind = countKind;
+        setHidden(eachNone, paired > 0);
         addAction.disable(ctx.localActionsError ? t("actionsUnavailable") : undefined, t("addAction"));
         if (logDrawn !== logVersion) {
           logDrawn = logVersion;
@@ -332,11 +320,6 @@ export function mountThisDevice(ctx: DevicesContext): ThisApi {
         warningList.sync(data.warnings.map(warning => ({ ...warning, id: String(warning.id) })));
         if (data.controllers.length === 0 && ctx.confirming === "cut") ctx.confirming = undefined;
         controllerList.sync(data.controllers);
-        controllersBody.say(data.controllers.length === 0 ? t("noControllers") : "");
-        const paused = remoteLogin && data.remoteAccess.remoteLogin === "off" && data.controllers.length > 0;
-        pausedBox.set(paused);
-        controllerRows.toggleAttribute("data-paused", paused);
-        controllerRows.inert = paused;
         const reason = data.socket.error;
         socketNote.set(data.socket.listening ? "" : fill(t("socketUnavailable"), {
           reason: reason && Object.prototype.hasOwnProperty.call(messages.en, reason) ? t(reason as Message) : reason ?? "",
@@ -346,11 +329,8 @@ export function mountThisDevice(ctx: DevicesContext): ThisApi {
         fadeText(actionsSummary, ctx.localActionsError ? "" : actionCount(ctx.localActions));
         actionsBody.say(ctx.localActionsError ? errorText(ctx.localActionsError)
           : ctx.localActions.length === 0 ? t("noActions") : matching.length === 0 ? t("actionsNoMatch") : "", ctx.localActionsError !== undefined);
-        const nobody = data.controllers.length === 0;
+        setHidden(cut, paired === 0);
         const asking = ctx.confirming === "cut";
-        if (cutButton.disabled !== nobody) cutButton.disabled = nobody;
-        if (nobody) setTip(cutTip, t("noControllers"));
-        else cutTip.removeAttribute("data-tip");
         if (!asking) cutAsk.close();
       },
     };
@@ -474,5 +454,9 @@ export function mountThisDevice(ctx: DevicesContext): ThisApi {
     }, logPoll);
     if (starting || now) void readLog();
   }
-  return { watchLog, thisDeviceBody };
+  function showAccess(): void {
+    ctx.select("this");
+    ctx.revealAccess?.();
+  }
+  return { watchLog, showAccess, thisDeviceBody };
 }

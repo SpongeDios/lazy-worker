@@ -14,7 +14,7 @@ const keys = ["A", "E", "G", "V", "?", "+", "−", "Backspace", "Enter", "Esc", 
 const signs = ["i", "×", "…", "⋯", "···", "aa | Aa"];
 
 export const notInterface = {
-  "README.md": [...ofWindows, ...processors, "About This Mac", "System Details", "System type", "Windows Security",
+  "README.md": [...ofWindows, ...processors, "Open With…", "App Center", "About This Mac", "System Details", "System type", "Windows Security",
     // Emphasis, and the parts of the page itself.
     "one calm, native macOS workspace", "AI coding tools", "App & browser control", "Meeting tools", "Working across two Macs", "XChaCha20-Poly1305",
     "Download the installer", "Download the notarized installer", "Download the package",

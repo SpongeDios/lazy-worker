@@ -1,8 +1,7 @@
-import { type MailboxParty, type DeviceKind } from "../bridge/desktop";
+import { type MailboxParty, type MailboxWith, type DeviceKind, mailboxParties } from "../bridge/desktop";
 import { mountActionWindows } from "./device-actions";
 import { mountFilesExplorer } from "./device-explorer";
 import { mountFilesGrantWindow } from "./device-files";
-import { mountCapabilityWindow, type CapabilityWindow } from "./device-capabilities";
 import type { FilesConfig } from "./device-sensitive";
 import { type Message } from "../i18n/messages";
 import { fill, setAttribute, h, icon, type Child } from "../ui/dom";
@@ -28,9 +27,10 @@ export type UiApi = {
   oneLine: (name: HTMLElement) => HTMLElement;
   confirmAsk: (question: string | HTMLElement, yesLabel: string, yes: () => void, no: () => void, options?: { icon?: string; detail?: string | HTMLElement }) => ConfirmCard;
   mailboxOf: (party: MailboxParty) => MailboxSummary | undefined;
-  capabilityWindow: CapabilityWindow;
+  /** How much is new in the one conversation with a device, whichever way each part of it came. */
+  unreadWith: (conversation: MailboxWith) => number;
   fileGrants: { open: (next: { id?: string; name: string; }, from: HTMLElement, options: { minutes: number | null; initial?: FilesConfig; onDone: (config: FilesConfig) => void; onCancel?: () => void }) => void; closeAll(): void; retranslate(): void; };
-  mailboxButton: (withWord?: boolean) => { set(unread: number, blocked?: string): void; button: HTMLButtonElement; root: HTMLElement; disable(reason: string | undefined, name?: string): void; };
+  mailboxButton: () => { set(unread: number, blocked?: string): void; button: HTMLButtonElement; root: HTMLElement; disable(reason: string | undefined, name?: string): void; };
   kindIcon: (kind: DeviceKind) => HTMLElement;
   setTip: (root: HTMLElement, text: string) => void;
   list: <T extends { id: string; }>(parent: HTMLElement, signature: (item: T) => string, build: (item: T) => Row<T>) => { sync(items: readonly T[]): void; };
@@ -51,6 +51,9 @@ export function mountDeviceUi(ctx: DevicesContext): UiApi {
 
   const mailboxOf = (party: MailboxParty) => ctx.mailboxes.find(entry =>
     "device" in party ? "device" in entry.party && entry.party.device === party.device : "peer" in entry.party && entry.party.peer === party.peer);
+
+  const unreadWith = (conversation: MailboxWith): number =>
+    mailboxParties(conversation).reduce((sum, party) => sum + (mailboxOf(party)?.unread ?? 0), 0);
 
   function seconds(): number {
     return Date.now() / 1000;
@@ -90,11 +93,6 @@ export function mountDeviceUi(ctx: DevicesContext): UiApi {
     changed: () => void ctx.refreshActions(),
   });
 
-  const capabilityWindow = mountCapabilityWindow({
-    translate: key => host.translate(key),
-    refreshIcons: () => host.refreshIcons(),
-  });
-
   const fileGrants = mountFilesGrantWindow({
     translate: key => host.translate(key),
     language: () => host.language(),
@@ -122,9 +120,9 @@ export function mountDeviceUi(ctx: DevicesContext): UiApi {
     return { ...withReason(actionButton({ icon: name, label: word, class: extra || undefined }), label), word };
   }
 
-  /** The mailbox button of a row, with the count of what is new. `withWord` names it, as in the header of a device. */
-  function mailboxButton(withWord = false) {
-    const base = withWord ? labelButton(t("mailbox"), "mail", "mailbox-button") : iconButton(t("mailbox"), "mail", "outlined mailbox-button");
+  /** The mailbox button in the header of a device, with the count of what is new. */
+  function mailboxButton() {
+    const base = labelButton(t("mailbox"), "mail", "mailbox-button");
     const count = h("span", { class: "mailbox-count", "aria-hidden": "true", hidden: true });
     base.button.append(count);
     base.button.setAttribute("aria-haspopup", "dialog");
@@ -305,5 +303,5 @@ export function mountDeviceUi(ctx: DevicesContext): UiApi {
       changed();
     });
   }
-  return { elapsed, windows, iconButton, oneLine, confirmAsk, mailboxOf, capabilityWindow, fileGrants, mailboxButton, kindIcon, setTip, list, searchField, tabBody, tabColumn, seconds, bindTip, overlayRow, filtered, explorer, kindTile, labelButton };
+  return { elapsed, windows, iconButton, oneLine, confirmAsk, mailboxOf, unreadWith, fileGrants, mailboxButton, kindIcon, setTip, list, searchField, tabBody, tabColumn, seconds, bindTip, overlayRow, filtered, explorer, kindTile, labelButton };
 }

@@ -1,8 +1,9 @@
-import { type HubShare, type RemoteDevice, desktop } from "../bridge/desktop";
+import { everyProvider, type HubShare, type RemoteDevice, desktop, lendsProvider, lendsProviders } from "../bridge/desktop";
 import { anyIcon } from "../ui/cards";
-import { h, icon, fill, setText } from "../ui/dom";
-import { setHidden, fadeText } from "../ui/motion";
-import { actionButton, emptyState, infoTip, switchControl, textLink } from "../ui/ui";
+import { disclosure, h, fill, setText } from "../ui/dom";
+import { only, setHidden, fadeText } from "../ui/motion";
+import { infoTip, settingRow, switchControl, textLink } from "../ui/ui";
+import { joinNames } from "./level-words";
 import type { DevicesContext } from "./device-context";
 
 /** How often what is shared with an open device is read again, in milliseconds. It tells whether its connections are ready. */
@@ -12,11 +13,12 @@ const shareSettle = 1600;
 /** What this part gives the others (the type is written out so the parts do not depend on each other's inferred types). */
 export type ShareApi = {
   watchShares: () => void;
-  shareTab: (device: RemoteDevice) => { panel: HTMLElement; update(current: RemoteDevice): { ready: boolean; shared: boolean; }; };
+  /** What this device lends to one that it controls. `mutual` says that the device has permissions here, which hold the internet and the providers. */
+  lendSection: (device: RemoteDevice) => { root: HTMLElement; update(current: RemoteDevice, mutual: boolean): void; };
 };
 
 export function mountDeviceShare(ctx: DevicesContext): ShareApi {
-  const { host, deviceList, showsTab, bind, list, t, tabBody, tabColumn } = ctx;
+  const { host, deviceList, showsTab, list, t } = ctx;
 
   /** The devices whose change of what is shared is on its way, with how many. */
   const savingShares = new Map<string, number>();
@@ -49,6 +51,8 @@ export function mountDeviceShare(ctx: DevicesContext): ShareApi {
     ctx.render();
     try {
       await desktop.setHubShare(id, share);
+      // The internet and the providers of a device that also controls this one are part of its permissions.
+      if (ctx.overview?.thisDevice.controllers.some(item => item.id === id)) void ctx.refresh();
     } catch (error) {
       const current = ctx.overview?.devices.find(item => item.id === id);
       if (current) current.share = before;
@@ -95,10 +99,10 @@ export function mountDeviceShare(ctx: DevicesContext): ShareApi {
   }
 
   function watchingShares(): boolean {
-    return !deviceList.closest("[hidden]") && (ctx.overview?.devices ?? []).some(device => showsTab(`r:${device.id}`, "share", "tools"));
+    return !deviceList.closest("[hidden]") && (ctx.overview?.devices ?? []).some(device => showsTab(`r:${device.id}`, "permissions", "tools"));
   }
 
-  /** Reads the shares while a device shows its Share tab. */
+  /** Reads the shares while a device shows its permissions. */
   function watchShares(): void {
     if (!watchingShares()) {
       if (shareTicker !== undefined) window.clearInterval(shareTicker);
@@ -112,90 +116,101 @@ export function mountDeviceShare(ctx: DevicesContext): ShareApi {
     }, sharePoll);
   }
 
-  /** One thing this Mac can lend: Pass-through, a provider, or a service bridged from another device. */
-  type Lent = { id: string; kind: "pass" | "provider" | "bridged"; name: string; icon: string; device?: string; keyless?: boolean; /** On here, so it can be lent. */ here: boolean; /** Lent to this device (not kept back). */ lent: boolean };
+  /** One thing this device can lend: a provider, or a service bridged from another device. */
+  type Lent = { id: string; kind: "provider" | "bridged"; name: string; icon: string; device?: string; keyless?: boolean; /** On here, so it can be lent. */ here: boolean; /** Lent to this device (not kept back). */ lent: boolean };
 
   /**
-   * What this Mac lends to a device it controls: one row per thing it can lend, each with its own switch. A switch on
-   * means the device may use it, off keeps it from this device only. What is off on this Mac cannot be lent: its row
-   * says so and leads to AI apps. The device never connects here. This Mac opens the connections, so the device only
-   * needs to wait for them.
+   * What this device lends to one that it controls: its internet and its providers, a switch each, and under them the
+   * providers one by one, for a person who keeps one back. For a device that also has permissions here, those hold the
+   * two switches, so only the list one by one shows. The device never connects here: this one opens the connections.
    */
-  function shareTab(device: RemoteDevice) {
+  function lendSection(device: RemoteDevice) {
     let latest = device;
+    const goTurnOn = (route: string) => textLink({ label: t("hubShareTurnOn"), onClick: () => host.openRoute(route) });
+    /** A switch, or, while the thing is off on this device, that it is and the way to turn it on. */
+    function end(label: string, route: string, change: (on: boolean) => void) {
+      const toggle = switchControl({ attributes: { "aria-label": label } });
+      toggle.input.addEventListener("change", () => change(toggle.input.checked));
+      const off = h("span", { class: "share-off" }, h("span", { class: "setting-note" }, t("hubShareOffHere")), goTurnOn(route));
+      return {
+        root: h("div", { class: "device-end" }, toggle.root, off),
+        set(on: boolean, here: boolean): void {
+          toggle.input.checked = on;
+          only([toggle.root, off], [here ? toggle.root : off]);
+        },
+      };
+    }
 
     function keep(key: "noProviders" | "noBridged", value: string, lent: boolean): void {
-      const kept = (latest.share[key] ?? []).filter(item => item !== value);
+      // With no provider lent, turning one on lends that one only.
+      const before = key === "noProviders" && !lendsProviders(latest.share) ? ctx.providerServers.map(server => server.id) : latest.share[key] ?? [];
+      const kept = before.filter(item => item !== value);
       if (!lent) kept.push(value);
       void saveShare(latest.id, { ...latest.share, [key]: kept });
     }
 
-    const rows = h("div", {});
+    const internet = end(t("capPassThroughName"), "tool:proxy", on => void saveShare(latest.id, { ...latest.share, noPassThrough: !on }));
+    const providers = end(t("capProvidersName"), "tool:proxy", on => void saveShare(latest.id, { ...latest.share, noProviders: on ? [] : [everyProvider] }));
+    const providersNote = h("span", { class: "setting-note" });
+    const status = h("span", { class: "device-state share-status", role: "status" });
+    const tip = infoTip({ text: t("hubShareTip") });
+    const both = h("div", {},
+      h("div", { class: "permissions-count" }, h("span", { class: "share-title" }, t("lendTitle"), tip), status),
+      settingRow({ icon: "globe", label: t("capPassThroughName"), note: t("lendInternetNote"), control: internet.root }),
+      settingRow({ icon: "server", label: t("capProvidersName"), note: providersNote, control: providers.root }));
+
+    const rows = h("div", { class: "device-rows" });
     const lentList = list<Lent>(rows, item => JSON.stringify([host.language(), item.kind, item.name, item.icon, item.device, item.keyless]), item => {
-      const title = item.kind === "pass" ? t("hubSharePassThrough") : item.name;
-      const toggle = switchControl({ attributes: { "aria-label": title } });
-      const input = toggle.input;
-      input.addEventListener("change", () => {
-        if (item.kind === "pass") void saveShare(latest.id, { ...latest.share, noPassThrough: !input.checked });
-        else keep(item.kind === "provider" ? "noProviders" : "noBridged", item.id, input.checked);
-      });
-      const note = item.kind === "pass" ? t("hubSharePassThroughNote") : item.kind === "provider" ? t(item.keyless ? "hubShareProviderLocalNote" : "hubShareProviderNote") : fill(t("hubShareFromDevice"), { device: item.device ?? "" });
-      const turnOn = textLink({ label: t("hubShareTurnOn"), onClick: () => host.openRoute(item.kind === "provider" ? `provider:${item.id}` : "tool:proxy") });
-      const off = h("span", { class: "share-off" }, h("span", { class: "setting-note" }, t("hubShareOffHere")), turnOn);
+      const control = end(item.name, item.kind === "provider" ? `provider:${item.id}` : "tool:proxy", on => keep(item.kind === "provider" ? "noProviders" : "noBridged", item.id, on));
+      const note = item.kind === "provider" ? t(item.keyless ? "hubShareProviderLocalNote" : "hubShareProviderNote") : fill(t("hubShareFromDevice"), { device: item.device ?? "" });
       const root = h("label", { class: "device-row share-row" },
-        h("span", { class: "action-icon" }, item.kind === "pass" ? icon("globe") : anyIcon(item.icon)),
-        h("div", { class: "device-row-text" }, h("strong", {}, title), h("span", { class: "setting-note" }, note)),
-        h("div", { class: "device-end" }, toggle.root, off));
+        h("span", { class: "action-icon" }, anyIcon(item.icon)),
+        h("div", { class: "device-row-text" }, h("strong", {}, item.name), h("span", { class: "setting-note" }, note)), control.root);
       return {
         root,
         update(current: Lent): void {
-          input.checked = current.lent;
           root.toggleAttribute("data-off", !current.here);
-          setHidden(toggle.root, !current.here);
-          setHidden(off, current.here);
+          control.set(current.lent, current.here);
         },
       };
     });
-    const empty = emptyState({
-      icon: "share-2", title: t("hubShareEmpty"), text: t("hubShareEmptyNote"),
-      action: actionButton({ icon: "bot", label: t("hubShareOpenAi"), onClick: () => host.openRoute("tool:proxy") }),
-    });
-    const lead = bind(h("p", { class: "setting-note share-lead" }), "hubShareLead");
-
-    const status = h("span", { class: "device-state share-status", role: "status" });
-    const tip = bind(bind(infoTip(), "hubShareTip", "data-tip"), "hubShareTip", "aria-label");
-    const title = h("span", { class: "setting-label" });
-    const head = h("div", { class: "tab-head" }, h("span", { class: "share-title" }, title, tip), status);
-    const body = tabBody(h("div", { class: "device-rows" }, lead, rows, empty));
+    const eachCount = h("span", { class: "setting-note" });
+    const eachName = h("strong");
+    const each = disclosure({ label: [h("span", { class: "permission-fold-words" }, eachName, eachCount)] }, rows);
+    const eachBox = h("div", { class: "permission-fold" }, each.trigger, each.root);
 
     return {
-      panel: tabColumn(body, head),
-      update(current: RemoteDevice): { ready: boolean; shared: boolean } {
+      root: h("section", { class: "lend-section" }, both, eachBox),
+      update(current: RemoteDevice, mutual: boolean): void {
         latest = current;
-        setText(title, fill(t("hubShareTitle"), { device: current.name }));
         const share = current.share;
-        const passHere = passOn !== false;
+        const on = ctx.providerServers.filter(server => server.on);
+        internet.set(!share.noPassThrough, passOn !== false);
+        providers.set(lendsProviders(share), on.length > 0);
+        setText(providersNote, on.length ? fill(t("lendProvidersNote"), { names: joinNames(t, on.map(server => server.name)) }) : t("lendProvidersNone"));
+        setHidden(both, mutual);
+        // Without the heading above it, the list says by itself what it holds.
+        setText(eachName, t(mutual ? "lendChooseMutual" : "lendChoose"));
         const items: Lent[] = [
-          { id: "pass", kind: "pass", name: "", icon: "globe", here: passHere, lent: !share.noPassThrough },
-          ...ctx.providerServers.map(server => ({ ...server, kind: "provider" as const, here: server.on, lent: !share.noProviders?.includes(server.id) })),
-          ...(current.shareBridged ?? []).map(choice => ({
+          ...ctx.providerServers.map(server => ({ ...server, kind: "provider" as const, here: server.on, lent: lendsProvider(share, server.id) })),
+          // What comes from another device goes with the internet and the providers of this one.
+          ...(current.shareBridged ?? []).filter(choice => choice.title === null ? !share.noPassThrough : lendsProviders(share)).map(choice => ({
             id: choice.name, kind: "bridged" as const, name: choice.title ?? t("hubSharePassThrough"), icon: choice.icon, device: choice.device, here: true, lent: !share.noBridged?.includes(choice.name),
           })),
         ];
-        const nothing = !passHere && items.length === 1;
-        lentList.sync(nothing ? [] : items);
-        setHidden(rows, nothing);
-        setHidden(empty, !nothing);
+        lentList.sync(items);
+        // One provider says nothing that its switch above does not, unless it is the one kept back.
+        setHidden(eachBox, !(items.length > 1 || (lendsProviders(share) && items.some(item => !item.lent))));
+        fadeText(eachCount, fill(t("lendChooseCount"), { n: items.filter(item => item.lent && item.here).length, m: items.length }));
         const shared = current.shareServices > 0;
         const ready = shared && current.online === true && current.shareChannels > 0;
         // Nothing lent means nothing to connect, so the state stays quiet.
-        setHidden(status, nothing || (current.online !== false && !shared));
+        setHidden(status, !shared);
         status.toggleAttribute("data-on", ready);
         status.toggleAttribute("data-warning", !ready && shared && current.online === true);
         fadeText(status, current.online === false ? t("hubShareOffline") : ready ? t("hubShareConnected") : t("hubShareConnecting"));
-        return { ready, shared };
       },
     };
   }
-  return { watchShares, shareTab };
+  return { watchShares, lendSection };
 }

@@ -238,12 +238,22 @@ impl Level {
         }
     }
 
-    /// The level a pairing window grants when the person changes nothing: what Control alone gave before.
-    pub fn pairing_default() -> Self {
-        Self::from_legacy(true, false, false, false)
+    /// This level less `capability`. Full becomes a Custom list of everything else that a device that can do `can` offers.
+    pub fn without(self, capability: Capability, can: &platform::Capabilities) -> Self {
+        if !self.allows(capability) {
+            return self;
+        }
+        let kept = |other: &Capability| *other != capability && self.allows(*other) && (self != Self::Full || other.exists(can));
+        Self::custom(Capability::ALL.into_iter().filter(kept))
     }
 
-    /// What the window offers when the person says the new device is theirs. It is an ordinary `Custom` list, so every
+    /// The level a pairing window grants when the person changes nothing: messages only, which takes nothing from this
+    /// device. The person picks anything more.
+    pub const fn pairing_default() -> Self {
+        Self::Paired
+    }
+
+    /// What the window offers for a device of the person's own. It is an ordinary `Custom` list, so every
     /// version that reads levels reads it. It is the person's choice at this device; nothing in a pairing sets it.
     pub fn recommended(can: &platform::Capabilities) -> Self {
         Self::custom(RECOMMENDED.into_iter().filter(|capability| capability.exists(can)))
@@ -324,6 +334,18 @@ mod tests {
     }
 
     #[test]
+    fn a_level_less_a_capability_loses_only_that_one() {
+        let can = &platform::fake::system().capabilities;
+        let less = Level::Full.without(Capability::PassThrough, can);
+        assert!(Capability::ALL.iter().all(|capability| less.allows(*capability) == (*capability != Capability::PassThrough)));
+        assert_eq!(less.clone().without(Capability::PassThrough, can), less);
+        assert_eq!(Level::Paired.without(Capability::PassThrough, can), Level::Paired);
+        // A list counts only what the window of this system shows.
+        let few = &platform::Capabilities::none();
+        assert_eq!(Level::Full.without(Capability::PassThrough, few), Level::recommended(few).without(Capability::PassThrough, few));
+    }
+
+    #[test]
     fn each_level_grants_what_it_says() {
         for capability in Capability::ALL {
             assert!(Level::Full.allows(capability));
@@ -344,7 +366,6 @@ mod tests {
         let control = Level::from_legacy(true, false, true, false);
         assert_eq!(control, Level::custom(CONTROL.into_iter().chain([Capability::Actions])));
         assert!(!control.allows(Capability::Mailbox) && !control.allows(Capability::Applications));
-        assert_eq!(Level::pairing_default(), Level::custom(CONTROL));
     }
 
     #[test]
@@ -363,9 +384,9 @@ mod tests {
         let stored = serde_json::to_value(&level).unwrap();
         assert_eq!(stored["kind"], "custom");
         assert_eq!(serde_json::from_value::<Level>(stored).unwrap(), level);
-        // The default of a pairing window is untouched.
-        assert_eq!(Level::pairing_default(), Level::custom(CONTROL));
-        assert_ne!(Level::pairing_default(), Level::recommended(&platform::fake::system().capabilities));
+        // A pairing window starts with messages only: nothing of this device goes to another one until the person says so.
+        let first = Level::pairing_default();
+        assert!(Capability::ALL.into_iter().all(|capability| first.allows(capability) == (capability == Capability::Mailbox)));
     }
 
     #[test]

@@ -137,6 +137,12 @@ pub trait Handler: Send + Sync + 'static {
         false
     }
 
+    /// Whether the person here keeps the provider server `server` back from `peer`, a device that this one also
+    /// controls and shares its services with. The default says no.
+    fn keeps_provider_back(&self, _peer: &str, _server: &str) -> bool {
+        false
+    }
+
     /// What runs a shell of this device for a controller that no helper serves.
     fn shell_host(&self) -> Arc<dyn platform::ShellHost> {
         platform::shell_host()
@@ -787,6 +793,7 @@ fn granted_for(shared: &Shared, id: &str, service: &super::stream::Service, hub:
         Service::Control => return Err("notPermitted"),
         _ if hub => Capability::Hub,
         Service::PassThrough => Capability::PassThrough,
+        Service::Provider(server) if shared.handler.keeps_provider_back(id, server) => return Err("notPermitted"),
         Service::Provider(_) => Capability::Providers,
         Service::Screen if peer.permissions.allows(Capability::Screen) => return Ok(()),
         Service::Screen => return Err("screenNotAllowed"),

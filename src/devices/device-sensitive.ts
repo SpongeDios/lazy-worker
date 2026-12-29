@@ -11,7 +11,7 @@ import { type DurationKind, durationKinds, endsToday, kindOf, minutesFor, sensib
 
 export { type DurationKind, durationKinds, kindOf, minutesFor };
 
-// The two sensitive permissions, Files and Terminal: one row each, the same in the permissions window and in pairing.
+// The two sensitive permissions, Files and Terminal: one row each, the same on the page of a device and in pairing.
 // Each has its own switch, its own duration, and its own state. Only the person at this device turns them on.
 
 export type SensitiveId = "files" | "shell";
@@ -63,8 +63,6 @@ type Stored = {
   last: Partial<Record<SensitiveId, DurationKind>>;
   /** What Files reached last, which turning it on again shares. */
   files?: FilesConfig;
-  /** What the last pairing window turned on, which the next one starts with. */
-  pairing: Partial<Record<SensitiveId, DurationKind>>;
   grants: Record<string, Partial<Record<SensitiveId, GrantRecord>>>;
 };
 const storeKey = "lazy-worker-sensitive";
@@ -92,7 +90,7 @@ function filesConfig(value: unknown): FilesConfig | undefined {
  * anything here that cannot be read is dropped.
  */
 function read(): Stored {
-  const empty: Stored = { last: {}, pairing: {}, grants: {} };
+  const empty: Stored = { last: {}, grants: {} };
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(storeKey) ?? "{}");
     if (!isRecord(stored)) return empty;
@@ -114,7 +112,7 @@ function read(): Stored {
         grants[peer] = entry;
       }
     }
-    return { last: kindMap(stored.last), pairing: kindMap(stored.pairing), files: filesConfig(stored.files), grants };
+    return { last: kindMap(stored.last), files: filesConfig(stored.files), grants };
   } catch {
     return empty;
   }
@@ -143,11 +141,6 @@ export function sensitiveStore() {
     lastFiles: (): FilesConfig | undefined => data.files,
     setLastFiles(config: FilesConfig): void {
       data.files = { scope: config.scope, folders: [...config.folders], mode: config.mode };
-      save();
-    },
-    pairing: (): Partial<Record<SensitiveId, DurationKind>> => ({ ...data.pairing }),
-    setPairing(choice: Partial<Record<SensitiveId, DurationKind>>): void {
-      data.pairing = { ...choice };
       save();
     },
     record: (peer: string, id: SensitiveId): GrantRecord | undefined => data.grants[peer]?.[id],
@@ -330,11 +323,15 @@ export function sensitiveRow(host: RowHost, id: SensitiveId, actions: {
 }
 export type SensitiveRow = ReturnType<typeof sensitiveRow>;
 
-/** The group of sensitive permissions: its amber heading, and its rows in one box. */
+/** The group of sensitive permissions: its amber heading, what the shortcuts do to them, and its rows in one box. */
 export function sensitiveGroup(t: (key: Message) => string, rows: SensitiveRow[]) {
   const heading = h("span", { class: "sensitive-heading" }, icon("triangle-alert"), h("span"));
-  const root = h("section", { class: "sensitive-group" }, heading, h("div", { class: "sensitive-box" }, ...rows.map(row => row.root)));
-  const render = (): void => setText(heading.querySelector("span")!, t("sensitiveHeading"));
+  const note = h("span", { class: "setting-note" });
+  const root = h("section", { class: "sensitive-group" }, h("div", { class: "sensitive-head" }, heading, note), h("div", { class: "sensitive-box" }, ...rows.map(row => row.root)));
+  const render = (): void => {
+    setText(heading.querySelector("span")!, t("sensitiveHeading"));
+    setText(note, t("sensitiveNote"));
+  };
   render();
   return { root, retranslate: render };
 }

@@ -1,11 +1,11 @@
-import { type Controller, type AccessLevel, type CapabilityId, desktop, type DeclaredCapability, levelAllows } from "../bridge/desktop";
+import { type Controller, type AccessLevel, desktop, type DeclaredCapability, levelAllows, type MailboxWith } from "../bridge/desktop";
+import { canControl, controlPaused, type Relation, relationOf } from "../bridge/relation";
 import type { FilesUntil } from "../bridge/files";
-import { type PermissionsTarget } from "./device-capabilities";
-import { levelOf, levelWord, levels } from "./level-words";
-import { fill, h, icon, setAttribute, setText } from "../ui/dom";
-import { moreMenu } from "../ui/menus";
-import { fadeText } from "../ui/motion";
-import { actionButton, chip, tip } from "../ui/ui";
+import { permissionsPanel, sensitiveSummary } from "./device-permissions";
+import { levelName } from "./level-words";
+import { collapse, fill, h, icon, setText } from "../ui/dom";
+import { fadeText, setHidden } from "../ui/motion";
+import { actionButton, notice, tip } from "../ui/ui";
 import type { Message } from "../i18n/messages";
 import { formatClock, formatMoment, isToday } from "../ui/time";
 import type { DevicesContext } from "./device-context";
@@ -15,12 +15,19 @@ import {
   sensitiveIcon, sensitiveIds, sensitiveLabel, sensitiveRow, sensitiveStore, type SensitiveStore, untilText,
 } from "./device-sensitive";
 
-/** The least width the name of a controller keeps before the row gives up words. */
-const MIN_NAME_WIDTH = 100;
 /** How long after its end a grant counts as ended by itself: the app ends it on its next tick. */
 const END_GRACE = 90;
 /** How long the line of an ended grant stays, in seconds. */
 const ENDED_KEEP = 7 * 86400;
+/** What a device may do here, on its own page. */
+export type PermissionsView = {
+  root: HTMLElement;
+  /** The way to take its access back, which goes last on the page. */
+  remove: HTMLElement;
+  /** `mine` says that this device also controls it. */
+  update(controller: Controller, mine: boolean): void;
+  dispose(): void;
+};
 /** What this part gives the others (the type is written out so the parts do not depend on each other's inferred types). */
 export type ControllersApi = {
   setPermissions: (controller: Controller, level: AccessLevel) => Promise<void>;
@@ -29,8 +36,21 @@ export type ControllersApi = {
   registry: () => DeclaredCapability[];
   /** Notes the grants the app holds now, tells once in the bell that one ended by itself, and reads again at the next end. */
   trackGrants: (controllers: Controller[]) => void;
-  /** Opens the permissions window of a device that controls this one, lit at `focus` when given. */
-  openPermissions: (peer: string, focus?: SensitiveId, from?: HTMLElement) => void;
+  /** The permissions of the device `id` here. `reveal` shows them on its page. */
+  /** `apart` is for a second view of the same device, which its owner updates: links to a permission open the page. */
+  permissionsView: (id: string, reveal: () => void, options?: { title?: Message; fold?: boolean; apart?: boolean }) => PermissionsView;
+  /** Opens the page of a device on what it may do here, lit at `focus` when given. */
+  openPermissions: (peer: string, focus?: SensitiveId) => void;
+  /** Takes back everything the device may do here, and its pairing in that direction. */
+  removeController: (controller: Controller) => Promise<void>;
+  controllerOf: (id: string) => Controller | undefined;
+  /** What a device is to this one, and whether what it may do waits because remote access is off here. */
+  relation: (id: string) => Relation;
+  paused: () => boolean;
+  /** When a device last came in, in words: `Connected now`, `Last access 1 d ago`, or none yet. */
+  accessText: (controller: Controller) => string;
+  /** The sides of the one conversation with a device. */
+  mailboxWith: (id: string) => MailboxWith;
   sensitive: SensitiveStore;
 };
 
@@ -41,12 +61,10 @@ function filesOf(controller: Controller): FilesConfig | undefined {
 }
 
 export function mountControllers(ctx: DevicesContext): ControllersApi {
-  const { host, t, mailboxOf, capabilityWindow, fileGrants, mailboxButton, oneLine, kindIcon, elapsed, setTip } = ctx;
+  const { host, t, mailboxOf, fileGrants, oneLine, kindIcon, elapsed, confirmAsk } = ctx;
   const store = sensitiveStore();
   /** A change of a sensitive permission on its way, shown before the app answers, by `<device>:<permission>`. */
   const optimistic = new Map<string, SensitiveState>();
-  /** The level button of each row, which a window opened from a mark or the bell gives the focus back to. */
-  const levelButtons = new Map<string, HTMLButtonElement>();
   let nextEnd: number | undefined;
 
   /** Saves the level of a device, Screen included. A level without the mailbox drops what waits for that device. */
@@ -169,81 +187,120 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
     await ctx.refresh();
   }
 
-  // The rows of the permissions window, which serve the device whose window is open.
-  let windowPeer: string | undefined;
-  const windowRows = Object.fromEntries(sensitiveIds.map(id => [id, sensitiveRow(host, id, {
-    onSwitch: (on, input) => {
-      const controller = windowPeer ? controllerOf(windowPeer) : undefined;
-      if (!controller) return;
-      if (on) void grant(controller, id, store.lastKind(id), input, false);
-      else void revoke(controller, id);
-    },
-    onDuration: (kind, from) => {
-      const controller = windowPeer ? controllerOf(windowPeer) : undefined;
-      if (controller) void grant(controller, id, kind, from, true);
-    },
-    onFolders: id === "files" ? from => {
-      const controller = windowPeer ? controllerOf(windowPeer) : undefined;
-      const until = controller?.files?.until;
-      if (!controller || until === undefined) return;
-      // New folders keep the end that Files has now.
-      const minutes = until === "untilOff" ? null : Math.max(1, Math.ceil((until - Date.now() / 1000) / 60));
-      chooseFiles(controller, from, undefined, minutes, filesOf(controller), true);
-    } : undefined,
-  })])) as Record<SensitiveId, SensitiveRow>;
-  const windowGroup = sensitiveGroup(t, sensitiveIds.map(id => windowRows[id]));
-  ctx.track(() => {
-    windowGroup.retranslate();
-    for (const id of sensitiveIds) windowRows[id].retranslate();
-  }, false);
+  const paused = (): boolean => ctx.overview !== undefined && controlPaused(ctx.overview, desktop.system.can.remoteLogin);
+  const relation = (id: string): Relation => relationOf(ctx.overview?.devices.some(device => device.id === id) === true, controllerOf(id));
+  const accessText = (controller: Controller): string => controller.connected ? t("connectedNow")
+    : controller.lastAccess === null ? t("noAccessYet") : fill(t("lastAccess"), { age: elapsed(controller.lastAccess) });
+  const mailboxWith = (id: string): MailboxWith => ({
+    id, device: ctx.overview?.devices.some(device => device.id === id) === true, peer: controllerOf(id)?.permissions.mailbox === true,
+  });
 
-  /** The list that the app recommends for a device of the person's own, for the name of a level that equals it. */
-  function recommendedList(): CapabilityId[] | undefined {
-    const level = ctx.overview?.thisDevice.recommendedLevel;
-    return level?.kind === "custom" ? level.capabilities : undefined;
+  /** Every page that shows permissions now, by its device, so a change on its way shows without waiting for the app. */
+  const views = new Map<string, { draw(): void; show(focus?: SensitiveId): void }>();
+  /** The rows of this device's Access tab, by device. */
+  const rowRenders = new Map<string, () => void>();
+  function renderAll(): void {
+    for (const view of views.values()) view.draw();
+    for (const render of rowRenders.values()) render();
   }
 
-  function permissionsTarget(controller: Controller): PermissionsTarget {
-    const overview = ctx.overview?.thisDevice;
+  function permissionsView(id: string, reveal: () => void, options: { title?: Message; fold?: boolean; apart?: boolean } = {}): PermissionsView {
+    const rows = Object.fromEntries(sensitiveIds.map(kind => [kind, sensitiveRow(host, kind, {
+      onSwitch: (on, input) => {
+        const controller = controllerOf(id);
+        if (!controller) return;
+        if (on) void grant(controller, kind, store.lastKind(kind), input, false);
+        else void revoke(controller, kind);
+      },
+      onDuration: (duration, from) => {
+        const controller = controllerOf(id);
+        if (controller) void grant(controller, kind, duration, from, true);
+      },
+      onFolders: kind === "files" ? from => {
+        const controller = controllerOf(id);
+        const until = controller?.files?.until;
+        if (!controller || until === undefined) return;
+        // New folders keep the end that Files has now.
+        const minutes = until === "untilOff" ? null : Math.max(1, Math.ceil((until - Date.now() / 1000) / 60));
+        chooseFiles(controller, from, undefined, minutes, filesOf(controller), true);
+      } : undefined,
+    })])) as Record<SensitiveId, SensitiveRow>;
+    const panel = permissionsPanel(t, {
+      title: options.title, fold: options.fold, sensitive: sensitiveGroup(t, sensitiveIds.map(kind => rows[kind])).root,
+      onChange: level => {
+        const controller = controllerOf(id);
+        return controller && setPermissions(controller, level).catch(() => undefined);
+      },
+      onMessages: async () => {
+        for (const kind of sensitiveIds) {
+          const controller = controllerOf(id);
+          if (controller && sensitiveState(controller, kind).on) await revoke(controller, kind);
+        }
+      },
+      // A level without the mailbox deletes what waits for that device, so it asks first when something does.
+      question: level => {
+        const pending = mailboxOf({ peer: id })?.pending ?? 0;
+        return controllerOf(id)?.permissions.mailbox && !levelAllows(level, "mailbox") && pending > 0
+          ? { question: t("mailboxOffConfirm"), detail: fill(t("mailboxOffDetail"), { n: pending }) } : undefined;
+      },
+    });
+    // With remote access off nobody comes in: the permissions wait, dimmed, and the line leads to the way to turn it on.
+    const pausedText = h("span");
+    const pausedGo = actionButton({ icon: "power", label: t("controllersPausedGo"), onClick: () => ctx.showAccess() });
+    const pausedBox = collapse(notice({ icon: "lock-keyhole", text: pausedText, tone: "warning", class: "permissions-paused", action: pausedGo }));
+    const root = h("div", { class: "permissions-view" }, pausedBox.root, panel.root);
+
+    const removeText = h("p", { class: "setting-note" });
+    const remove = actionButton({ icon: "user-minus", tone: "danger", label: t("removeAccess"), onClick: () => removeAsk.open(remove) });
+    const removeAsk = confirmAsk(t("removeConfirm"), t("removeAccess"), () => {
+      const controller = controllerOf(id);
+      if (controller) void removeController(controller);
+    }, () => {}, { icon: "user-minus" });
+
+    let current: Controller | undefined;
+    let mine = false;
+    function draw(): void {
+      if (!current) return;
+      const overview = ctx.overview?.thisDevice;
+      const on = sensitiveIds.filter(kind => sensitiveState(current!, kind).on);
+      for (const kind of sensitiveIds) rows[kind].set(sensitiveState(current, kind));
+      panel.update({
+        level: current.permissions.level, offered: registry().map(({ id: capability }) => capability), recommended: overview?.recommendedLevel ?? { kind: "paired" },
+        sensitive: on.length > 0, sensitiveWords: sensitiveSummary(t, sensitiveIds.map(sensitiveLabel), on.map(sensitiveLabel)),
+      });
+      const waits = paused();
+      pausedBox.set(waits);
+      setText(pausedText, fill(t("permsPaused"), { name: current.name }));
+      panel.root.toggleAttribute("data-paused", waits);
+      panel.root.inert = waits;
+      setText(removeText, fill(t(mine ? "removeAccessMutual" : canControl(current) ? "removeAccessControlled" : "removeAccessMessages"), { name: current.name }));
+    }
+    const view = {
+      draw,
+      show(focus?: SensitiveId): void {
+        reveal();
+        endNotice(id);
+        if (focus) window.setTimeout(() => rows[focus]?.highlight(), 280);
+      },
+    };
+    if (!options.apart) views.set(id, view);
     return {
-      key: controller.id, name: controller.name, registry: registry(), level: controller.permissions.level, custom: controller.permissions.custom,
-      owner: overview ? { recommended: overview.recommendedLevel, other: overview.pairingLevel } : undefined,
+      root,
+      remove: h("div", { class: "permissions-remove" }, removeText, remove),
+      update(controller, controls) {
+        current = controller;
+        mine = controls;
+        draw();
+      },
+      dispose() {
+        if (views.get(id) === view) views.delete(id);
+      },
     };
   }
 
-  function renderWindow(): void {
-    const controller = windowPeer ? controllerOf(windowPeer) : undefined;
-    if (!controller || capabilityWindow.openFor() !== controller.id) return;
-    capabilityWindow.update(permissionsTarget(controller));
-    for (const id of sensitiveIds) windowRows[id].set(sensitiveState(controller, id));
-  }
-
-  /** The rows of the list draw again with what is on its way, without waiting for the app. */
-  const rowRenders = new Map<string, () => void>();
-  function renderAll(): void {
-    for (const render of rowRenders.values()) render();
-    renderWindow();
-  }
-
-  function openPermissions(peer: string, focus?: SensitiveId, from?: HTMLElement): void {
-    const controller = controllerOf(peer);
-    if (!controller) return;
-    windowPeer = controller.id;
-    endNotice(controller.id);
-    for (const id of sensitiveIds) windowRows[id].set(sensitiveState(controller, id));
-    capabilityWindow.open(permissionsTarget(controller), from ?? levelButtons.get(peer) ?? ctx.allowButton, {
-      onChange: level => setPermissions(controller, level).catch(() => undefined),
-      // A level without the mailbox deletes what waits for that device, so the window asks first when something does.
-      question: level => {
-        const current = controllerOf(peer);
-        const pending = mailboxOf({ peer })?.pending ?? 0;
-        return current?.permissions.mailbox && !levelAllows(level, "mailbox") && pending > 0
-          ? { question: t("mailboxOffConfirm"), detail: fill(t("mailboxOffDetail"), { n: pending }) } : undefined;
-      },
-      sensitive: windowGroup.root,
-      focus: focus ? () => windowRows[focus].highlight() : undefined,
-    });
-    host.refreshIcons();
+  function openPermissions(peer: string, focus?: SensitiveId): void {
+    ctx.select(`r:${peer}`);
+    views.get(peer)?.show(focus);
   }
 
   /** The end of a mark in a row, as it follows the name: `no limit`, `until 18:00`. */
@@ -252,7 +309,7 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
     return when.charAt(0).toLocaleLowerCase(host.language()) + when.slice(1);
   }
 
-  /** The tip of a mark: what it is, and since when this device gave it, when it knows. */
+  /** The words of a mark: what it is, until when, and since when this device gave it, when it knows. */
   function markTip(controller: Controller, id: SensitiveId, words: string): string {
     const since = store.record(controller.id, id)?.since;
     if (since === undefined) return words;
@@ -260,127 +317,43 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
     return `${words}. ${fill(t(isToday(since) ? "sensSinceToday" : "sensSinceDay"), { time })}`;
   }
 
+  /** One line for a device that can come in: when it did, what sensitive it has, and the name of what it may do. It leads to its page. */
   function controllerRow(controller: Controller): Row<Controller> {
     let current = controller;
     const detail = h("span", { class: "setting-note" });
-    // The level is one button that names it and opens the window where everything changes.
-    const levelIcons = h("span", { class: "level-icons", "aria-hidden": "true" }, ...levels.map(item => icon(item.icon)));
-    const levelWords = h("span", { class: "level-word" });
-    const levelShort = h("span", { class: "level-short" });
-    const levelButton = actionButton({
-      label: [levelIcons, levelWords, levelShort], trailing: "chevron-down", class: "level-button",
-      attributes: { "aria-haspopup": "dialog" },
-      onClick: () => openPermissions(current.id, undefined, levelButton),
-    });
-    const levelTip = tip({}, levelButton);
-    levelButtons.set(controller.id, levelButton);
-    // One amber mark for each sensitive permission that is on, with its own end. It opens the window at its row.
     const marks = sensitiveIds.map(id => {
-      // The name goes first when the row is short of room (`data-compact="marks"`); the icon still says which one it is.
-      const name = h("span", { class: "mark-name" });
-      const when = h("span", { class: "mark-when" });
-      const words = h("span", { class: "mark-words" }, name, when);
-      const mark = chip({ label: words, icon: sensitiveIcon(id), class: "sensitive-mark", attributes: { "data-sensitive": id } });
-      mark.addEventListener("click", () => openPermissions(current.id, id, mark));
-      const wrapper = tip({}, mark);
-      const slide = h("span", { class: "sensitive-slide", inert: true }, h("span", {}, wrapper));
-      return { id, name, when, mark, wrapper, slide };
+      const words = h("span", { class: "mark-words" });
+      const mark = tip({ class: "sensitive-mark", attributes: { "data-sensitive": id } }, icon(sensitiveIcon(id)), words);
+      return { id, words, mark };
     });
-    const markBox = h("div", { class: "sensitive-marks" }, ...marks.map(({ slide }) => slide));
-    const mailbox = mailboxButton();
-    mailbox.button.addEventListener("click", () => host.openMailbox({ peer: current.id }, current.name, null, mailbox.button));
-    const more = moreMenu({
-      label: t("deviceMore"), class: "outlined", fail: error => host.fail(error), refreshIcons: () => host.refreshIcons(),
-      choices: () => [{
-        glyph: "user-minus", label: t("removeAccess"), danger: true, question: t("removeConfirm"), run: () => removeController(current),
-      }],
-    });
-    const text = h("div", { class: "device-row-text" }, oneLine(h("strong", {}, controller.name)), detail);
-    const root = h("div", { class: "device-row controller-row" },
-      kindIcon(controller.kind), text, levelTip, markBox, mailbox.root, more.root);
-    /**
-     * The row is one line, and it shows whole words or icons, never cut words. `need` holds the width that the row
-     * without its name takes at each stage: all words, the marks without their names, the level as its icon too
-     * (Custom keeps its count), then the marks as icons. A copy of the row measures it outside the layout, so the stage follows only the width of the row, and
-     * a hover or a stage change can never measure again and flicker.
-     */
-    const stages = ["", "marks", "level", "all"] as const;
-    let need: number[] = [];
-    const measure = (): void => {
-      if (!root.isConnected || !root.parentElement) return;
-      const probe = root.cloneNode(true) as HTMLElement;
-      probe.querySelector(".device-row-text")?.remove();
-      probe.classList.add("row-probe");
-      probe.setAttribute("aria-hidden", "true");
-      root.parentElement.append(probe);
-      need = stages.map(stage => {
-        if (stage) probe.setAttribute("data-compact", stage); else probe.removeAttribute("data-compact");
-        return probe.getBoundingClientRect().width;
-      });
-      probe.remove();
-    };
-    const fit = (): void => {
-      if (root.clientWidth === 0) return;
-      if (need.length === 0) measure();
-      if (need.length === 0) return;
-      const gap = parseFloat(getComputedStyle(root).columnGap) || 0;
-      const room = root.clientWidth - MIN_NAME_WIDTH - gap;
-      const at = need.findIndex(width => width <= room);
-      const stage = stages[at === -1 ? stages.length - 1 : at];
-      if ((root.getAttribute("data-compact") ?? "") === stage) return;
-      if (stage) root.setAttribute("data-compact", stage); else root.removeAttribute("data-compact");
-    };
-    const refit = (): void => { need = []; fit(); };
-    new ResizeObserver(fit).observe(root);
-
+    const level = h("span", { class: "controller-level" });
+    const root = h("button", { type: "button", class: "device-row controller-row" },
+      kindIcon(controller.kind), h("span", { class: "device-row-text" }, oneLine(h("strong", {}, controller.name)), detail),
+      h("span", { class: "sensitive-marks" }, ...marks.map(({ mark }) => mark)), level, icon("chevron-right"));
+    root.addEventListener("click", () => openPermissions(current.id));
     function render(): void {
-      const next = current;
-      const level = next.permissions.level;
-      const total = registry().length;
-      root.setAttribute("data-level", level.kind);
-      fadeText(levelWords, levelWord(t, level, level.kind, total, next.permissions.custom, recommendedList()));
-      setText(levelShort, level.kind === "custom" ? fill(t("levelCustomShort"), { n: level.capabilities.length, m: total }) : "");
-      const levelName = levelWord(t, level, level.kind, total, next.permissions.custom, recommendedList());
-      const levelTipText = `${levelName}. ${fill(t("levelChange"), { name: next.name })}`;
-      setAttribute(levelButton, "aria-label", levelTipText);
-      setTip(levelTip, `${t(levelOf(level.kind).hint)}`);
-      for (const { id, name, when, mark, wrapper, slide } of marks) {
-        const state = sensitiveState(next, id);
+      const states = marks.map(entry => ({ ...entry, state: sensitiveState(current, entry.id) }));
+      fadeText(detail, paused() ? t("eachNotNow") : accessText(current));
+      fadeText(level, t(levelName(current.permissions.level, ctx.overview?.thisDevice.recommendedLevel, states.some(({ state }) => state.on))));
+      for (const { id, words, mark, state } of states) {
         const on = state.on && state.until !== undefined;
-        slide.toggleAttribute("data-open", on);
-        slide.inert = !on;
+        setHidden(mark, !on);
         if (!on) continue;
-        setText(name, `${t(sensitiveLabel(id))} · `);
-        fadeText(when, markWhen(state.until!));
         const label = `${t(sensitiveLabel(id))} · ${markWhen(state.until!)}`;
-        setAttribute(mark, "aria-label", label);
-        setTip(wrapper, markTip(next, id, label));
+        fadeText(words, label);
+        ctx.setTip(mark, markTip(current, id, label));
       }
-      refit();
-      // The words fade to their new text, so the row is measured once more after they did.
-      window.setTimeout(refit, 400);
     }
     rowRenders.set(controller.id, render);
-
     return {
       root,
       update(next) {
         current = next;
-        levelButtons.set(next.id, levelButton);
         rowRenders.set(next.id, render);
-        fadeText(detail, next.connected ? t("connectedNow")
-          : next.lastAccess === null ? t("noAccessYet") : fill(t("lastAccess"), { age: elapsed(next.lastAccess) }));
-        more.setLabel(t("deviceMore"));
-        // The mailbox shows once the person here turned it on for that device. Its place stays, so the rows line up.
-        mailbox.root.toggleAttribute("data-absent", !next.permissions.mailbox);
-        mailbox.button.inert = !next.permissions.mailbox;
-        mailbox.set(mailboxOf({ peer: next.id })?.unread ?? 0);
         render();
-        if (windowPeer === next.id) renderWindow();
       },
       dispose() {
         rowRenders.delete(current.id);
-        levelButtons.delete(current.id);
       },
     };
   }
@@ -460,5 +433,5 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
       },
     };
   }
-  return { setPermissions, controllerRow, warningRow, registry, trackGrants, openPermissions, sensitive: store };
+  return { setPermissions, controllerRow, warningRow, registry, trackGrants, permissionsView, openPermissions, removeController, controllerOf, relation, paused, accessText, mailboxWith, sensitive: store };
 }

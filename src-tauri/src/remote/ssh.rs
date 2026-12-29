@@ -641,8 +641,26 @@ pub fn try_address(
     destination: &Destination,
     peer: &DeviceId,
 ) -> Result<(), &'static str> {
+    attempt(layout, destination, peer, "").map(|_| ())
+}
+
+/// Like `try_address`, and sends one request there. Answers what the app of that device answered.
+pub fn ask_address(
+    layout: &Layout,
+    destination: &Destination,
+    peer: &DeviceId,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, &'static str> {
+    let output = attempt(layout, destination, peer, &format!("{}\n", serde_json::json!({ "request": request })))?;
+    output.split(|byte| *byte == b'\n').next().and_then(super::client::parse).unwrap_or(Err("remoteFailed"))
+}
+
+/// One dispatch session on a connection of its own, which sends `lines` and ends. Answers what came back, once both
+/// keys passed.
+fn attempt(layout: &Layout, destination: &Destination, peer: &DeviceId, lines: &str) -> Result<Vec<u8>, &'static str> {
     let host = HostFile::temporary(layout, destination, peer, Mode::Try)?;
-    let done = execute(build(layout, &host, peer, Mode::Try)?, Opening::Dispatch.line().as_bytes(), TRY_TIMEOUT)?;
+    let input = format!("{}{lines}", Opening::Dispatch.line());
+    let done = execute(build(layout, &host, peer, Mode::Try)?, input.as_bytes(), TRY_TIMEOUT)?;
     drop(host);
     if done.timed_out {
         return Err("sshTimeout");
@@ -650,7 +668,7 @@ pub fn try_address(
     // 255 is ssh itself failing. Any other code comes from the helper, after both keys passed.
     match done.code {
         Some(255) => Err(classify_stderr(&done.stderr)),
-        Some(_) => Ok(()),
+        Some(_) => Ok(done.stdout),
         None => Err("sshFailed"),
     }
 }
@@ -708,6 +726,10 @@ pub fn stop_master(
     destination: &Destination,
     peer: &DeviceId,
 ) -> Result<(), &'static str> {
+    // Without a folder for their sockets no connection is shared, so there is none to close.
+    if layout.control_dir().is_none() {
+        return Ok(());
+    }
     let (_host, command) = device_command(layout, destination, peer, Mode::ControlExit)?;
     let done = execute(command, &[], Duration::from_secs(5))?;
     if done.timed_out {

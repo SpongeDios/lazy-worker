@@ -2,7 +2,7 @@ import { desktop, type ProviderTemplate } from "../bridge/desktop";
 import { type Language } from "../i18n/messages";
 import { setText } from "../ui/dom";
 import { setHidden } from "../ui/motion";
-import type { DevicesContext } from "./device-context";
+import type { DevicesContext, Paired } from "./device-context";
 
 /** What this part gives the others (the type is written out so the parts do not depend on each other's inferred types). */
 export type ViewApi = {
@@ -13,7 +13,7 @@ export type ViewApi = {
 };
 
 export function mountDevicesView(ctx: DevicesContext): ViewApi {
-  const { words, renderFound, renderAddress, renderPairForm, renderPairWindow, windows, capabilityWindow, fileGrants, explorer, searches, guide, addOverlay, pairOverlay, syncTicker, watchTools, watchApps, watchActions, watchSessions, watchLog, watchReach, watchShares, selfList, groupTitle, t, groupCount, groupEmpty, groupHost, devices, ensureSelected, renderHeaderActions, host, readLocalActions, readLocalScreen, addButton } = ctx;
+  const { words, renderFound, renderAddress, renderPairForm, renderPairWindow, windows, fileGrants, explorer, searches, guide, addOverlay, syncTicker, watchTools, watchApps, watchActions, watchSessions, watchLog, watchReach, watchShares, selfList, groupTitle, t, groupCount, groupEmpty, groupHost, devices, ensureSelected, host, readLocalActions, readLocalScreen, addButton } = ctx;
 
   let requested = 0;
   let shownLanguage: Language | undefined;
@@ -39,7 +39,6 @@ export function mountDevicesView(ctx: DevicesContext): ViewApi {
     renderPairForm();
     renderPairWindow();
     windows.retranslate();
-    capabilityWindow.retranslate();
     fileGrants.retranslate();
     explorer.retranslate();
   }
@@ -51,9 +50,7 @@ export function mountDevicesView(ctx: DevicesContext): ViewApi {
     const wasConfirming = ctx.confirming !== undefined;
     guide.close(false);
     addOverlay.close(false);
-    pairOverlay.close(false);
     windows.closeAll();
-    capabilityWindow.closeAll();
     fileGrants.closeAll();
 
     explorer.closeAll();
@@ -76,22 +73,25 @@ export function mountDevicesView(ctx: DevicesContext): ViewApi {
     // A forgotten device takes a row of its own, so its row closes and the pending one opens in its place.
     const leavingIds = new Set(ctx.overview.leaving.map(({ id }) => id));
     selfList.sync([{ id: "this", self: true, name: thisDevice.name, kind: thisDevice.kind, data: thisDevice }]);
-    const controlled = ctx.overview.devices.length + ctx.overview.leaving.filter(entry => !ctx.overview!.devices.some(({ id }) => id === entry.id)).length;
-    setText(groupTitle, t("controlledHeading"));
-    setText(groupCount, controlled ? String(controlled) : "");
-    setText(groupEmpty, t("controlledNone"));
-    setHidden(groupEmpty, controlled > 0);
-    groupHost.toggleAttribute("data-empty", controlled === 0);
+    // Each device takes one place, whichever way it is paired.
+    const mine = ctx.overview.devices.filter(device => !leavingIds.has(device.id));
+    const paired = [
+      ...mine.map(device => ({ ...device, paired: { device, peer: thisDevice.controllers.find(({ id }) => id === device.id) } as Paired })),
+      ...thisDevice.controllers.filter(({ id }) => !mine.some(device => device.id === id)).map(peer => ({ ...peer, paired: { peer } as Paired })),
+    ];
+    const total = paired.length + ctx.overview.leaving.length;
+    setText(groupTitle, t("devicesPairedHeading"));
+    setText(groupCount, total ? String(total) : "");
+    setText(groupEmpty, t("devicesPairedNone"));
+    setHidden(groupEmpty, total > 0);
+    groupHost.toggleAttribute("data-empty", total === 0);
     devices.sync([
-      ...ctx.overview.devices.filter(device => !leavingIds.has(device.id)).map(device => ({
-        id: `r:${device.id}`, self: false, name: device.name, kind: device.kind, data: device,
-      })),
+      ...paired.map(({ id, name, kind, paired: data }) => ({ id: `r:${id}`, self: false, name, kind, data })),
       ...ctx.overview.leaving.map(entry => ({
         id: `l:${entry.id}`, self: false, leaving: true as const, name: entry.name, kind: entry.kind, data: entry,
       })),
     ]);
     ensureSelected();
-    renderHeaderActions();
     ctx.renderUpdates();
     if (shownLanguage !== host.language()) {
       shownLanguage = host.language();

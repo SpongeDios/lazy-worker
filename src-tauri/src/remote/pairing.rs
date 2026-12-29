@@ -86,10 +86,31 @@ struct Window {
     generation: u64,
 }
 
+/// Who proved the last code, when (`at` stops while the device sleeps, `clock` does not), and how often it offered itself.
+struct Proved {
+    id: String,
+    at: Instant,
+    clock: u64,
+    offers: u8,
+}
+
+/// The times that a device which proved a code may offer itself to be controlled back. Each one makes this device connect
+/// to the places that the other names, so they are few.
+const OFFERS: u8 = 5;
+
 #[derive(Default)]
 struct Inner {
     window: Option<Window>,
+    /// The device that came in with the code of the last window. The view takes it from here and never from what the list
+    /// of devices gained meanwhile, because what the person chose for the new device goes to this one.
+    paired: Option<String>,
     generation: u64,
+}
+
+impl Proved {
+    fn fresh(&self, id: &str, time: Duration) -> bool {
+        self.id == id && self.at.elapsed() < time && now().abs_diff(self.clock) < time.as_secs()
+    }
 }
 
 pub struct Pairing {
@@ -104,6 +125,8 @@ pub struct Pairing {
     /// Wakes the timer of a window when the window changes.
     changed: Condvar,
     busy: AtomicBool,
+    /// The device that proved the last code. Only it can ask this one to control it back (`super::pair_back`).
+    proved: Mutex<Option<Proved>>,
     /// Announces the open window on the local network, and only while it is open.
     advertiser: Arc<dyn Advertiser>,
     registration: Mutex<Option<Registration>>,
@@ -184,6 +207,7 @@ impl Pairing {
             state: Mutex::new(Inner::default()),
             changed: Condvar::new(),
             busy: AtomicBool::new(false),
+            proved: Mutex::default(),
             advertiser: Arc::new(advert::System),
             registration: Mutex::new(None),
             dial: None,
@@ -272,6 +296,7 @@ impl Pairing {
         let generation = {
             let mut state = self.lock();
             state.generation += 1;
+            state.paired = None;
             let generation = state.generation;
             state.window = Some(Window {
                 code: code.clone(),
@@ -340,8 +365,30 @@ impl Pairing {
         let _ = self.remove_line();
     }
 
+    /// Whether this is a device that no other one can dial.
+    pub fn dials(&self) -> bool {
+        self.dial.is_some()
+    }
+
+    pub(super) fn note_proved(&self, id: &str) {
+        *self.proved.lock().unwrap_or_else(|error| error.into_inner()) = Some(Proved { id: id.to_owned(), at: Instant::now(), clock: now(), offers: 0 });
+    }
+
+    /// Whether the device `id` is the last one that paired with a code of this one, within `time`.
+    pub fn just_paired(&self, id: &str, time: Duration) -> bool {
+        self.proved.lock().unwrap_or_else(|error| error.into_inner()).as_ref().is_some_and(|proved| proved.fresh(id, time))
+    }
+
+    /// Counts one more offer of the device `id`. Answers whether it may still make it.
+    pub(super) fn take_offer(&self, id: &str, time: Duration) -> bool {
+        let mut proved = self.proved.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(proved) = proved.as_mut().filter(|proved| proved.fresh(id, time) && proved.offers < OFFERS) else { return false };
+        proved.offers += 1;
+        true
+    }
+
     /// The account that another device connects as, and the host key that it meets here.
-    fn reached_at(&self) -> Result<(String, String), &'static str> {
+    pub(super) fn reached_at(&self) -> Result<(String, String), &'static str> {
         let account = (self.account)().ok_or("accountUnknown")?;
         let host_key = read_small(&self.host_key_file)?
             .ok_or("hostKeyMissing")
@@ -446,6 +493,8 @@ impl Pairing {
             // The other device does not know this one, so this one keeps nothing of it.
             dial.forget(&controller.id);
             self.put_back(&controller.id, previous);
+        } else {
+            self.note_proved(&controller.id);
         }
         let _ = self.log.append(&Entry::new(Some(&controller.id), Some(&controller.name), "paired", saved.err().unwrap_or("ok")));
         saved
@@ -483,13 +532,15 @@ impl Pairing {
     }
 
     pub fn state(&self) -> State {
-        match &self.lock().window {
+        let state = self.lock();
+        match &state.window {
             Some(window) if Instant::now() < window.deadline => State {
                 open: true,
                 expires: Some(window.ends),
                 attempts_left: window.attempts,
+                paired: None,
             },
-            _ => State::closed(),
+            _ => State { paired: state.paired.clone(), ..State::closed() },
         }
     }
 
@@ -577,6 +628,7 @@ impl Pairing {
             outcome,
         ));
         saved.map_err(|_| "pairingSaveFailed")?;
+        self.note_proved(&start.device.id);
         pake::send(
             writer,
             &ConfirmMessage {
@@ -661,12 +713,19 @@ impl Pairing {
         let id = DeviceId::parse(&device.id)?;
         let mut peer = Peer::new(&id, &device.name, device.kind, &device.public_key, now())?;
         peer.permissions = permissions;
+        // The id is only what the device says, and its key is what it proves on every connection. One with another key is
+        // another device, which would take the place of the known one.
+        if self.peers.get(&device.id).is_some_and(|known| known.public_key != peer.public_key) {
+            return Err("pairingHostMismatch");
+        }
         self.peers.insert(peer.clone())?;
+        self.lock().paired = Some(device.id.clone());
         Ok(peer)
     }
 
     /// Puts the entry of a peer back as it was before a pairing that failed.
     fn put_back(&self, id: &str, previous: Option<Peer>) {
+        self.lock().paired = None;
         let _ = match previous {
             Some(previous) => self.peers.insert(previous),
             None => self.peers.remove(id).map(|_| ()),

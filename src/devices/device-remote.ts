@@ -1,10 +1,10 @@
-import { type RemoteDevice, type RemoteTool, type SavedAction, desktop } from "../bridge/desktop";
+import { type Controller, type RemoteDevice, type RemoteTool, type SavedAction, desktop } from "../bridge/desktop";
 import { type FileShare } from "../bridge/files";
 import { tools } from "../app/modules";
-import { h, icon, fill, setAttribute, collapse } from "../ui/dom";
+import { h, fill, setAttribute, setText, collapse } from "../ui/dom";
 import { fadeText, only, setHidden } from "../ui/motion";
-import { mountPopover } from "../ui/menus";
-import { copyButton, notice, whileOpening } from "../ui/ui";
+import { type MenuChoice, mountPopover } from "../ui/menus";
+import { actionButton, notice, settingRow, whileOpening } from "../ui/ui";
 import { type Message } from "../i18n/messages";
 import { isLinkError, isRefusal } from "../bridge/remote";
 import { formatClock } from "../ui/time";
@@ -20,15 +20,33 @@ const askNotes: Record<Askable, Message> = {
 
 /** What this part gives the others (the type is written out so the parts do not depend on each other's inferred types). */
 export type RemoteApi = {
-  /** The body of a device that this one controls, and the actions of its header that it fills (Screen and Files). */
-  remoteBody: (device: RemoteDevice) => { root: HTMLDivElement; actions: HTMLElement[]; update(current: RemoteDevice): void; };
+  /** The body of a device that this one controls, the actions of its header that it fills (Screen, Files and Terminal), and what they add to its More menu. */
+  remoteBody: (device: RemoteDevice) => { root: HTMLDivElement; actions: HTMLElement[]; choices(): MenuChoice[]; update(current: RemoteDevice, peer: Controller | undefined): void; dispose(): void };
+  /** The body of a device that only controls this one, or only writes to it: what it may do here. */
+  peerBody: (id: string) => { root: HTMLDivElement; update(peer: Controller): void; dispose(): void };
 };
 
 export function mountRemoteDevice(ctx: DevicesContext): RemoteApi {
-  const { list, host, bindTip, toolRow, appRow, smoothRow, autoCloseRow, actionSignature, actionRow, searchField, tabBody, iconButton, t, explorer, shareTab, deviceTabs, tabColumn, live, appsOf, shownApps, actionsOf, filterActions, seconds } = ctx;
+  const { list, host, bindTip, toolRow, appRow, smoothRow, autoCloseRow, actionSignature, actionRow, searchField, tabBody, iconButton, t, explorer, lendSection, permissionsView, deviceTabs, tabColumn, live, appsOf, shownApps, actionsOf, filterActions, seconds } = ctx;
 
   /** The asks that were sent, by device and capability, so one press leaves one note until what it asked for is on. */
   const asked = new Set<string>();
+
+  function peerBody(id: string) {
+    const body = tabBody();
+    const view = permissionsView(id, () => {}, { title: "permsHere" });
+    const title = h("span");
+    const control = actionButton({ icon: "link", label: t("otherWayControl"), onClick: () => ctx.openConnect(control, "control") });
+    body.scroll.append(settingRow({ icon: "arrow-left-right", label: title, note: t("otherWayMineNote"), control }), view.root, view.remove);
+    return {
+      root: h("div", { class: "device-body" }, h("div", { class: "peer-page" }, tabColumn(body))),
+      update(peer: Controller): void {
+        setText(title, fill(t("otherWayMine"), { name: peer.name }));
+        view.update(peer, false);
+      },
+      dispose: view.dispose,
+    };
+  }
 
   function remoteBody(device: RemoteDevice) {
     const key = `r:${device.id}`;
@@ -36,24 +54,32 @@ export function mountRemoteDevice(ctx: DevicesContext): RemoteApi {
 
     // "Ask for access" leaves a fixed note in the Mailbox of that device, when that device lets this one use it. It
     // grants nothing: the person at that device reads it as text and decides there.
+    const canAsk = (): boolean => ctx.mailboxOf({ device: latest.id })?.granted === true;
+    async function ask(what: Askable): Promise<void> {
+      const mark = `${device.id}:${what}`;
+      asked.add(mark);
+      try {
+        await desktop.mailboxSendText({ device: latest.id }, t(askNotes[what]), false);
+      } catch (error) {
+        asked.delete(mark);
+        throw error;
+      } finally {
+        ctx.render();
+      }
+    }
     function askControl(what: Askable) {
       const mark = `${device.id}:${what}`;
       const button = ctx.labelButton(t("askAccess"), "hand");
       const text = h("span", { class: "setting-note ask-note" });
       const root = h("span", { class: "ask-access", hidden: true }, button.root, text);
       button.button.addEventListener("click", () => {
-        asked.add(mark);
+        void ask(what).catch(error => host.fail(error));
         draw();
-        void desktop.mailboxSendText({ device: latest.id }, t(askNotes[what]), false).catch(error => {
-          asked.delete(mark);
-          draw();
-          host.fail(error);
-        });
       });
       let off = false;
       function draw(): void {
         const online = latest.online === true;
-        const mailbox = ctx.mailboxOf({ device: latest.id })?.granted === true;
+        const mailbox = canAsk();
         const sent = asked.has(mark);
         // Nothing to ask while the device is out of reach: the view already says so, with Try again.
         setHidden(root, !off || !online);
@@ -103,63 +129,46 @@ export function mountRemoteDevice(ctx: DevicesContext): RemoteApi {
     appsHead.append(appsAsk.root);
     const actionsAsk = askControl("actions");
 
-    // ---- The ways into the device: Terminal, Screen and Files. Screen and Files are also buttons of the header. ----
-    const shellNote = h("span", { class: "setting-note" });
-    const terminal = iconButton(t("openTerminalDefault"), "terminal", "outlined");
-    const copy = copyButton({
-      label: t("copyShellCommand"), class: "outlined", copied: t("shellCommandCopied"),
-      // The app writes the pasteboard. The webview loses the click after an awaited call, so it could not.
-      copy: () => desktop.copyShellCommand(latest.id), onError: error => host.fail(error),
-    });
-    terminal.button.addEventListener("click", () => {
-      void whileOpening([terminal], () => desktop.openShell(latest.id)).catch(error => host.fail(error));
-    });
-    const terminalAsk = askControl("shell");
-    const terminalRow = h("div", { class: "device-row" },
-      h("span", { class: "action-icon" }, icon("square-terminal")),
-      h("div", { class: "device-row-text" }, h("strong", {}, t("connectTerminal")), shellNote, terminalAsk.root),
-      h("div", { class: "device-end" }, terminal.root, copy.root));
-    const screenState = h("span", { class: "setting-note" });
-    const screen = iconButton(t("openScreenTip"), "monitor-up", "outlined");
-    const headScreen = ctx.labelButton(t("connectScreen"), "monitor");
-    // Both buttons open the same screen, so both say that it opens: macOS shows its window a few seconds later.
-    for (const trigger of [screen.button, headScreen.button]) trigger.addEventListener("click", () => {
-      void whileOpening([screen, { ...headScreen, opening: t("appsOpening") }], () => desktop.openScreen(latest.id)).catch(error => host.fail(error));
-    });
-    const screenAsk = askControl("screen");
-    const screenRow = h("div", { class: "device-row", "data-connect-screen": "" },
-      h("span", { class: "action-icon" }, icon("monitor")),
-      h("div", { class: "device-row-text" }, h("strong", {}, t("connectScreen")), screenState, screenAsk.root),
-      h("div", { class: "device-end shell-buttons" }, screen.root));
-    const filesState = h("span", { class: "setting-note" });
-    const filesOpen = iconButton(t("openFilesTip"), "folder-open", "outlined");
-    const headFiles = ctx.labelButton(t("connectFiles"), "folder");
-    for (const trigger of [filesOpen.button, headFiles.button]) {
-      trigger.addEventListener("click", () => explorer.open({ id: latest.id, name: latest.name }, trigger));
-    }
-    const filesAsk = askControl("files");
-    const filesRow = h("div", { class: "device-row" },
-      h("span", { class: "action-icon" }, icon("folder")),
-      h("div", { class: "device-row-text" }, h("strong", {}, t("connectFiles")), filesState, filesAsk.root),
-      h("div", { class: "device-end shell-buttons" }, filesOpen.root));
+    // ---- The ways into the device: Screen, Files and Terminal, the buttons of its header. ----
     const { screenSharing, remoteFiles, deviceWindows } = desktop.system.can;
-    // What this system lacks to open them, or what the system of that device lacks to offer them.
-    const waysLimit = h("p", { class: "setting-note ways-limit", hidden: deviceWindows }, deviceWindows ? "" : t("deviceWaysLimit"));
-    const waysIn = h("section", { class: "device-ways" },
-      h("div", { class: "device-subhead" }, h("h3", {}, t("deviceWaysIn"))),
-      h("div", { class: "device-rows" }, terminalRow, screenSharing && screenRow, remoteFiles && filesRow),
-      waysLimit);
+    const headScreen = ctx.labelButton(t("connectScreen"), "monitor");
+    headScreen.button.addEventListener("click", () => {
+      void whileOpening([{ ...headScreen, opening: t("appsOpening") }], () => desktop.openScreen(latest.id)).catch(error => host.fail(error));
+    });
+    const headFiles = ctx.labelButton(t("connectFiles"), "folder");
+    headFiles.button.addEventListener("click", () => explorer.open({ id: latest.id, name: latest.name }, headFiles.button));
+    const headTerminal = ctx.labelButton(t("connectTerminal"), "square-terminal");
+    headTerminal.button.addEventListener("click", () => {
+      void whileOpening([{ ...headTerminal, opening: t("appsOpening") }], () => desktop.openShell(latest.id)).catch(error => host.fail(error));
+    });
+    /** The ways that are off there, which the person at that device can turn on: the More menu asks for each. */
+    let offThere: Askable[] = [];
+    let shellOn = false;
+    /** Why a way does not open, and how to ask for it when only that device can turn it on. */
+    function offWords(why: string, what: Askable): string {
+      const how = asked.has(`${device.id}:${what}`) ? t("askAccessAsked") : canAsk() ? t("askAccessWhere") : fill(t("askAccessNoMailbox"), { name: latest.name });
+      return `${why.replace(/\.$/, "")}. ${how}`;
+    }
 
-    // The tools of the device, then the ways into it. A message about the tools takes the place of the list only.
+    // The tools of the device. A message about them takes the place of the list.
     const toolsNote = h("p", { class: "setting-note tools-note", hidden: true });
-    const toolsPanel = tabColumn(tabBody(h("div", { class: "tools-pane" }, toolRows, toolsNote, waysIn)));
-    const share = shareTab(device);
+    // What this system lacks to open the screen and the files, or what the system of that device lacks to offer them.
+    const waysLimit = h("p", { class: "setting-note ways-limit", hidden: deviceWindows }, deviceWindows ? "" : t("deviceWaysLimit"));
+    const toolsPanel = tabColumn(tabBody(h("div", { class: "tools-pane" }, toolRows, toolsNote, waysLimit)));
+
+    // What the device may do here. One that does not control this one says so, with the way to let it, and only takes
+    // what this device lends it. All of it is saved here, so it stays editable while the other device is out of reach.
+    const permissionsBody = tabBody();
+    const allow = actionButton({ icon: "arrow-down-left", label: t("otherWayAllow"), onClick: () => ctx.openConnect(allow, "allow") });
+    const oneWay = settingRow({ icon: "arrow-left-right", label: t("otherWayNone"), note: t("otherWayNoneNote"), control: desktop.system.can.controlled ? allow : undefined });
+    const lend = lendSection(device);
+    const permissions = permissionsView(device.id, () => tabs.select("permissions"));
+    permissionsBody.scroll.append(oneWay, permissions.root, lend.root, permissions.remove);
     const tabs = deviceTabs(key, fill(t("tabListOther"), { name: device.name }), [
       { id: "tools", title: "tools", icon: "layout-grid", panel: toolsPanel },
       { id: "apps", title: "sectionApplications", icon: "app-window", panel: tabColumn(appsBody, appsHead) },
       { id: "actions", title: "sectionActions", icon: "square-terminal", panel: tabColumn(actionsBody, h("div", { class: "tab-head" }, actionSearch.root, actionsAsk.root)) },
-      // What this device lends to the other is saved here, so it stays editable while the other device is out of reach.
-      { id: "share", title: "tabShare", icon: "share-2", panel: share.panel },
+      { id: "permissions", title: "permsHere", icon: "shield", panel: tabColumn(permissionsBody) },
     ], true, () => {});
 
     // An offline device keeps its view: what needs the link waits, and the one reason says so, with Try again. What is
@@ -177,18 +186,35 @@ export function mountRemoteDevice(ctx: DevicesContext): RemoteApi {
 
     return {
       root,
-      actions: [...(screenSharing ? [headScreen.root] : []), ...(remoteFiles ? [headFiles.root] : [])],
-      update(current: RemoteDevice): void {
+      actions: [...(screenSharing ? [headScreen.root] : []), ...(remoteFiles ? [headFiles.root] : []), headTerminal.root],
+      choices(): MenuChoice[] {
+        const words: Partial<Record<Askable, string>> = { files: t("connectFiles"), shell: t("connectTerminal"), screen: t("connectScreen") };
+        return [
+          ...(shellOn ? [{
+            glyph: "copy", label: t("copyShellCommand"), done: { glyph: "check", label: t("shellCommandCopied") },
+            // The app writes the pasteboard. The webview loses the click after an awaited call, so it could not.
+            run: () => desktop.copyShellCommand(latest.id),
+          }] : []),
+          ...(canAsk() ? offThere.filter(what => !asked.has(`${device.id}:${what}`)).map(what => ({
+            glyph: "hand", label: fill(t("askAccessFor"), { what: words[what] ?? "" }), tip: fill(t("askAccessTip"), { name: latest.name }),
+            done: { glyph: "check", label: t("askAccessDone") }, run: () => ask(what),
+          })) : []),
+        ];
+      },
+      dispose: permissions.dispose,
+      update(current: RemoteDevice, peer: Controller | undefined): void {
         latest = current;
-        const offline = current.online !== true;
-        const offlineReason = t("deviceOfflineTip");
+        // One that refuses this device is no more within reach than one that is off. Its permissions here stay.
+        const refused = current.refusal === "denied" ? t("deviceDeniedLine") : current.refusal === "remoteOff" ? t("deviceRemoteOffLine") : undefined;
+        const offline = current.online !== true || refused !== undefined;
+        const offlineReason = refused ?? t("deviceOfflineTip");
         const waits = t("deviceOfflineWaits");
         offlineBox.set(offline);
         const own = ctx.overview?.thisDevice.remoteAccess;
         const closed = current.held === true && own !== undefined && (own.remoteLogin === "off" || own.userAllowed === false);
         if (current.held) only([access.root, check.root], closed ? [access.root] : [check.root]);
         access.disable(ctx.enabling ? t("remoteAccessEnabling") : undefined, t("remoteAccessEnableTip"));
-        fadeText(offlineText, fill(t(closed ? "heldAccessOff" : current.held ? "heldOfflineLead" : "deviceOfflineLead"), { name: current.name }));
+        fadeText(offlineText, refused ?? fill(t(closed ? "heldAccessOff" : current.held ? "heldOfflineLead" : "deviceOfflineLead"), { name: current.name }));
         const found = live.get(current.id);
         const known = (found?.tools ?? current.tools).filter(tool => tools.some(({ id }) => id === tool.id));
         toolList.sync(offline ? [] : known);
@@ -204,10 +230,10 @@ export function mountRemoteDevice(ctx: DevicesContext): RemoteApi {
         tabs.summary("tools", offline || toolsError ? "" : fill(t("tabToolsSummary"), { on: toolsOn, total: known.length }), false,
           offline || toolsError ? "" : fill(t("tabToolsTip"), { on: toolsOn, total: known.length }));
 
-        const shareState = share.update(current);
-        // The tab shows a dot while the connections wait ready there, and three dots while they open.
-        const shareOpening = !shareState.ready && shareState.shared && current.online === true;
-        tabs.summary("share", shareState.ready ? t("hubShareReady") : shareOpening ? "…" : "", shareState.ready, shareState.ready ? t("tabShareReadyTip") : shareOpening ? t("tabSharePendingTip") : "");
+        lend.update(current, peer !== undefined);
+        for (const node of [permissions.root, permissions.remove]) setHidden(node, peer === undefined);
+        setHidden(oneWay, peer !== undefined);
+        if (peer) permissions.update(peer, true);
         const state = appsOf(current.id);
         const listed = state.apps ?? [];
         // A device that keeps its link here has none of the three until it answers what it offers.
@@ -218,8 +244,8 @@ export function mountRemoteDevice(ctx: DevicesContext): RemoteApi {
           if (lacksWays) fadeText(waysLimit, fill(t("deviceWaysLacks"), { name: current.name }));
           setHidden(waysLimit, !lacksWays);
         }
-        for (const node of [headScreen.root, screenRow]) setHidden(node, !has.screen);
-        for (const node of [headFiles.root, filesRow]) setHidden(node, !has.files);
+        setHidden(headScreen.root, !has.screen);
+        setHidden(headFiles.root, !has.files);
         const use = deviceWindows && found?.permissions?.capabilities?.includes("useApplications") === true;
         // The device says whether its shell is on. Only the person at that device turns it on. Until it has
         // answered, a terminal is not held back: the device itself refuses one that needs the shell.
@@ -273,32 +299,28 @@ export function mountRemoteDevice(ctx: DevicesContext): RemoteApi {
         const until = !on ? t("off") : grant.until === "untilOff" ? t("deviceShellOnUntilOff")
           : fill(t("deviceShellOn"), { time: formatClock(grant.until, host.language()) });
         const { screenText, screenReady, screenOff, filesText, filesReady, filesOff } = connectState(current);
-        // The banner says why once; the buttons say it in their tips, so the rows add no second line while offline.
-        fadeText(shellNote, offline ? "" : on ? until : t("connectOff"));
-        terminal.disable(offline ? offlineReason : on ? undefined : t("connectOff"), t("openTerminalTip"));
-        copy.disable(offline ? offlineReason : on ? undefined : t("connectOff"), t("copyShellCommand"));
-        terminalAsk.update(!offline && found !== undefined && !on);
-
-        const filesWhy = offline ? offlineReason : filesText;
-        const screenWhy = offline ? offlineReason : screenText;
-        fadeText(filesState, offline ? "" : filesWhy);
-        headFiles.disable(filesReady && !offline ? undefined : filesWhy);
-        filesOpen.disable(filesReady && !offline ? undefined : filesWhy, t("openFilesTip"));
-        setAttribute(filesOpen.button, "aria-label", filesReady && !offline ? t("openFilesTip") : filesWhy);
-        filesAsk.update(!offline && filesOff);
-        fadeText(screenState, offline ? "" : screenWhy);
-        headScreen.disable(screenReady && !offline ? undefined : screenWhy);
-        screen.disable(screenReady && !offline ? undefined : screenWhy, t("openScreenTip"));
-        setAttribute(screen.button, "aria-label", screenReady && !offline ? t("openScreenTip") : screenWhy);
-        screenAsk.update(!offline && screenOff);
+        shellOn = on && !offline;
+        const shellOff = !offline && found !== undefined && !on;
+        offThere = [
+          ...(shellOff ? ["shell" as const] : []),
+          ...(!offline && has.screen && screenSharing && screenOff ? ["screen" as const] : []),
+          ...(!offline && has.files && remoteFiles && filesOff ? ["files" as const] : []),
+        ];
+        // What is on is forgotten as asked, so it can be asked for again when it goes off.
+        for (const what of ["shell", "screen", "files"] as const) {
+          if (!offline && found !== undefined && !offThere.includes(what)) asked.delete(`${device.id}:${what}`);
+        }
+        // The banner says once why nothing opens; each button says it, and what is on there, in its tip.
+        headTerminal.disable(offline ? offlineReason : on ? undefined : offWords(t("connectOff"), "shell"), `${t("openTerminalTip")} ${until}.`);
+        headScreen.disable(offline ? offlineReason : screenReady ? undefined : screenOff ? offWords(screenText, "screen") : screenText, screenText);
+        headFiles.disable(offline ? offlineReason : filesReady ? undefined : filesOff ? offWords(filesText, "files") : filesText, filesText);
       },
     };
   }
 
   /**
    * What the Screen and Files ways into a device say, whether they open, and whether they are off there, which a note can
-   * ask about. The Tools tab and the header buttons read it here, so both say the same. Only the person at that device
-   * turns either on.
+   * ask about. Only the person at that device turns either on.
    */
   function connectState(current: RemoteDevice) {
     const found = live.get(current.id);
@@ -329,5 +351,5 @@ export function mountRemoteDevice(ctx: DevicesContext): RemoteApi {
     if (files.scope === "home") return fill(t("filesOnHome"), { mode });
     return files.roots.length === 1 ? fill(t("filesOnFolder"), { mode }) : fill(t("filesOnFolders"), { mode, count: files.roots.length });
   }
-  return { remoteBody };
+  return { remoteBody, peerBody };
 }

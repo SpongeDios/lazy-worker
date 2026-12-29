@@ -3,7 +3,7 @@ import claudeIcon from "../../assets/apps/claude.svg";
 import notesIcon from "../../assets/apps/notes.svg";
 import safariIcon from "../../assets/apps/safari.svg";
 import {
-  type CapabilityId,
+  type CapabilityId, everyProvider, lendsProvider, lendsProviders,
   type AccessLevel, type AppMirror, type AppMirrorPermission, type AppMirrorStatus, type SmoothMirror, type Controller, type DeclaredCapability, type DevicesOverview, type DiscoveredDevice, type HubShare, type KeysWarning,
   type OpenedPairing, type PairingPermissions, type PairingState, type RemoteAccess, type RemoteApp, type RemoteDevice,
   type RemoteLogEntry, type ScreenSharing, type ShellState, type Status, type Statuses, type UpdateStatus, levelAllows, offStatus,
@@ -43,9 +43,9 @@ function settlePreviewPairing(now: number): void {
     const level = previewPairingChosen ?? previewPairingLevel();
     previewControllerList().push({
       id: "mini", name: "Mac mini de la sala", kind: "desktop", lastAccess: null, connected: false,
-      permissions: { level, screen: levelAllows(level, "screen"), mailbox: levelAllows(level, "mailbox"), shell: false, files: false, custom: level.kind === "custom" ? level.capabilities : ["tools", "awake", "passThrough", "providers", "hub"] }, shell: null, files: null,
+      permissions: { level, screen: levelAllows(level, "screen"), mailbox: levelAllows(level, "mailbox"), shell: false, files: false }, shell: null, files: null,
     });
-    Object.assign(previewPairing, { open: false, expires: null, attemptsLeft: 0 });
+    Object.assign(previewPairing, { open: false, expires: null, attemptsLeft: 0, paired: "mini" });
   } else if (previewPairing.expires !== null && previewPairing.expires <= now) {
     Object.assign(previewPairing, { open: false, expires: null, attemptsLeft: 0 });
   }
@@ -58,10 +58,28 @@ export const previewHubShares = new Map<string, HubShare>();
 export const previewHubSharedAt = new Map<string, number>();
 /** A device whose share is on shows its connections as ready some seconds after the change. */
 const previewHubReadyAfter = 1500;
+/** A device that also controls this one gets the internet and the providers as its level says, like `lent` in the app. */
+function previewLent(id: string, share: HubShare): HubShare {
+  const level = previewControllerList().find(item => item.id === id)?.permissions.level;
+  if (!level) return share;
+  const kept = (share.noProviders ?? []).filter(item => item !== everyProvider);
+  return { ...share, noPassThrough: !levelAllows(level, "passThrough"), noProviders: levelAllows(level, "providers") ? kept : [...kept, everyProvider] };
+}
+/** Saves in the level of a device that also controls this one what its share says as a whole, like `set_hub_share`. */
+export function previewFollowShare(id: string, share: HubShare): void {
+  const controller = previewControllerList().find(item => item.id === id);
+  if (!controller) return;
+  const { level } = controller.permissions;
+  const wanted: Partial<Record<CapabilityId, boolean>> = { passThrough: !share.noPassThrough, providers: lendsProviders(share) };
+  const ids = previewCapabilities.map(({ id: capability }) => capability);
+  if (ids.every(item => (wanted[item] ?? levelAllows(level, item)) === levelAllows(level, item))) return;
+  const capabilities = ids.filter(item => wanted[item] ?? levelAllows(level, item));
+  controller.permissions = { ...controller.permissions, level: { kind: "custom", capabilities } };
+}
 function previewHubShareOf(id: string, online: boolean | null): Pick<RemoteDevice, "share" | "shareChannels" | "shareServices"> {
-  const share = previewHubShares.get(id) ?? {};
+  const share = previewLent(id, previewHubShares.get(id) ?? {});
   // The preview hub has its Pass-through on and its saved provider servers.
-  const servers = loadPreviewPreferences().providers.filter(server => !share.noProviders?.includes(server.id)).length;
+  const servers = loadPreviewPreferences().providers.filter(server => lendsProvider(share, server.id)).length;
   const services = (share.noPassThrough ? 0 : 1) + servers;
   const ready = services > 0 && online === true && Date.now() - (previewHubSharedAt.get(id) ?? 0) > previewHubReadyAfter;
   return { share: { ...share, noProviders: [...share.noProviders ?? []] }, shareChannels: ready ? 2 : 0, shareServices: services };
@@ -84,9 +102,14 @@ const previewCapabilities: DeclaredCapability[] = [
   { id: "actions", module: "actions" }, { id: "mailbox", module: "mailbox" }, { id: "meetings", module: "meetings" },
   { id: "screen", module: "screen" }, { id: "useApplications", module: "applications" },
 ];
-/** What the old Control permission gave, which a pairing window offers first, as `Level::pairing_default`. */
+/** What a pairing window offers first, as `Level::pairing_default`: the mailbox only. */
 function previewPairingLevel(): AccessLevel {
-  return { kind: "custom", capabilities: ["tools", "awake", "passThrough", "providers", "hub"] };
+  return { kind: "paired" };
+}
+
+/** What the shortcut for a device of the person gives, as `Level::recommended`. */
+function previewRecommended(): AccessLevel {
+  return { kind: "custom", capabilities: ["tools", "awake", "passThrough", "providers", "hub", "applications", "actions", "mailbox", "screen"].filter(id => previewOffers(id as CapabilityId)) as CapabilityId[] };
 }
 
 function sampleControllers(now: number): Controller[] {
@@ -98,18 +121,18 @@ function sampleControllers(now: number): Controller[] {
     const far = previewQuery.get("stress") === "far";
     return [{
       id: "studio", name: "Estación de trabajo del estudio de diseño del tercer piso 1B", kind: "desktop", lastAccess: now - 5 * 60, connected: true,
-      permissions: { level: { kind: "full" }, screen: true, mailbox: true, shell: true, files: true, custom: ["tools", "awake", "passThrough", "providers", "hub"] },
+      permissions: { level: { kind: "full" }, screen: true, mailbox: true, shell: true, files: true },
       shell: { until: far ? Math.floor(tomorrow.getTime() / 1000) : now + 3600 },
       files: { scope: "folders", folders: ["~/Lazy Worker"], mode: "read", until: far ? Math.floor(tomorrow.getTime() / 1000) : "untilOff" },
     }];
   }
   const office: Controller = {
     id: "office", name: "MacBook Air de la oficina", kind: "laptop", lastAccess: now - 26 * 3600, connected: false,
-    permissions: { level: previewPairingLevel(), screen: false, mailbox: false, shell: false, files: false, custom: ["tools", "awake", "passThrough", "providers", "hub"] }, shell: null, files: null,
+    permissions: { level: { kind: "custom", capabilities: ["tools", "awake", "passThrough", "providers"] }, screen: false, mailbox: false, shell: false, files: false }, shell: null, files: null,
   };
   // `?controllers=one` is one controller without Screen, so turning Screen Sharing on offers it by name.
   if (previewQuery.get("controllers") === "one") return [office];
-  // The first device has Control total with Files for good and Terminal until 18:00 (two hours on after 16:00). With
+  // The first device has the recommended level with Files for good and Terminal until 18:00 (two hours on after 16:00). With
   // `?shell-expired` its Terminal ends six seconds after the page opens, so its row, its window, and the bell show an end.
   const evening = new Date();
   evening.setHours(evening.getHours() < 16 ? 18 : evening.getHours() + 2, 0, 0, 0);
@@ -120,14 +143,14 @@ function sampleControllers(now: number): Controller[] {
   return [
     {
       id: "studio", name: "iMac del estudio", kind: "desktop", lastAccess: now - 5 * 60, connected: true,
-      permissions: { level: { kind: "full" }, screen: true, mailbox: true, shell: true, files: true, custom: ["tools", "awake", "passThrough", "providers", "hub"] },
+      permissions: { level: previewRecommended(), screen: true, mailbox: true, shell: true, files: true },
       shell: { until: shellEnd },
       files: { scope: "folders", folders: ["~/Documents", "~/Downloads"], mode: "readWrite", until: "untilOff" },
     },
     office,
     {
       id: "new", name: "Mac mini", kind: "desktop", lastAccess: null, connected: false,
-      permissions: { level: { kind: "paired" }, screen: false, mailbox: true, shell: false, files: false, custom: ["tools", "awake", "passThrough", "providers", "hub"] }, shell: null, files: null,
+      permissions: { level: { kind: "paired" }, screen: false, mailbox: true, shell: false, files: false }, shell: null, files: null,
     },
   ];
 }
@@ -212,7 +235,7 @@ export function previewDevices(): DevicesOverview {
   const shares = overview.devices.map(device => device.share);
   overview.shared = {
     passThrough: shares.filter(share => !share.noPassThrough).length,
-    providers: Object.fromEntries(providers.map(id => [id, shares.filter(share => !share.noProviders?.includes(id)).length])),
+    providers: Object.fromEntries(providers.map(id => [id, shares.filter(share => lendsProvider(share, id)).length])),
   };
   return overview;
 }
@@ -242,7 +265,7 @@ function previewDeviceList(now: number): DevicesOverview {
       }),
       capabilities: previewCapabilities.filter(({ id }) => previewOffers(id)).map(capability => ({ ...capability })),
       pairingLevel: previewPairingLevel(),
-      recommendedLevel: { kind: "custom", capabilities: ["tools", "awake", "passThrough", "providers", "hub", "applications", "actions", "mailbox", "screen"].filter(id => previewOffers(id as CapabilityId)) as CapabilityId[] },
+      recommendedLevel: previewRecommended(),
       socket: { listening: true, error: null },
       warnings: previewWarningList().map(warning => ({ ...warning })),
     },
@@ -505,8 +528,7 @@ export async function getDevices(): Promise<DevicesOverview> {
 export async function setPeerPermissions(id: string, permissions: PairingPermissions): Promise<void> {
   const controller = previewControllerList().find(item => item.id === id);
   if (!controller) throw "notPaired";
-  const custom = permissions.level.kind === "custom" ? permissions.level.capabilities : controller.permissions.custom;
-  controller.permissions = { ...controller.permissions, ...permissions, custom, mailbox: levelAllows(permissions.level, "mailbox") };
+  controller.permissions = { ...controller.permissions, ...permissions, mailbox: levelAllows(permissions.level, "mailbox") };
 }
 
 export async function grantShell(id: string, minutes: number | null): Promise<ShellState> {
@@ -583,7 +605,7 @@ export async function openPairing(permissions?: PairingPermissions): Promise<Ope
   previewPairingChosen = permissions?.level;
   const expires = Math.floor(Date.now() / 1000) + 600;
   previewPairingOpened = Math.floor(Date.now() / 1000);
-  Object.assign(previewPairing, { open: true, expires, attemptsLeft: 3 });
+  Object.assign(previewPairing, { open: true, expires, attemptsLeft: 3, paired: undefined });
   return { code: "482913", account: "alex", expires };
 }
 
@@ -620,10 +642,27 @@ export async function pairDevice(user: string, host: string, port: number | null
   return device;
 }
 
+/** `?mutual=old|late|fails`: why mutual control cannot be turned on after a pairing. */
+export async function pairBack(id: string, level: AccessLevel): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  const failure = previewQuery.get("mutual");
+  if (failure === "old") throw "pairBackUnsupported";
+  if (failure === "late") throw "pairBackClosed";
+  if (failure) throw "sshUnreachable";
+  const device = previewDevices().devices.find(item => item.id === id);
+  if (!device) throw "notPaired";
+  previewControllers = [...previewControllerList(), {
+    id, name: device.name, kind: device.kind, lastAccess: Math.floor(Date.now() / 1000), connected: true,
+    permissions: { level, screen: levelAllows(level, "screen"), shell: false, files: false, mailbox: levelAllows(level, "mailbox") }, shell: null, files: null,
+  }];
+}
+
 export async function forgetDevice(id: string): Promise<{ removeOnDevice: boolean; pending: boolean }> {
   const index = previewDeviceAdditions.findIndex(device => device.id === id);
   if (index >= 0) previewDeviceAdditions.splice(index, 1);
   const known = previewDeviceList(Date.now()).devices.find(device => device.id === id);
+  // Forgetting ends both ways.
+  previewControllers = previewControllerList().filter(item => item.id !== id);
   if (known && known.online !== true) {
     previewLeaving.push({ id, name: known.name, kind: known.kind });
     return { removeOnDevice: false, pending: true };

@@ -72,8 +72,8 @@ Never use the installed app of the Mac for a test. Use one of these:
 
 Windows opens the connection in both directions, so **the remote access that has to be on is always the one of the Mac**, and nothing is turned on at Windows.
 
-1. **The Mac controls Windows:** on Windows, **Devices → Allow control**, choose what the Mac may do, and it shows a code. On the Mac, **Connect a device**, choose the Windows device and type the code.
-2. **Windows controls the Mac:** on the Mac, **Devices → Allow control** makes the code. On Windows, **Connect a device** and type it.
+1. **The Mac controls Windows:** on Windows, **Devices → Connect a device → Let another control this one**, choose what the Mac may do, and it shows a code. On the Mac, **Connect a device**, choose the Windows device and type the code.
+2. **Windows controls the Mac:** on the Mac, **Devices → Connect a device → Let another control this one** makes the code. On Windows, **Connect a device** and type it.
 3. Try what the change touches in both directions, and compare it with [What works on each system](../platforms.md): tools, actions, terminal, mailbox, shared internet and the Hub.
 4. Turn the remote access of the Mac off and on: the page of the Windows device says that it is offline, and it comes back by itself.
 5. When you finish, **Forget** the device on both sides.

@@ -69,6 +69,8 @@ impl Request {
             Self::GetTailnetAddress => Access::Paired,
             // A device may always end its own access here, and nothing else.
             Self::LeaveDevice => Access::Paired,
+            // The device that just proved a code here offers control of itself. It gains nothing: `pair_back` checks the rest.
+            Self::GetPairBackKey | Self::AcceptPairBack { .. } => Access::Paired,
             // Screen Sharing is macOS's own, so this only decides whether the device may see its state.
             Self::GetScreenSharing => Access::Capability(Capability::Screen),
             // What sharing an application still needs: only a device that may use its applications asks.
@@ -141,6 +143,7 @@ impl Request {
             | Self::ClosePairing
             | Self::SetPairingPermissions { .. }
             | Self::PairDevice { .. }
+            | Self::PairBack { .. }
             | Self::ForgetDevice { .. }
             | Self::UndoForgetDevice { .. }
             | Self::DropForgetDevice { .. }
@@ -463,6 +466,7 @@ impl Request {
             | Self::GetProviderLog
             | Self::GetSharedProviders
             | Self::GetTailnetAddress
+            | Self::GetPairBackKey
             | Self::ListProviderModels { .. }
             | Self::CheckPassThrough { .. }
             | Self::GetHubShares
@@ -508,10 +512,12 @@ impl Request {
             | Self::ClosePairing
             | Self::SetPairingPermissions { .. }
             | Self::PairDevice { .. }
+            | Self::PairBack { .. }
             | Self::ForgetDevice { .. }
             | Self::UndoForgetDevice { .. }
             | Self::DropForgetDevice { .. }
             | Self::LeaveDevice
+            | Self::AcceptPairBack { .. }
             | Self::CutAllAccess
             | Self::DisableRemoteAccess
             | Self::EnableRemoteAccess
@@ -840,10 +846,12 @@ impl Request {
             | Self::ClosePairing
             | Self::SetPairingPermissions { .. }
             | Self::PairDevice { .. }
+            | Self::PairBack { .. }
             | Self::ForgetDevice { .. }
             | Self::UndoForgetDevice { .. }
             | Self::DropForgetDevice { .. }
             | Self::LeaveDevice
+            | Self::AcceptPairBack { .. }
             | Self::CutAllAccess
             | Self::DisableRemoteAccess
             | Self::EnableRemoteAccess
@@ -921,6 +929,7 @@ impl Request {
             | Self::LaunchWithProvider { .. }
             | Self::GetSharedProviders
             | Self::GetTailnetAddress
+            | Self::GetPairBackKey
             | Self::ListProviderModels { .. }
             | Self::PreviewProxyCommand { .. }
             | Self::CopyProxyCommand { .. }

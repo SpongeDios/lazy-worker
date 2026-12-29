@@ -127,13 +127,16 @@ pub struct RemoteAccess {
 }
 
 /// Whether this device lets another one pair with it now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pairing {
     pub open: bool,
     /// Unix seconds when the window closes, or nothing while it is closed.
     pub expires: Option<u64>,
     pub attempts_left: u8,
+    /// The id of the device that came in with the code of the last window, once that window is closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paired: Option<String>,
 }
 
 impl Pairing {
@@ -142,6 +145,7 @@ impl Pairing {
             open: false,
             expires: None,
             attempts_left: 0,
+            paired: None,
         }
     }
 }
@@ -239,8 +243,6 @@ pub struct ControllerPermissions {
     pub mailbox: bool,
     pub shell: bool,
     pub files: bool,
-    /// The list that choosing Custom brings back: the last one, or the one a pairing offers.
-    pub custom: Vec<crate::capabilities::Capability>,
 }
 
 impl Controller {
@@ -266,12 +268,7 @@ impl Controller {
                 screen: peer.permissions.screen,
                 mailbox: peer.permissions.allows(crate::capabilities::Capability::Mailbox),
                 shell: peer.permissions.shell,
-
                 files: files.is_some(),
-                custom: peer.permissions.custom.clone().unwrap_or_else(|| match crate::capabilities::Level::pairing_default() {
-                    crate::capabilities::Level::Custom { capabilities } => capabilities,
-                    _ => Vec::new(),
-                }),
             },
             shell: peer
                 .shell_until
@@ -472,6 +469,7 @@ mod tests {
                     open: true,
                     expires: Some(1_800_000_000),
                     attempts_left: 2,
+                    paired: None,
                 },
                 account: Some("me".into()),
                 home: Some("/Users/me".into()),

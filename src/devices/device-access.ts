@@ -22,7 +22,7 @@ export type AccessApi = {
 };
 
 export function mountDeviceAccess(ctx: DevicesContext): AccessApi {
-  const { t, host, allowButton } = ctx;
+  const { t, host } = ctx;
 
 
   const guideWindow = document.getElementById("remote-guide-window")!;
@@ -116,12 +116,6 @@ export function mountDeviceAccess(ctx: DevicesContext): AccessApi {
     ctx.enabling = false;
     await ctx.refresh();
     if (guide) openGuide(trigger);
-    // The person came here from Allow control: the pairing window opens now that remote access is on.
-    else if (ctx.pairAfterAccess && !ctx.accessMissing()) {
-      ctx.pairAfterAccess = false;
-      // Access opened the detail pane, so focus returns there when the pairing window closes.
-      ctx.openPairWindow(ctx.detailHost.querySelector("button") ?? allowButton);
-    }
   }
 
   async function openScreenSettings(): Promise<void> {

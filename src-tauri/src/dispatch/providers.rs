@@ -157,7 +157,12 @@ pub(super) async fn run(request: Request, origin: Origin, app: &AppHandle, contr
                     permissions.granted.allows(Capability::PassThrough),
                 ),
             };
-            let servers = preferences.providers;
+            let mut servers = preferences.providers;
+            // A server that the person here keeps back from this device is not in its list.
+            if let Some(peer) = origin.peer() {
+                let service = app.state::<Service>();
+                servers.retain(|server| !service.keeps_provider_back(peer, &server.id));
+            }
             let pass_through = controller.lock().map_err(|_| "workerUnavailable")?.proxy.status().mode != "off";
             blocking(Box::new(move || {
                 let remote_power = preferences.proxy.remote_power;
@@ -166,6 +171,9 @@ pub(super) async fn run(request: Request, origin: Origin, app: &AppHandle, contr
             .await
         }
         Request::ListProviderModels { id } => {
+            if origin.peer().is_some_and(|peer| app.state::<Service>().keeps_provider_back(peer, &id)) {
+                return Err("notPermitted");
+            }
             let server = find(&id)?;
             blocking(Box::new(move || json(providers.list_models(&server)?))).await
         }

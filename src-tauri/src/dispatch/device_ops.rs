@@ -534,6 +534,46 @@ pub(super) async fn run(
                 .map_err(|_| "workerUnavailable")??,
             );
         }
+        Request::PairBack { id, level } => {
+            let service = app.clone();
+            tauri::async_runtime::spawn_blocking(move || service.state::<crate::remote::service::Service>().pair_back(&id, level))
+                .await
+                .map_err(|_| "workerUnavailable")??;
+            let _ = tauri::Emitter::emit_to(app, "main", crate::remote::hub_channels::CHANGED_EVENT, ());
+            Ok(Value::Null)
+        }
+        Request::GetPairBackKey => {
+            let (app, peer) = (app.clone(), origin.peer().ok_or("notPermitted")?.to_owned());
+            return json(
+                tauri::async_runtime::spawn_blocking(move || app.state::<crate::remote::service::Service>().pair_back_key(&peer))
+                    .await
+                    .map_err(|_| "workerUnavailable")??,
+            );
+        }
+        Request::AcceptPairBack { offer } => {
+            let (handle, peer) = (app.clone(), origin.peer().ok_or("notPermitted")?.to_owned());
+            let name = tauri::async_runtime::spawn_blocking({
+                let peer = peer.clone();
+                move || handle.state::<crate::remote::service::Service>().accept_pair_back(&peer, &offer)
+            })
+            .await
+            .map_err(|_| "workerUnavailable")??;
+            // Nobody touched this device, so the bell says what changed.
+            inbox::record(
+                app,
+                inbox::NewEntry {
+                    kind: inbox::Kind::Info,
+                    key: "pairedBack".into(),
+                    params: [("name".to_owned(), inbox::preview(&name)), (inbox::ITEM_PARAM.to_owned(), peer)].into(),
+                    route: Some("devices".into()),
+                    live: false,
+                },
+                inbox::Alert::No,
+                inbox::Repeat::Replace,
+            );
+            let _ = tauri::Emitter::emit_to(app, "main", "peers-changed", ());
+            Ok(Value::Null)
+        }
         // Forgetting a device, and bringing back or dropping one forgotten while it was out of reach.
         request @ (Request::ForgetDevice { .. } | Request::UndoForgetDevice { .. } | Request::DropForgetDevice { .. }) => {
             return json(
@@ -547,7 +587,14 @@ pub(super) async fn run(
                             Request::ForgetDevice { id } => id,
                             _ => return Err("workerUnavailable"),
                         };
+                        let controlled_here = service.peer_name(&id).is_some();
                         let forgotten = service.forget_device(&id);
+                        // It no longer controls this device either: what its access left here goes, as when it is removed.
+                        if controlled_here && service.peer_name(&id).is_none() {
+                            crate::actions::forget_peer(&app, Some(&id));
+                            crate::remote::mailbox::forget(&app, &crate::remote::mailbox::Party::Peer(id.clone()));
+                            let _ = tauri::Emitter::emit_to(&app, "main", crate::remote::hub_channels::CHANGED_EVENT, ());
+                        }
                         // The window of a device that is forgotten has nothing left to talk to.
                         crate::remote::window::close(&app, &id);
                         // So are the transfers that were on their way to it, and its mailbox.

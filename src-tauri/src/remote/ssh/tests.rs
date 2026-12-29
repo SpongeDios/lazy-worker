@@ -829,6 +829,30 @@ fn a_try_reaches_the_pinned_host_and_never_offers_the_key_to_another() {
     drop(server);
 }
 
+/// One request to an address, over a real sshd and the built helper, before the device there is saved: the answer comes
+/// from the app of whoever holds the pinned host key, and with another key nothing is asked.
+#[test]
+fn one_request_at_an_address_is_answered_by_the_app_behind_the_pinned_host_key_only() {
+    use crate::remote::peers::testing::ID_A;
+    if !has_openssh() {
+        return;
+    }
+    let (Some(program), Some(user), Some(rig)) = (built_program(), crate::remote::access::current_user(), rig("ask")) else { return };
+    rig.peers.insert(rig.known(ID_A, "Studio")).unwrap();
+    let host = keygen(&rig.base.join("host_key"));
+    let other = keygen(&rig.base.join("other_key"));
+    let forced = format!("HOME='{}' exec '{}' remote --peer {ID_A}", rig.home.display(), program.display());
+    let Some(sshd) = server_with(&rig.base, &rig.base.join("host_key"), &rig.identity.public_key, &forced) else { return };
+    let destination = Destination::new(&user, "127.0.0.1", Some(sshd.port)).unwrap();
+    let ask = |command: &str| ask_address(&rig.layout, &destination, &peer(), &serde_json::json!({ "command": command }));
+    known_hosts::pin(&rig.layout, &peer(), &known_hosts::HostKey::new("ssh-ed25519", &host).unwrap()).unwrap();
+    assert_eq!(ask(crate::remote::pair_back::KEY), Ok(serde_json::json!(ID_A)));
+    assert_eq!(ask("getStatuses"), Err("notPermitted"));
+    known_hosts::pin(&rig.layout, &peer(), &known_hosts::HostKey::new("ssh-ed25519", &other).unwrap()).unwrap();
+    assert_eq!(ask(crate::remote::pair_back::KEY), Err("sshHostKeyChanged"));
+    drop(sshd);
+}
+
 /// A pairing reaches the other side through its own host block: sshd hears `lw` alone, the
 /// pairing comes as the first line, and the block goes when the call does.
 #[test]
@@ -885,8 +909,11 @@ struct Answering {
 }
 
 impl crate::remote::server::Handler for Answering {
-    fn handle(&self, _: crate::dispatch::Origin, _: crate::dispatch::Request) -> Result<serde_json::Value, &'static str> {
-        Err("notPermitted")
+    fn handle(&self, origin: crate::dispatch::Origin, request: crate::dispatch::Request) -> Result<serde_json::Value, &'static str> {
+        match request {
+            crate::dispatch::Request::GetPairBackKey => Ok(serde_json::json!(origin.peer())),
+            _ => Err("notPermitted"),
+        }
     }
 
     /// The app's check, with the sshd of the test, which runs as this user.

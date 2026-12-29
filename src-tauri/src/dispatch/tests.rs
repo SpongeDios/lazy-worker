@@ -218,6 +218,8 @@ fn every_registered_capability_is_needed_by_a_request_and_each_level_authorizes_
         json!({"command": "getTailnetAddress"}),
         json!({"command": "getSharedProviders"}),
         json!({"command": "leaveDevice"}),
+        json!({"command": "getPairBackKey"}),
+        json!({"command": "acceptPairBack", "args": {"offer": {"hosts": ["studio.local"]}}}),
     ] {
         let parsed = request(value.clone());
         assert_eq!(parsed.access(&preferences), Access::Paired, "{value}");
@@ -229,6 +231,9 @@ fn every_registered_capability_is_needed_by_a_request_and_each_level_authorizes_
     let set = request(json!({"command": "setPeerPermissions", "args": {"id": DEVICE, "level": {"kind": "full"}}}));
     assert_eq!(authorize(origin(Level::Full), &set, &preferences), Err("localOnly"));
     assert_eq!(authorize(Origin::Local, &set, &preferences), Ok(()));
+    // Only the person at a device lets another one control it back.
+    let back = request(json!({"command": "pairBack", "args": {"id": DEVICE, "level": {"kind": "full"}}}));
+    assert_eq!(authorize(origin(Level::Full), &back, &preferences), Err("localOnly"));
     // Screen is a capability of the level: Full control covers it, Paired only does not. The shell and files are
     // never part of a level: the person here grants those apart, for a time.
     let screen = request(json!({"command": "getScreenSharing"}));

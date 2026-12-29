@@ -31,6 +31,7 @@ pub mod mailbox;
 pub mod mirror;
 pub mod mirror_quick;
 pub mod mux;
+pub mod pair_back;
 pub mod pair_client;
 pub mod pair_held;
 pub mod pake;

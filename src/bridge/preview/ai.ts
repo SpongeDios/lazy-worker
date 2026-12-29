@@ -7,7 +7,7 @@ import {
 } from "../desktop-types";
 import { previewSessions } from "./awake";
 import { previewQuery, previewSessionOffset } from "./base";
-import { previewControllerList, previewDevices, previewHubSharedAt, previewHubShares, previewRemoteStatuses } from "./devices";
+import { previewControllerList, previewDevices, previewFollowShare, previewHubSharedAt, previewHubShares, previewRemoteStatuses } from "./devices";
 import { previewGate } from "./gate";
 import { loadPreviewPreferences, savePreview } from "./preferences";
 
@@ -232,6 +232,7 @@ export async function setHubShare(id: string, share: HubShare): Promise<void> {
   if (new Set(share.noProviders).size !== (share.noProviders?.length ?? 0)) throw "badRequest";
   previewHubShares.set(id, { ...share, noProviders: [...share.noProviders ?? []] });
   previewHubSharedAt.set(id, Date.now());
+  previewFollowShare(id, share);
 }
 
 export async function getHubShares(): Promise<HubShareList[]> {

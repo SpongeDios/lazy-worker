@@ -1,11 +1,12 @@
-import { type RemoteDevice, desktop, type DevicesOverview } from "../bridge/desktop";
+import { type Controller, type RemoteDevice, desktop, type DevicesOverview } from "../bridge/desktop";
 import { mailboxBlocked } from "./mailbox";
+import { canControl, relationWords } from "../bridge/relation";
 import { h, icon, fill, setText, setAttribute } from "../ui/dom";
-import { reducedMotion, fadeText, only, setHidden } from "../ui/motion";
+import { reducedMotion, fadeText, setHidden } from "../ui/motion";
 import { moreMenu } from "../ui/menus";
 import { setTip as markTip, textLink, tip, whileOpening } from "../ui/ui";
 import type { DevicesContext } from "./device-context";
-import { type Item, type Row } from "./device-context";
+import { type Item, type Paired, type Row } from "./device-context";
 
 /** The spinner of the Refresh button shows at least this long, so the check can be seen. */
 const refreshShown = 500;
@@ -22,7 +23,7 @@ export type CardsApi = {
 };
 
 export function mountDeviceCards(ctx: DevicesContext): CardsApi {
-  const { checkReach, readSession, readTools, readApps, readActions, leavingRow, t, labelButton, iconButton, mailboxButton, host, forgetRemote, track, oneLine, kindTile, thisDeviceBody, remoteBody, deviceSelect, disclosures, accessMissing, mailboxOf, setTip, isOpen, setOpen, deviceList, list } = ctx;
+  const { checkReach, readSession, readTools, readApps, readActions, leavingRow, t, labelButton, iconButton, mailboxButton, host, forgetRemote, track, oneLine, kindTile, thisDeviceBody, remoteBody, peerBody, deviceSelect, disclosures, accessMissing, mailboxOf, unreadWith, mailboxWith, relation, elapsed, accessText, setTip, isOpen, setOpen, deviceList, list } = ctx;
 
   /** The devices whose Refresh button was pressed and has not finished. */
   const refreshing = new Set<string>();
@@ -73,15 +74,18 @@ export function mountDeviceCards(ctx: DevicesContext): CardsApi {
     // Open its Lazy Worker launches a separate window. Selecting the row stays here and opens the device details.
     const open = labelButton(t("openLazyWorker"), "square-arrow-out-up-right", "device-open");
     const refreshButton = iconButton(t("refreshDevice"), "refresh-cw", "outlined");
-    // The mailbox is one of the actions of the header, beside Screen and Files, named like them.
-    const mailbox = mailboxButton(true);
+    // The mailbox is one of the actions of the header, beside Screen, Files and Terminal, named like them.
+    const mailbox = mailboxButton();
     // What is new in the mailbox shows on the card as a count on the tile.
     const unread = tip({ class: "device-unread", attributes: { hidden: true } });
-    const remote = item.self ? undefined : item.data as RemoteDevice;
+    const paired = item.self ? undefined : item.data as Paired;
+    const remote = paired?.device;
     let latestRemote = remote;
+    let latestPeer: Controller | undefined = paired?.peer;
     mailbox.button.setAttribute("aria-haspopup", "dialog");
     mailbox.button.addEventListener("click", () => {
-      if (latestRemote) host.openMailbox({ device: latestRemote.id }, latestRemote.name, latestRemote.online === true, mailbox.button);
+      const entry = latestRemote ?? latestPeer;
+      if (entry) host.openMailbox(mailboxWith(entry.id), entry.name, latestRemote ? latestRemote.online === true : null, mailbox.button);
     });
     // Check again and Forget are the one More menu of the device. Forget asks in its row what happens on the other device:
     // its access goes now, or when it is back online. A device that refuses this one offers Forget only, and Check again
@@ -93,13 +97,23 @@ export function mountDeviceCards(ctx: DevicesContext): CardsApi {
       fail: error => host.fail(error),
       choices: () => {
         const device = latestRemote;
-        if (!device) return [];
-        const forgetKey = device.refusal === "denied" ? "forgetConfirmDenied" : device.online === true ? "forgetConfirm" : "forgetConfirmOffline";
+        const peer = latestPeer;
+        if (!device) {
+          return peer ? [{
+            glyph: "user-minus", label: t("forgetAccept"), danger: true, run: () => ctx.removeController(peer),
+            question: fill(t("forgetConfirm"), { name: peer.name }), detail: t("forgetPeerDetail"),
+          }] : [];
+        }
+        // Forgetting ends both ways, so a device that also controls this one is said to stop.
+        const mutual = peer !== undefined;
+        const forgetDetail = device.refusal === "denied" ? mutual ? "forgetConfirmDeniedMutualDetail" : "forgetConfirmDeniedDetail"
+          : device.online === true ? mutual ? "forgetConfirmMutualDetail" : "forgetConfirmDetail"
+          : mutual ? "forgetConfirmOfflineMutualDetail" : "forgetConfirmOfflineDetail";
         const forgetChoice = {
           glyph: "user-minus", label: t("forgetAccept"), danger: true, run: () => forgetRemote(device),
-          question: t(forgetKey), detail: t(forgetKey === "forgetConfirmDenied" ? "forgetConfirmDeniedDetail" : forgetKey === "forgetConfirm" ? "forgetConfirmDetail" : "forgetConfirmOfflineDetail"),
+          question: fill(t("forgetConfirm"), { name: device.name }), detail: t(forgetDetail),
         };
-        return locked ? [forgetChoice] : [{ glyph: "refresh-cw", label: t("refreshDevice"), run: () => refreshDevice(device) }, forgetChoice];
+        return locked ? [forgetChoice] : [...(remoteContent?.choices() ?? []), { glyph: "refresh-cw", label: t("refreshDevice"), run: () => refreshDevice(device) }, forgetChoice];
       },
     });
     track(() => more.setLabel(t("deviceMore")));
@@ -127,15 +141,18 @@ export function mountDeviceCards(ctx: DevicesContext): CardsApi {
         nameTip,
         sub),
       cardEnd, !item.self && why);
-    // The actions of the selected device sit in the header of its pane. A device that refuses this Mac has no pane to
-    // select, so they move to its card.
-    const content = item.self ? thisDeviceBody() : remoteBody(item.data as RemoteDevice);
-    const bar = h("div", { class: "device-actions" }, ...(item.self ? [] : (content as ReturnType<typeof remoteBody>).actions), mailbox.root, desktop.system.can.deviceWindows && open.root, more.root);
+    // The actions of the selected device sit in the header of its pane. A device that refuses this Mac and has no
+    // permissions here has no pane to select, so they move to its card.
+    const selfContent = item.self ? thisDeviceBody() : undefined;
+    const remoteContent = remote && remoteBody(remote);
+    const peerContent = !remote && latestPeer ? peerBody(latestPeer.id) : undefined;
+    const content = (selfContent ?? remoteContent ?? peerContent)!;
+    const bar = h("div", { class: "device-actions" }, ...(remoteContent?.actions ?? []), mailbox.root, more.root);
     const paneHead = h("div", { class: "pane-head" }, kindTile(item.kind),
       h("div", { class: "pane-title" },
         item.self ? h("span", { class: "device-line" }, oneLine(paneName), h("span", { class: "device-badge" }, t("thisDevice"))) : oneLine(paneName),
         paneSub),
-      !item.self && bar);
+      remote && desktop.system.can.deviceWindows && open.root, !item.self && bar);
     const pane = h("section", { class: "device-pane", "data-kind": item.self ? "this" : "other" }, paneHead, content.root);
     const toggle = deviceSelect(item.id, head, name, pane);
     const root = h("div", { class: item.self ? "device device-self-row" : "device" }, head);
@@ -155,26 +172,44 @@ export function mountDeviceCards(ctx: DevicesContext): CardsApi {
       root,
       dispose() {
         disclosures.delete(item.id);
+        (remoteContent ?? peerContent)?.dispose();
         pane.remove();
       },
       update(current) {
         if (current.self) {
           const data = current.data as DevicesOverview["thisDevice"];
-          const count = data.controllers.length;
-          const summary = accessMissing() ? t("thisSummaryOff")
-            : count === 0 ? t("thisSummaryOn").replace(" · {count}", "") : fill(t("thisSummaryOn"), { count: fill(t(count === 1 ? "controllersOne" : "controllersMany"), { count }) });
+          const count = data.controllers.filter(canControl).length;
+          const summary = accessMissing() ? t("thisAccessOff") : count === 0 ? t("thisControlledNone") : fill(t(count === 1 ? "thisControlledOne" : "thisControlledMany"), { count });
           setText(sub, summary);
           setText(paneSub, summary);
-          (content as ReturnType<typeof thisDeviceBody>).update(data);
+          selfContent!.update(data);
           return;
         }
-        const device = current.data as RemoteDevice;
+        const { device, peer } = current.data as Paired;
         latestRemote = device;
+        latestPeer = peer;
+        const id = (device ?? peer)!.id;
+        const news = unreadWith(mailboxWith(id));
+        setText(unread, news > 99 ? "99+" : String(news));
+        setTip(unread, fill(t("mailboxUnread"), { n: news }));
+        // What the device is to this one, in one word. While remote access is off here, its control waits.
+        const what = relation(id);
+        const relationWord = t(ctx.paused() && (what === "mutual" || what === "controlled") ? "relationPaused" : relationWords[what]);
+        if (!device) {
+          setHidden(unread, news === 0);
+          place(false);
+          mailbox.set(news, peer!.permissions.mailbox ? undefined : fill(t("mailboxOffHere"), { name: peer!.name }));
+          paint(state, peer!.connected, false, `${relationWord} · ${peer!.connected ? t("connectedNow") : peer!.lastAccess === null ? t("noAccessYet") : elapsed(peer!.lastAccess)}`);
+          paint(paneState, peer!.connected, false, `${relationWord} · ${accessText(peer!)}`);
+          setHidden(refreshButton.root, true);
+          peerContent!.update(peer!);
+          return;
+        }
         // The mailbox is always there. Until that device allows it for this one, it is off and says where to turn it on.
         const box = mailboxOf({ device: device.id });
-        const why0 = device.refusal === "denied" || device.refusal === "remoteOff";
-        place(why0);
-        only([state, open.root, refreshButton.root], why0 ? [state, refreshButton.root] : [state, open.root]);
+        const refuses = device.refusal === "denied" || device.refusal === "remoteOff";
+        place(refuses && !peer);
+        setHidden(refreshButton.root, !(refuses && !peer));
         // The tip of an off button explains it in the words of the mailbox window: off there, not reached, or not answered yet.
         const blocked = mailboxBlocked(box?.granted ?? null, box?.check ?? null, device.name, t, host.language());
         const checking = refreshing.has(device.id);
@@ -182,16 +217,15 @@ export function mountDeviceCards(ctx: DevicesContext): CardsApi {
         const reason = refusal === "denied" ? t("deviceDeniedTip") : refusal === "remoteOff" ? t("deviceRemoteOffTip") : undefined;
         // A device that allows it but was not reached keeps the button on, so what came before stays readable. A
         // device that refuses this Mac takes no message either.
-        const mailReason = reason ?? (box?.granted === true ? undefined
+        // One that may use the mailbox here takes messages that way too.
+        const mailReason = peer?.permissions.mailbox ? undefined : reason ?? (box?.granted === true ? undefined
           : blocked ? `${blocked.text} ${blocked.checked}`.trim() : fill(t("mailboxNotOn"), { name: device.name }));
-        mailbox.set(box?.unread ?? 0, mailReason);
-        const news = box?.unread ?? 0;
-        setText(unread, news > 99 ? "99+" : String(news));
-        setTip(unread, fill(t("mailboxUnread"), { n: news }));
-        setHidden(unread, news === 0 || reason !== undefined);
+        mailbox.set(news, mailReason);
+        setHidden(unread, news === 0 || (reason !== undefined && !peer));
         // A device that refuses this Mac has nothing to open: it is not selected, and only Check again and Forget stay,
-        // until it lets this Mac in again. The person decides whether to forget it.
-        locked = reason !== undefined;
+        // until it lets this Mac in again. The person decides whether to forget it. One that is also paired the other
+        // way keeps its page, where its permissions here are.
+        locked = reason !== undefined && !peer;
         if (locked && isOpen(item.id)) setOpen(item.id, false);
         toggle.disabled = locked;
         head.toggleAttribute("data-locked", locked);
@@ -199,14 +233,14 @@ export function mountDeviceCards(ctx: DevicesContext): CardsApi {
         const usable = device.online === true && refusal === undefined;
         const word = checking ? t("deviceChecking")
           : refusal === "denied" ? t("deviceDenied") : refusal === "remoteOff" ? t("deviceRemoteOff")
-            : t(device.online === true ? "deviceOnline" : "deviceOffline");
+            : `${t(device.online === true ? "deviceOnline" : "deviceOffline")} · ${relationWord}`;
         paint(state, usable && !checking, refusal !== undefined && !checking, word);
         paint(paneState, usable && !checking, refusal !== undefined && !checking, word);
         // The version shows in the pane only while the device is not refusing this one; the card keeps just the dot.
         const known = ctx.versionOf(device);
         const shownVersion = checking || known.version === undefined ? undefined : known.version;
         if (shownVersion !== undefined) {
-          setText(versionText, known.seen ? fill(t("deviceVersionLastSeen"), { version: shownVersion }) : shownVersion);
+          setText(versionText, shownVersion);
           setText(versionName, `${t("deviceVersionTip")} ${shownVersion}`);
           paneVersion.dataset.tip = t("deviceVersionTip");
         }
@@ -236,8 +270,7 @@ export function mountDeviceCards(ctx: DevicesContext): CardsApi {
         const offline = usable ? undefined : reason ?? t("deviceOfflineTip");
         open.disable(offline, t("openDeviceTip"));
         setHidden(mailbox.root, locked);
-        setText(open.word, t("openLazyWorker"));
-        (content as ReturnType<typeof remoteBody>).update(device);
+        remoteContent!.update(device, peer);
       },
     };
   }
@@ -254,7 +287,8 @@ export function mountDeviceCards(ctx: DevicesContext): CardsApi {
     h("div", { class: "device-section" }, groupTitle, groupCount), groupEmpty, groupHost,
     h("div", { class: "device-section" }, ctx.bind(h("h2"), "thisDevice")), selfHost);
   deviceList.append(listHost, detailHost);
-  const rowSignature = (item: Item) => JSON.stringify([host.language(), item.self, item.leaving, item.name, item.kind]);
+  // A device that this one starts or stops controlling has another page, so its row is built again.
+  const rowSignature = (item: Item) => JSON.stringify([host.language(), item.self, item.leaving, item.name, item.kind, !item.self && !item.leaving && (item.data as Paired).device !== undefined]);
   const selfList = list<Item>(selfHost, rowSignature, deviceRow);
   const devices = list<Item>(groupHost, rowSignature, deviceRow);
   return { detailHost, listHost, selfList, groupTitle, groupCount, groupEmpty, groupHost, devices };

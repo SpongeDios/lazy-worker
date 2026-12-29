@@ -318,7 +318,7 @@ test("groupBySection keeps each section together", () => {
 });
 
 test("an article of Help is found by its title and opens Help at it", () => {
-  const help = [{ id: "pair", title: "Emparejar un dispositivo", subtitle: "Un código de 6 dígitos", keywords: ["Permitir control"] }];
+  const help = [{ id: "pair", title: "Emparejar un dispositivo", subtitle: "Un código de 6 dígitos", keywords: ["Que otro controle este"] }];
   const items = buildItems(sampleSnapshot(), words, [], help);
   assert.ok(!filterItems(items, "").some(match => match.item.section === "help"));
   const found = filterItems(items, "emparejar");

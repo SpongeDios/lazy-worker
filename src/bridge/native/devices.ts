@@ -1,7 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  ActionDraft, ActionRun, ActionSchedule, AppMirror, AppMirrorPermission, AppMirrorStatus, DevicesOverview,
+  AccessLevel, ActionDraft, ActionRun, ActionSchedule, AppMirror, AppMirrorPermission, AppMirrorStatus, DevicesOverview,
   DiscoveredDevice, OpenedPairing, PairingPermissions, RemoteAccess, RemoteApp, RemoteDevice, RemoteLogEntry,
   SavedAction, ScreenSharing, ShellState, SmoothMirror, Statuses, UpdateStatus,
 } from "../desktop-types";
@@ -199,7 +199,7 @@ export const devicesBridge = {
     if (native) return call("actionCommandLine", { command, copy: true });
     return preview.actions.copyActionCommandLine(command);
   },
-  /** Calls `changed` when a device that controlled this one ended its own access from there. */
+  /** Calls `changed` when another device ended its own access here, or let this one control it. */
   async onPeersChanged(changed: () => void): Promise<void> {
     if (native) await listen("peers-changed", () => changed());
   },
@@ -270,6 +270,15 @@ export const devicesBridge = {
   async pairDevice(user: string, host: string, port: number | null, code: string, dials?: string): Promise<RemoteDevice> {
     if (native) return call("pairDevice", { user, host, port, code, dials });
     return preview.devices.pairDevice(user, host, port, code, dials);
+  },
+  /**
+   * Lets a device that this one just paired with control it too, with `level` and no second code. It waits until that
+   * device connected here. It fails with `pairBackUnsupported` when that device has an older version, and with
+   * `pairBackClosed` when the pairing is not recent.
+   */
+  async pairBack(id: string, level: AccessLevel): Promise<void> {
+    if (native) return call("pairBack", { id, level });
+    return preview.devices.pairBack(id, level);
   },
   /** `removeOnDevice` is true: this device cannot take its own key out of the other one. */
   async forgetDevice(id: string): Promise<{ removeOnDevice: boolean; pending: boolean }> {

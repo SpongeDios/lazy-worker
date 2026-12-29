@@ -525,8 +525,8 @@ async function run() {
     }
     console.log("  ok  permissions and privacy: rows, states, and explanations");
 
-    // 4c. A device you control: four tabs, Screen/Files/Mailbox and Open its Lazy Worker in its header, an offline
-    // device that keeps its page, Ask for access where a control is off, and the pairing questions and result.
+    // 4c. A paired device: its page with the ways in, Ask for access where one is off, its permissions here while it is
+    // offline, and Connect a device with its two halves, the result of each and mutual control.
     {
       const ctx = await browser.newContext({ viewport: { width: 1040, height: 640 } });
       const p = await ctx.newPage();
@@ -538,48 +538,81 @@ async function run() {
       const pane = p.locator(".device-pane[data-open]");
       await pane.locator("[data-tab]").first().waitFor({ state: "visible", timeout: 5000 });
       const tabs = await pane.locator("[data-tab]").evaluateAll(nodes => nodes.map(node => node.dataset.tab));
-      assert(tabs.join() === "tools,apps,actions,share", `a controlled device has four tabs, got ${tabs.join()}`);
-      const head = pane.locator(".device-actions button");
-      assert(await head.count() >= 5, "the header holds Screen, Files, Mailbox, Open its Lazy Worker and the menu");
+      assert(tabs.join() === "tools,apps,actions,permissions", `a device you control has four tabs, got ${tabs.join()}`);
+      const ways = pane.locator(".device-actions");
+      for (const name of ["Screen", "Files", "Terminal", "Mailbox"]) {
+        assert(await ways.locator("button", { hasText: name }).count() === 1, `${name} shows once, in the header`);
+      }
       assert(await pane.locator(".device-open").isEnabled(), "Open its Lazy Worker is on for an online device");
-      // Files, Terminal and Screen are off on that device: each row offers Ask for access, and a note says it was sent.
-      const ask = pane.locator(".ask-access button, button.ask-access");
-      await ask.first().waitFor({ state: "attached", timeout: 5000 });
-      assert(await ask.count() >= 3, `expected Ask for access on the off rows, got ${await ask.count()}`);
+      // Files, Terminal and Screen are off on that device: the menu asks for each one.
+      await ways.locator('button[aria-haspopup="true"]').click();
+      const asks = p.locator(".menu-item:visible", { hasText: "Ask for" });
+      await asks.first().waitFor({ state: "visible", timeout: 5000 });
+      assert(await asks.count() === 3, `the menu asks for the three ways that are off, got ${await asks.count()}`);
+      await p.keyboard.press("Escape");
       await checkNoHorizontalOverflow(p, "controlled device");
-      // An offline device keeps its page, says so once with Try again, and What I share with it stays usable.
-      await p.locator(".text-link:visible", { hasText: "All devices" }).first().click();
+      // An offline device keeps its page, says so once with Try again, and its permissions here stay usable.
+      const back = p.locator(".text-link:visible", { hasText: "All devices" }).first();
+      await back.click();
       await p.locator(".device-pane[data-open]").waitFor({ state: "hidden", timeout: 5000 });
       await p.locator("#device-list .device-toggle").nth(1).evaluate(node => node.click());
       const offline = p.locator(".device-pane[data-open] .device-offline");
       await offline.waitFor({ state: "visible", timeout: 5000 });
       assert(await offline.locator("button").count() === 1, "the offline notice has one Try again");
-      const shareTab = p.locator('.device-pane[data-open] [data-tab="share"]');
-      assert(await shareTab.isEnabled(), "What I share with it stays usable while offline");
-      assert(await p.locator(".device-pane[data-open] .device-open").isDisabled(), "Open its Lazy Worker waits while offline");
-      // The pairing window asks whose device it is, and its result stays open with the way back.
-      await p.locator(".text-link:visible", { hasText: "All devices" }).first().click();
-      await p.locator("#allow-control").click();
-      const owner = p.locator("#pair-device-window .owner-choice");
-      await owner.waitFor({ state: "visible", timeout: 8000 });
-      assert(await owner.locator("button, label").count() === 2, "Is this device yours? has two answers");
-      await p.locator("#pair-device-window .pair-result .guide-actions").waitFor({ state: "visible", timeout: 15000 });
+      assert(await pane.locator('[data-tab="permissions"]').isEnabled(), "its permissions here stay usable while offline");
+      assert(await pane.locator(".device-open").isDisabled(), "Open its Lazy Worker waits while offline");
+      await back.click();
+      // Letting another device control this one: two shortcuts, and a result that stays open.
+      const connect = p.locator(".pair-window:visible");
+      await p.locator("#add-device").click();
+      // The first search says what macOS will ask, in front of the window. The person answers it once.
+      const asked = p.locator("#permission-window[data-open]");
+      await asked.locator(".action-footer button").click();
+      await asked.waitFor({ state: "hidden", timeout: 5000 });
+      await connect.locator('[data-mode="allow"]').click();
+      await connect.locator(".shortcut-card").first().waitFor({ state: "visible", timeout: 8000 });
+      assert(await connect.locator(".shortcut-card").count() === 2, "a code comes with two shortcuts");
+      assert(await connect.locator('[data-shortcut="messages"][aria-checked="true"]').count() === 1, "Messages only is chosen until the person picks another");
+      const result = connect.locator(".pair-result:visible .guide-actions");
+      await result.waitFor({ state: "visible", timeout: 15000 });
       await p.waitForTimeout(9000);
-      assert(await p.locator("#pair-device-window .pair-result .guide-actions").isVisible(), "the pairing result does not close by itself");
-      assert(await p.locator("#pair-device-window .pair-result .guide-actions button").count() === 2, "the result offers adjust and done");
-      assert(await p.locator("#pair-device-window .pair-result .result-next button").count() === 1, "the other direction has its own row under them");
-      // A window that opens from another one shows over it: turning Files on asks for its folders in front of the permissions.
-      await p.locator("#pair-device-window .pair-result .guide-actions button").first().click();
-      await p.locator("#capability-window[data-open] .sensitive-group input[type=checkbox]").first().evaluate(node => node.click());
-      await p.locator("#files-grant-window[data-open]").waitFor({ state: "visible", timeout: 5000 });
-      const front = () => p.evaluate(() => document.elementFromPoint(innerWidth / 2 + 100, innerHeight / 2)?.closest(".log-overlay")?.id);
-      assert(await front() === "files-grant-window", `the folders of Files open in front, got ${await front()}`);
+      assert(await result.isVisible(), "the pairing result does not close by itself");
+      assert(await result.locator("button").count() === 2, "the result offers adjust and done");
+      // Adjusting opens the page of that device on its permissions. Turning Files on asks for its folders in front of it.
+      await result.locator("button").first().click();
+      await pane.locator(".sensitive-group input[type=checkbox]:visible").first().evaluate(node => node.click());
+      const folders = p.locator("#files-grant-window[data-open]");
+      await folders.waitFor({ state: "visible", timeout: 5000 });
+      const front = await p.evaluate(() => document.elementFromPoint(innerWidth / 2 + 100, innerHeight / 2)?.closest(".log-overlay")?.id);
+      assert(front === "files-grant-window", `the folders of Files open in front, got ${front}`);
       await p.keyboard.press("Escape");
       await p.locator("#files-grant-window").waitFor({ state: "hidden", timeout: 5000 });
-      assert(await front() === "capability-window", "closing the folders goes back to the permissions");
+      assert(await pane.count() === 1, "closing the folders goes back to the permissions");
+      // Controlling another device: its code is typed here, and one switch lets it control this one too.
+      await back.click();
+      await p.locator("#add-device").click();
+      await connect.locator('[data-mode="control"]').click();
+      await connect.locator("input:visible").first().fill("studio.local");
+      await p.keyboard.press("Enter");
+      await connect.locator(".pair-code-field").waitFor({ state: "visible", timeout: 5000 });
+      await connect.locator(".pair-form input:visible").first().fill("ana");
+      await connect.locator(".pair-code-field").fill("123456");
+      const mutual = connect.locator("[data-mutual]");
+      await mutual.waitFor({ state: "attached", timeout: 15000 });
+      await result.waitFor({ state: "visible", timeout: 15000 });
+      assert(!await mutual.isChecked(), "mutual control starts off");
+      // The permissions are folded under the switch: closed, they take no room and nothing in them can be reached.
+      const folded = shut => p.waitForFunction(shut => { const box = document.querySelector(".mutual-choices").parentElement; return (box.getBoundingClientRect().height < 1) === shut; }, shut, { timeout: 8000 });
+      await folded(true);
+      await mutual.evaluate(node => node.click());
+      await folded(false);
+      assert(await connect.locator('[data-shortcut="recommended"][aria-checked="true"]').count() === 1, "what it gives is the recommended permissions");
+      await mutual.evaluate(node => node.click());
+      await folded(true);
+      assert(!await mutual.isChecked(), "the same switch takes the access back");
       await ctx.close();
     }
-    console.log("  ok  Devices: four tabs, header actions, offline page, Ask for access, owner question, open result");
+    console.log("  ok  Devices: header, Ask for access, offline page, both halves of Connect a device, mutual control");
 
     // 4d. The question before an action (`confirmCard`): a card at the button that asked. Nothing of the page moves, the card
     // is whole in the window (and in the window that holds its button), and Escape, the cross or a press outside answer it.

@@ -33,7 +33,7 @@ export type HelpScene = {
   page?: string;
   query?: string;
   /** `optional`: pressed only when it is there, such as a column that may already show. */
-  open: readonly ({ click: string; wait?: number; optional?: boolean } | { stroke: readonly [number, number][] })[];
+  open: readonly ({ click: string; wait?: number; optional?: boolean } | { type: string; in: string; wait?: number } | { stroke: readonly [number, number][] })[];
   target: string;
   also?: string;
   frame?: string;
@@ -174,7 +174,7 @@ export const articles: readonly HelpArticle[] = [
     steps: [
       { title: "helpWindowsUseStep1", text: "helpWindowsUseStep1Text" },
       { title: "helpWindowsUseStep2", text: "helpWindowsUseStep2Text", shot: { alt: "helpWindowsUseStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"settings\"]"},{"click":"#settings-tab-general"}],"target":"#launcher-shortcut-setting"} } },
-      { title: "helpWindowsUseStep3", text: "helpWindowsUseStep3Text", shot: { alt: "helpWindowsUseStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"}],"target":"#allow-control","also":"#add-device"} } },
+      { title: "helpWindowsUseStep3", text: "helpWindowsUseStep3Text", shot: { alt: "helpWindowsUseStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"}],"target":"#add-device"} } },
       { title: "helpWindowsUseStep4", text: "helpWindowsUseStep4Text" },
       { title: "helpWindowsUseStep5", text: "helpWindowsUseStep5Text" },
     ],
@@ -189,7 +189,7 @@ export const articles: readonly HelpArticle[] = [
     steps: [
       { title: "helpLinuxUseStep1", text: "helpLinuxUseStep1Text" },
       { title: "helpLinuxUseStep2", text: "helpLinuxUseStep2Text", shot: { alt: "helpWindowsUseStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"settings\"]"},{"click":"#settings-tab-general"}],"target":"#launcher-shortcut-setting"} } },
-      { title: "helpLinuxUseStep3", text: "helpLinuxUseStep3Text", shot: { alt: "helpWindowsUseStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"}],"target":"#allow-control","also":"#add-device"} } },
+      { title: "helpLinuxUseStep3", text: "helpLinuxUseStep3Text", shot: { alt: "helpWindowsUseStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"}],"target":"#add-device"} } },
       { title: "helpLinuxUseStep4", text: "helpLinuxUseStep4Text" },
       { title: "helpLinuxUseStep5", text: "helpLinuxUseStep5Text" },
     ],
@@ -282,10 +282,10 @@ export const articles: readonly HelpArticle[] = [
     id: "pair", topic: "devices", icon: "link",
     title: "helpPairTitle", summary: "helpPairSummary",
     steps: [
-      { title: "helpPairStep1", text: "helpPairStep1Text", shot: { there: true, alt: "helpPairStep1Alt", scene: {"query":"?pair-in","open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":"#allow-control","wait":1500}],"target":"#pair-device-window .pair-open","frame":"#pair-device-window .log-window","width":900,"height":420} } },
+      { title: "helpPairStep1", text: "helpPairStep1Text", shot: { there: true, alt: "helpPairStep1Alt", scene: {"query":"?pair-in","open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":"#add-device"},{"click":"#add-device-window [data-mode=\"allow\"]","wait":1500}],"target":"#add-device-window .pair-open","frame":"#add-device-window .log-window","width":900,"height":420} } },
       { title: "helpPairStep2", text: "helpPairStep2Text", shot: { alt: "helpPairStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"}],"target":"#add-device"} } },
       { title: "helpPairStep3", text: "helpPairStep3Text" },
-      { title: "helpPairStep4", text: "helpPairStep4Text", shot: { alt: "helpPairStep4Alt", scene: {"query":"?pair-in","open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":"#allow-control","wait":9000}],"target":"#pair-device-window .pair-result .guide-actions","frame":"#pair-device-window .log-window"} } },
+      { title: "helpPairStep4", text: "helpPairStep4Text", shot: { alt: "helpPairStep4Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":"#add-device","wait":2000},{"click":".found-row >> nth=0"},{"type":"123456","in":".pair-code-field","wait":3000},{"click":"[data-mutual]","wait":2500}],"target":".mutual-row","frame":"#add-device-window .log-window"} } },
     ],
     tip: "helpPairTip",
     trouble: ["helpPairTrouble1", { on: "windows", line: "helpPairTrouble2" }, "helpPairTrouble3"],
@@ -298,14 +298,14 @@ export const articles: readonly HelpArticle[] = [
     id: "control-windows", topic: "devices", icon: "arrow-left-right",
     title: "helpControlWindowsTitle", summary: "helpControlWindowsSummary",
     steps: [
-      { needs: "remoteLogin", title: "helpControlWindowsStep1", text: "helpControlWindowsStep1Text", shot: { alt: "helpControlWindowsStep1Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=2"},{"click":".device-pane[data-open] [data-tab=\"access\"]"}],"target":".device-pane[data-open] [data-tab=\"access\"]","frame":".device-pane[data-open]","height":300} } },
-      { needs: "remoteLogin", title: "helpControlWindowsStep2", text: "helpControlWindowsStep2Text", shot: { alt: "helpControlWindowsStep2Alt", scene: {"query":"?system=windows","open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":"#allow-control","wait":2600}],"target":"#pair-device-window .pair-code-line","context":"#pair-device-window .pair-open","frame":"#pair-device-window .log-window","width":900,"height":360} } },
+      { needs: "remoteLogin", title: "helpControlWindowsStep1", text: "helpControlWindowsStep1Text", shot: { alt: "helpControlWindowsStep1Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-self-row .device-toggle"},{"click":".device-pane[data-open] [data-tab=\"access\"]"}],"target":".device-pane[data-open] [data-tab=\"access\"]","frame":".device-pane[data-open]","height":300} } },
+      { needs: "remoteLogin", title: "helpControlWindowsStep2", text: "helpControlWindowsStep2Text", shot: { alt: "helpControlWindowsStep2Alt", scene: {"query":"?system=windows","open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":"#add-device"},{"click":"#add-device-window [data-mode=\"allow\"]","wait":2600}],"target":"#add-device-window .pair-code-line","context":"#add-device-window .pair-open","frame":"#add-device-window .log-window","width":900,"height":360} } },
       { needs: "remoteLogin", title: "helpControlWindowsStep3", text: "helpControlWindowsStep3Text", shot: { alt: "helpControlWindowsStep3Alt", scene: {"query":"?held","open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":"#add-device","wait":2000},{"click":".found-row >> text=PC del taller"}],"target":".pair-code-field","frame":"#add-device-window .log-window","height":300} } },
       { needs: "remoteLogin", title: "helpControlWindowsStep4", text: "helpControlWindowsStep4Text", shot: { alt: "helpControlWindowsStep4Alt", scene: {"query":"?held=paired","open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device:has-text(\"PC del taller\") .device-toggle","wait":900}],"target":".device-pane[data-open] [data-tab=\"tools\"]","frame":".device-pane[data-open]","height":320} } },
-      { on: "windows", title: "helpControlWindowsStep1", text: "helpControlWindowsStep1Text", shot: { alt: "helpControlWindowsStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":"#allow-control","wait":2600}],"target":"#pair-device-window .pair-code-line","context":"#pair-device-window .pair-open","frame":"#pair-device-window .log-window","width":900,"height":360} } },
+      { on: "windows", title: "helpControlWindowsStep1", text: "helpControlWindowsStep1Text", shot: { alt: "helpControlWindowsStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":"#add-device"},{"click":"#add-device-window [data-mode=\"allow\"]","wait":2600}],"target":"#add-device-window .pair-code-line","context":"#add-device-window .pair-open","frame":"#add-device-window .log-window","width":900,"height":360} } },
       { on: "windows", title: "helpControlWindowsStep2", text: "helpControlWindowsStep2Text" },
       { on: "windows", title: "helpControlWindowsStep3", text: "helpControlWindowsStep3Text" },
-      { on: "windows", title: "helpControlWindowsStep4", text: "helpControlWindowsStep4Text", shot: { alt: "helpControlWindowsStep4Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=2"},{"click":".device-pane[data-open] [data-tab=\"who\"]"}],"target":".device-pane[data-open] .level-button >> nth=0","frame":".device-pane[data-open]","height":300} } },
+      { on: "windows", title: "helpControlWindowsStep4", text: "helpControlWindowsStep4Text", shot: { alt: "helpControlWindowsStep4Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"},{"click":".device-pane[data-open] [data-tab=\"permissions\"]","wait":900}],"target":".device-pane[data-open] .shortcut-cards","frame":".device-pane[data-open]","height":300} } },
     ],
     tip: "helpControlWindowsTip",
     trouble: ["helpControlWindowsTrouble1", "helpControlWindowsTrouble2"],
@@ -316,9 +316,9 @@ export const articles: readonly HelpArticle[] = [
     id: "permissions", topic: "devices", icon: "shield", needs: "controlled",
     title: "helpPermissionsTitle", summary: "helpPermissionsSummary",
     steps: [
-      { title: "helpPermissionsStep1", text: "helpPermissionsStep1Text", shot: { alt: "helpPermissionsStep1Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=2"},{"click":".device-pane[data-open] [data-tab=\"who\"]"}],"target":".device-pane[data-open] .level-button >> nth=0","frame":".device-pane[data-open]","height":300} } },
-      { title: "helpPermissionsStep2", text: "helpPermissionsStep2Text", shot: { alt: "helpPermissionsStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=2"},{"click":".device-pane[data-open] [data-tab=\"who\"]"},{"click":".device-pane[data-open] .level-button >> nth=0","wait":900}],"target":"#capability-window .owner-choice","also":"#capability-window .level-choice","frame":"#capability-window .log-window"} } },
-      { title: "helpPermissionsStep3", text: "helpPermissionsStep3Text", shot: { alt: "helpPermissionsStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=2"},{"click":".device-pane[data-open] [data-tab=\"who\"]"},{"click":".device-pane[data-open] .level-button >> nth=0","wait":900}],"target":"#capability-window .sensitive-duration >> nth=0","frame":"#capability-window .log-window"} } },
+      { title: "helpPermissionsStep1", text: "helpPermissionsStep1Text", shot: { alt: "helpPermissionsStep1Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"},{"click":".device-pane[data-open] [data-tab=\"permissions\"]","wait":900}],"target":".device-pane[data-open] [data-tab=\"permissions\"]","frame":".device-pane[data-open]","height":300} } },
+      { title: "helpPermissionsStep2", text: "helpPermissionsStep2Text", shot: { alt: "helpPermissionsStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"},{"click":".device-pane[data-open] [data-tab=\"permissions\"]","wait":900}],"target":".device-pane[data-open] .shortcut-cards","frame":".device-pane[data-open]","height":420} } },
+      { title: "helpPermissionsStep3", text: "helpPermissionsStep3Text", shot: { alt: "helpPermissionsStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"},{"click":".device-pane[data-open] [data-tab=\"permissions\"]","wait":900}],"target":".device-pane[data-open] .sensitive-duration >> nth=0","frame":".device-pane[data-open]","height":320,"width":760} } },
     ],
     tip: "helpPermissionsTip",
     trouble: ["helpPermissionsTrouble1"],
@@ -355,8 +355,8 @@ export const articles: readonly HelpArticle[] = [
     id: "files", topic: "devices", icon: "folder-open", needs: "remoteFiles",
     title: "helpFilesTitle", summary: "helpFilesSummary",
     steps: [
-      { title: "helpFilesStep1", text: "helpFilesStep1Text", shot: { alt: "helpFilesStep1Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=2"},{"click":".device-pane[data-open] [data-tab=\"who\"]"},{"click":".device-pane[data-open] .level-button >> nth=0","wait":900}],"target":"#capability-window .sensitive-row[data-sensitive=\"files\"]","frame":"#capability-window .log-window"} } },
-      { title: "helpFilesStep2", text: "helpFilesStep2Text", shot: { alt: "helpFilesStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=2"},{"click":".device-pane[data-open] [data-tab=\"who\"]"},{"click":".device-pane[data-open] .level-button >> nth=0","wait":900}],"target":"#capability-window .sensitive-folders","frame":"#capability-window .log-window"} } },
+      { title: "helpFilesStep1", text: "helpFilesStep1Text", shot: { alt: "helpFilesStep1Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"},{"click":".device-pane[data-open] [data-tab=\"permissions\"]","wait":900}],"target":".device-pane[data-open] .sensitive-row[data-sensitive=\"files\"]","frame":".device-pane[data-open]","height":320} } },
+      { title: "helpFilesStep2", text: "helpFilesStep2Text", shot: { alt: "helpFilesStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"},{"click":".device-pane[data-open] [data-tab=\"permissions\"]","wait":900}],"target":".device-pane[data-open] .sensitive-folders","frame":".device-pane[data-open]","height":320,"width":760} } },
       { title: "helpFilesStep3", text: "helpFilesStep3Text", shot: { alt: "helpFilesStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"}],"target":".device-pane[data-open] .device-actions button:has-text(\"{connectFiles}\")","frame":".device-pane[data-open]","height":300} } },
     ],
     tip: "helpFilesTip",
@@ -368,9 +368,9 @@ export const articles: readonly HelpArticle[] = [
     id: "terminal", topic: "devices", icon: "terminal",
     title: "helpTerminalTitle", summary: "helpTerminalSummary",
     steps: [
-      { title: "helpTerminalStep1", text: "helpTerminalStep1Text", shot: { there: true, alt: "helpTerminalStep1Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=2"},{"click":".device-pane[data-open] [data-tab=\"who\"]"},{"click":".device-pane[data-open] .level-button >> nth=0","wait":900}],"target":"#capability-window .sensitive-row[data-sensitive=\"shell\"]","frame":"#capability-window .log-window"} } },
-      { title: "helpTerminalStep2", text: "helpTerminalStep2Text", shot: { there: true, alt: "helpTerminalStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=2"},{"click":".device-pane[data-open] [data-tab=\"who\"]"},{"click":".device-pane[data-open] .level-button >> nth=0","wait":900}],"target":"#capability-window .sensitive-row[data-sensitive=\"shell\"] .sensitive-duration","frame":"#capability-window .log-window"} } },
-      { title: "helpTerminalStep3", text: "helpTerminalStep3Text", shot: { alt: "helpTerminalStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"},{"click":".device-pane[data-open] [data-tab=\"tools\"]"}],"target":".device-pane[data-open] [aria-label=\"{openTerminalDefault}\"]","frame":".device-pane[data-open]","height":420} } },
+      { title: "helpTerminalStep1", text: "helpTerminalStep1Text", shot: { there: true, alt: "helpTerminalStep1Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"},{"click":".device-pane[data-open] [data-tab=\"permissions\"]","wait":900}],"target":".device-pane[data-open] .sensitive-row[data-sensitive=\"shell\"]","frame":".device-pane[data-open]","height":320} } },
+      { title: "helpTerminalStep2", text: "helpTerminalStep2Text", shot: { there: true, alt: "helpTerminalStep2Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"},{"click":".device-pane[data-open] [data-tab=\"permissions\"]","wait":900}],"target":".device-pane[data-open] .sensitive-row[data-sensitive=\"shell\"] .sensitive-duration","frame":".device-pane[data-open]","height":320,"width":760} } },
+      { title: "helpTerminalStep3", text: "helpTerminalStep3Text", shot: { alt: "helpTerminalStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=0"}],"target":".device-pane[data-open] .device-actions button:has-text(\"{connectTerminal}\")","frame":".device-pane[data-open]","height":300} } },
     ],
     tip: "helpTerminalTip",
     trouble: ["helpTerminalTrouble1"],
@@ -409,7 +409,7 @@ export const articles: readonly HelpArticle[] = [
     steps: [
       { title: "helpNoConnectStep1", text: "helpNoConnectStep1Text", shot: { alt: "helpNoConnectStep1Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":"#device-list .device-toggle >> nth=1"}],"target":".device-pane[data-open] .device-offline button","frame":".device-pane[data-open]","height":340} } },
       { title: "helpNoConnectStep2", text: "helpNoConnectStep2Text" },
-      { title: "helpNoConnectStep3", text: "helpNoConnectStep3Text", shot: { there: true, alt: "helpNoConnectStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-toggle >> nth=2"},{"click":".device-pane[data-open] [data-tab=\"access\"]"}],"target":".device-pane[data-open] [data-tab=\"access\"]","frame":".device-pane[data-open]","height":320} } },
+      { title: "helpNoConnectStep3", text: "helpNoConnectStep3Text", shot: { there: true, alt: "helpNoConnectStep3Alt", scene: {"open":[{"click":".sidebar [data-view=\"devices\"]"},{"click":".device-self-row .device-toggle"},{"click":".device-pane[data-open] [data-tab=\"access\"]"}],"target":".device-pane[data-open] [data-tab=\"access\"]","frame":".device-pane[data-open]","height":320} } },
     ],
     tip: "helpNoConnectTip",
     trouble: ["helpNoConnectTrouble1", "helpNoConnectTrouble2"],

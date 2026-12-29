@@ -1,4 +1,4 @@
-import { type DevicesOverview, type MailboxSummary, type ScreenSharing, type SavedAction, type MailboxParty, type RemoteApp, type KeysWarning, type RemoteTool, type ShellState, type DeviceKind, type RemoteDevice } from "../bridge/desktop";
+import { type DevicesOverview, type MailboxSummary, type ScreenSharing, type SavedAction, type MailboxWith, type Controller, type RemoteApp, type KeysWarning, type RemoteTool, type ShellState, type DeviceKind, type RemoteDevice } from "../bridge/desktop";
 import { type FileShare } from "../bridge/files";
 import { type Message, type Language } from "../i18n/messages";
 import { labels } from "../ui/dom";
@@ -31,8 +31,8 @@ export type Host = {
   fail(error: unknown): void;
   /** Shows a message that is not a failure. */
   notify(message: Message): void;
-  /** Opens the mailbox with a device. `online` is nothing for a device that controls this one. */
-  openMailbox(party: MailboxParty, name: string, online: boolean | null, trigger: HTMLElement): void;
+  /** Opens the one conversation with a device. `online` is nothing for a device that only controls this one. */
+  openMailbox(conversation: MailboxWith, name: string, online: boolean | null, trigger: HTMLElement): void;
   /** Goes to a place of the app by its route, such as `tool:proxy` for AI apps. */
   openRoute(route: string): void;
 };
@@ -57,8 +57,10 @@ export type Item = {
   id: string; self: boolean; name: string; kind: DeviceKind;
   /** A device forgotten while out of reach, which this Mac still asks to take its key out. */
   leaving?: true;
-  data: DevicesOverview["thisDevice"] | RemoteDevice | DevicesOverview["leaving"][number];
+  data: DevicesOverview["thisDevice"] | Paired | DevicesOverview["leaving"][number];
 };
+/** A paired device takes one place: `device` when this one controls it, and `peer` when it is paired the other way. One of the two is always there. */
+export type Paired = { device?: RemoteDevice; peer?: Controller };
 
 /** Replaces `{name}` markers. A function does the replacing, so a `$` in a name stays as it is. */
 export type Stored = { tabs: Record<string, string>; recent: Record<string, Record<string, number>> };
@@ -90,12 +92,8 @@ export function createContext(host: Host) {
   const t = host.translate;
   const deviceList = document.getElementById("device-list")!;
   const addButton = document.getElementById("add-device") as HTMLButtonElement;
-  // The other way into pairing: let another Mac control this one. It shows the code while the window waits.
-  const allowButton = document.getElementById("allow-control") as HTMLButtonElement;
   /** Opens the Access tab of this device and puts the focus on Turn on remote access. Set when its card is built. */
   let revealAccess: (() => void) | undefined;
-  /** Set when Allow control led to the Access tab, so the pairing window opens once remote access is on. */
-  let pairAfterAccess = false;
 
   let overview: DevicesOverview | undefined;
   /** What the mailbox knows of each conversation: new items, and whether a device allows it. */
@@ -138,9 +136,7 @@ export function createContext(host: Host) {
     t,
     deviceList,
     addButton,
-    allowButton,
     revealAccess: revealAccess as (() => void) | undefined,
-    pairAfterAccess: pairAfterAccess as boolean,
     overview: overview as DevicesOverview | undefined,
     mailboxes: mailboxes as MailboxSummary[],
     enabling: enabling as boolean,

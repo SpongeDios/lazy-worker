@@ -1,4 +1,4 @@
-import { desktop, type MailboxParty } from "../bridge/desktop";
+import { desktop, type MailboxWith } from "../bridge/desktop";
 import { unfold } from "../ui/dom";
 import { spotlight } from "../ui/motion";
 import type { GuideStep } from "./guide";
@@ -7,7 +7,7 @@ import { tools, type ToolId } from "./modules";
 export type RouterHost = {
   remote: boolean;
   openView(id: ToolId): void;
-  openMailbox(party: MailboxParty, name: string, online: boolean | null): void;
+  openMailbox(conversation: MailboxWith, name: string, online: boolean | null): void;
   showDevicesAccess(): void;
   showDevice(id: string): void;
   /** Opens the permissions window of a device that controls this one, lit at Files or Terminal when given. */
@@ -193,18 +193,16 @@ export function createRouter(host: RouterHost) {
       return;
     }
 
-    // `mailbox:device:<id>` or `mailbox:peer:<id>` opens that conversation in Devices.
-    const box = /^mailbox:(device|peer):([0-9a-f]{32})$/.exec(route);
+    // `mailbox:device:<id>` and `mailbox:peer:<id>` open the one conversation with that device in Devices.
+    const box = /^mailbox:(?:device|peer):([0-9a-f]{32})$/.exec(route);
     if (box && !host.remote) {
       document.querySelector<HTMLButtonElement>('.sidebar [data-view="devices"]')?.click();
       void desktop.getDevices().then(overview => {
-        const id = box[2];
-        const named = box[1] === "device"
-          ? overview.devices.find(device => device.id === id)
-          : overview.thisDevice.controllers.find(controller => controller.id === id);
-        if (!named) return;
-        const online = box[1] === "device" ? (named as { online: boolean | null }).online === true : null;
-        host.openMailbox(box[1] === "device" ? { device: id } : { peer: id }, named.name, online);
+        const id = box[1];
+        const device = overview.devices.find(entry => entry.id === id);
+        const peer = overview.thisDevice.controllers.find(entry => entry.id === id);
+        const named = device ?? peer;
+        if (named) host.openMailbox({ id, device: device !== undefined, peer: peer?.permissions.mailbox === true }, named.name, device ? device.online === true : null);
       }).catch(() => {});
       return;
     }

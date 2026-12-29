@@ -1,4 +1,5 @@
 import { desktop, type Controller, type DevicesOverview, type MeetingItem, type MeetingsSettings, type MeetingTask, type MeetingsState, type RemoteDevice } from "../bridge/desktop";
+import { controlPaused, type Relation, relationOf, relationWords } from "../bridge/relation";
 import { h, icon, setAttribute, setText } from "../ui/dom";
 import { actionButton, emptyState, tip } from "../ui/ui";
 import { messages, type Message } from "../i18n/messages";
@@ -347,29 +348,28 @@ export function mountHome(host: HomeHost): { render: (translate: Translate) => v
     if (!view.hidden) tickLive();
   }, 1000);
 
-  type Row = { id: string; name: string; kind: string; direction: "control" | "controlled"; state: "online" | "offline" | "unknown" | "refused"; words: string };
+  /** Each paired device takes one place, with what it is to this one, whichever way it is paired. */
+  type Row = { id: string; name: string; kind: string; relation: Relation; state: "online" | "offline" | "unknown" | "refused"; words: string };
+  const relationIcons: Record<Relation, string> = { mutual: "arrow-left-right", control: "arrow-up-right", controlled: "arrow-down-left", messages: "mail", none: "ban" };
   function deviceRows(): Row[] {
+    const peers = controllers();
+    const paused = devices !== undefined && controlPaused(devices, desktop.system.can.remoteLogin);
+    const said = (relation: Relation): string => t(paused && (relation === "mutual" || relation === "controlled") ? "relationPaused" : relationWords[relation]);
     const mine: Row[] = controlled().map((device: RemoteDevice) => {
       const refused = device.refusal === "denied" || device.refusal === "remoteOff";
       const state = refused ? "refused" : device.online === true ? "online" : device.online === false ? "offline" : "unknown";
+      const relation = relationOf(true, peers.find(peer => peer.id === device.id));
       const words = device.refusal === "denied" ? t("homeRemoved") : device.refusal === "remoteOff" ? t("homeRemoteOff")
-        : t(state === "online" ? "homeOnline" : state === "offline" ? "homeOffline" : "homeChecking");
-      return { id: device.id, name: device.name, kind: device.kind, direction: "control", state, words };
+        : `${t(state === "online" ? "homeOnline" : state === "offline" ? "homeOffline" : "homeChecking")} · ${said(relation)}`;
+      return { id: device.id, name: device.name, kind: device.kind, relation, state, words };
     });
-    const theirs: Row[] = controllers().map((peer: Controller) => ({
-      id: peer.id, name: peer.name, kind: peer.kind, direction: "controlled",
-      state: peer.connected ? "online" : "offline",
-      words: peer.connected ? t("homeConnectedNow") : peer.lastAccess ? t("homeLastSeen").replace("{time}", formatMoment(peer.lastAccess, locale())) : t("homeNeverConnected"),
-    }));
-    // A device paired in both directions takes one place, as in the online count.
-    const sorted = [...mine, ...theirs].sort((a, b) => Number(b.state === "online") - Number(a.state === "online")
-      || a.name.localeCompare(b.name, locale(), { sensitivity: "base" }));
-    const seen = new Set<string>();
-    return sorted.filter(row => {
-      if (seen.has(row.id)) return false;
-      seen.add(row.id);
-      return true;
-    }).slice(0, DEVICES_SHOWN);
+    const theirs: Row[] = peers.filter(peer => !mine.some(row => row.id === peer.id)).map((peer: Controller) => {
+      const relation = relationOf(false, peer);
+      const seen = peer.connected ? t("homeConnectedNow") : peer.lastAccess ? t("homeLastSeen").replace("{time}", formatMoment(peer.lastAccess, locale())) : t("homeNeverConnected");
+      return { id: peer.id, name: peer.name, kind: peer.kind, relation, state: peer.connected ? "online" : "offline", words: `${said(relation)} · ${seen}` };
+    });
+    return [...mine, ...theirs].sort((a, b) => Number(b.state === "online") - Number(a.state === "online")
+      || a.name.localeCompare(b.name, locale(), { sensitivity: "base" })).slice(0, DEVICES_SHOWN);
   }
 
   function paintDevices(): void {
@@ -385,15 +385,13 @@ export function mountHome(host: HomeHost): { render: (translate: Translate) => v
         return [emptyState({
           icon: "monitor-smartphone", title: h("h2", {}, t("homeNoDevicesBoth")), text: t("homeNoDevicesBothHint"), class: "home-devices-empty",
           more: [h("div", { class: "home-empty-actions" },
-            desktop.system.can.controlled && actionButton({ icon: "lock-keyhole-open", label: h("span", {}, t("pairButton")), tone: "secondary", attributes: { "data-pair": "allow-control" } }),
-            actionButton({ icon: "link", label: h("span", {}, t("addDevice")), tone: "secondary", attributes: { "data-pair": "add-device" } }))],
+            actionButton({ icon: "link", label: h("span", {}, t("addDevice")), tone: "secondary", attributes: { "data-pair": "" } }))],
         })];
       }
       return rows.map(item => h("button", { type: "button", class: "home-row home-device",
-        "aria-label": [item.name, item.words, t(item.direction === "control" ? "homeSideControl" : "homeSideControlled")].join(", "),
-        "data-device": item.direction === "control" ? item.id : "this" },
+        "aria-label": [item.name, item.words].join(", "), "data-device": item.id },
         h("span", { class: "home-badge", "data-tone": "devices" }, icon(item.kind === "laptop" ? "laptop" : "monitor"),
-          h("span", { class: "home-direction", "aria-hidden": "true" }, icon(item.direction === "control" ? "arrow-up-right" : "arrow-down-left"))),
+          h("span", { class: "home-direction", "aria-hidden": "true" }, icon(relationIcons[item.relation]))),
         // Names come from other devices, so they go in as text only; one line with an ellipsis, and the full name as its tip.
         h("span", { class: "home-meeting-text" },
           tip({ class: "home-row-name", text: item.name }, h("span", { class: "home-row-title" }, item.name)),
@@ -415,11 +413,10 @@ export function mountHome(host: HomeHost): { render: (translate: Translate) => v
     if (target.closest("#home-record")) return record();
     const unlock = target.closest<HTMLButtonElement>("#home-unlock");
     if (unlock) return void unlockHere(unlock);
-    // The two ways into pairing open their windows in Devices, as its header does.
-    const pair = target.closest<HTMLElement>("[data-pair]");
-    if (pair) {
+    // Pairing opens its window in Devices, as the button of its header does.
+    if (target.closest("[data-pair]")) {
       go("devices");
-      document.getElementById(pair.dataset.pair!)?.click();
+      document.getElementById("add-device")?.click();
       return;
     }
     const meeting = target.closest<HTMLElement>("[data-meeting]");

@@ -383,9 +383,6 @@
 
         <div data-module-view="devices" data-view-wide hidden>
           <span class="devices-actions" id="devices-actions">
-            <span data-ui="tip" id="allow-control-tip" data-needs="controlled">
-              <span data-ui="actionButton" data-ui-tone="secondary" id="allow-control" data-ui-icon="lock-keyhole-open" data-ui-label-id="allow-control-label">Allow control</span>
-            </span>
             <span data-ui="tip" id="add-device-tip">
               <span data-ui="actionButton" id="add-device" data-ui-icon="link" data-ui-words="addDevice"></span>
             </span>
@@ -917,9 +914,6 @@
       <template data-ui="window" id="add-device-window" data-door="#add-device" class="pair-window" data-ui-icon="link" data-ui-title="addDevice" data-ui-back>
         <div class="pair-body" id="add-device-body"></div>
       </template>
-      <template data-ui="window" id="pair-device-window" data-door="#allow-control" class="pair-window" data-ui-icon="lock-keyhole-open" data-ui-title="pairDeviceTitle">
-        <div class="pair-body" id="pair-device-body"></div>
-      </template>
       <template data-ui="window" id="action-form-window" data-door=".add-action" class="action-window" data-ui-icon="square-terminal">
         <form class="action-body" id="action-form-body" novalidate></form>
       </template>
@@ -929,9 +923,6 @@
       </template>
       <template data-ui="window" id="files-grant-window" data-door=".sensitive-folders" class="action-window shell-window files-window" data-ui-icon="folder-key">
         <form class="action-body" id="files-grant-body" novalidate></form>
-      </template>
-      <template data-ui="window" id="capability-window" data-door=".level-button" class="action-window capability-window" data-ui-icon="shield">
-        <form class="action-body" id="capability-body" novalidate></form>
       </template>
       <template data-ui="window" id="meetings-jobs-window" data-door=".meetings-status-chip" class="meetings-jobs-window" data-ui-icon="list-checks" data-ui-title="meetings">
         <div class="meetings-jobs-body" id="meetings-jobs-body"></div>
