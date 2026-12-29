@@ -796,6 +796,8 @@ async function run() {
         if (await jobs.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
           await p.keyboard.press("Escape");
           await jobs.waitFor({ state: "detached", timeout: 3000 });
+          // The light of a row belongs to its window and goes with it, so it never stays over what opens next.
+          assert(await p.locator("body > .spotlight-around").count() === 0, "no light of a closed window stays over the page");
         }
         const mic = p.locator(".meetings-prep-mic");
         await mic.waitFor({ state: "visible", timeout: 5000 });

@@ -202,7 +202,8 @@ function isFlush(target: HTMLElement): boolean {
 /**
  * Lights a flush row with a layer over the page, a little wider than the row, so the light frames its icon and its switch
  * instead of touching them. The pane that scrolls the row would cut anything drawn past its edge, so the layer is outside
- * it: it follows the row, and shows only the part that the pane shows.
+ * it: it follows the row, and shows only the part that the pane shows. It belongs to the window of the row, so one that
+ * opens over the row covers its light too.
  */
 function lightAround(target: HTMLElement): () => void {
   const light = document.createElement("div");
@@ -227,7 +228,7 @@ function lightAround(target: HTMLElement): () => void {
     });
     frame = requestAnimationFrame(follow);
   };
-  document.body.append(light);
+  (target.closest(".log-overlay, .onboarding") ?? document.body).append(light);
   follow();
   return end;
 }
