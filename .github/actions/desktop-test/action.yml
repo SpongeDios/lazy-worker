@@ -1,0 +1,49 @@
+name: Test the installed desktop app
+description: Start the package on a fresh GitHub-hosted runner and check a setting saved through the native bridge.
+inputs:
+  system:
+    description: linux or windows
+    required: true
+  package:
+    description: Path to the installer
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check the test machine
+      shell: bash
+      env:
+        SYSTEM: ${{ inputs.system }}
+      run: |
+        [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+        [[ "$SYSTEM/$RUNNER_OS" == linux/Linux || "$SYSTEM/$RUNNER_OS" == windows/Windows ]]
+    - name: Install and open the Ubuntu package on a virtual display
+      if: inputs.system == 'linux'
+      shell: bash
+      env:
+        INSTALLER: ${{ inputs.package }}
+        TAURI_WEBVIEW_AUTOMATION: 'true'
+        WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+      run: |
+        sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$(realpath "$INSTALLER")" xvfb xauth dbus-x11 webkitgtk-webdriver
+        dbus-run-session -- xvfb-run -a node scripts/desktop-ci.mjs
+    - name: Install and open the Windows package in WebView2
+      if: inputs.system == 'windows'
+      shell: pwsh
+      env:
+        INSTALLER: ${{ inputs.package }}
+      run: |
+        $installer = Start-Process -FilePath (Resolve-Path $env:INSTALLER).Path -ArgumentList '/S' -Wait -PassThru
+        if ($installer.ExitCode -ne 0) { throw "Installation failed ($($installer.ExitCode))" }
+        # The runner and its tray are elevated. WebView2 ignores environment overrides at that integrity
+        # level (MicrosoftEdge/WebView2Feedback#5645). Limit the policy to this executable and this test.
+        $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+        $app = 'lazy-worker.exe'
+        if (!(Test-Path $policy)) { New-Item -Path $policy -Force | Out-Null }
+        New-ItemProperty -Path $policy -Name $app -PropertyType String -Value '--remote-debugging-port=9222' | Out-Null
+        try {
+          node scripts/desktop-ci.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Desktop test failed ($LASTEXITCODE)" }
+        } finally {
+          Remove-ItemProperty -Path $policy -Name $app
+        }
