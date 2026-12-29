@@ -12,7 +12,7 @@ use windows_sys::{
         Graphics::Gdi::{ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW},
         System::Threading::GetCurrentProcessId,
         UI::{
-            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::{
                 GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, SetWindowPos, HWND_TOPMOST,
                 MONITORINFOF_PRIMARY, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOSIZE,
@@ -149,6 +149,25 @@ pub fn place(window: HWND, target: &RECT, flags: SET_WINDOW_POS_FLAGS) -> bool {
     border(window).is_some_and(|border| put(border, SWP_NOSIZE | SWP_NOACTIVATE)) && border(window).is_some_and(|border| put(border, flags))
 }
 
+/// The corner and the size in pixels of a frame that the framework counts: the whole frame by the scale of its window, also
+/// on a screen that is not the main one.
+fn scaled(frame: &Frame, scale: f64) -> (i32, i32, i32, i32) {
+    let pixels = |points: f64| (points * scale).round() as i32;
+    (pixels(frame.x), pixels(frame.y), pixels(frame.width), pixels(frame.height))
+}
+
+/// Gives `window` the corner of `frame`, and its page the size, over the windows of other apps. The corner is the one of
+/// the window with its border, which is what `outer_position` says of it. False when Windows refuses.
+pub fn reshape(window: HWND, frame: &Frame) -> bool {
+    // SAFETY: the call takes a plain value, and answers 0 for a window that is gone.
+    let dpi = unsafe { GetDpiForWindow(window) };
+    let Some(border) = border(window).filter(|_| dpi != 0) else { return false };
+    let (x, y, wide, high) = scaled(frame, f64::from(dpi) / PLAIN_DPI);
+    let (wide, high) = (wide + border.left + border.right, high + border.top + border.bottom);
+    // SAFETY: the call takes plain values.
+    unsafe { SetWindowPos(window, HWND_TOPMOST, x, y, wide, high, SWP_NOACTIVATE) != 0 }
+}
+
 /// The page of `window` in pixels.
 pub fn page_of(window: HWND) -> Option<RECT> {
     let (mut inner, mut corner) = (RECT::default(), POINT { x: 0, y: 0 });
@@ -209,6 +228,14 @@ pub mod tests {
         assert_eq!(screen_at(&screens, 9000, -50).unwrap().area.left, 1920);
         assert_eq!(screen_at(&screens, 1919, 500).unwrap().area.left, 0);
         assert!(screen_at(&[], 0, 0).is_none());
+    }
+
+    #[test]
+    fn a_frame_of_the_framework_is_scaled_whole_on_any_screen() {
+        // The top left of a screen at 2560 pixels with a scale of 1.5, as `to_logical` says it.
+        let frame = Frame { x: 2560.0 / 1.5, y: 20.0, width: 660.0, height: 420.0 };
+        assert_eq!(scaled(&frame, 1.5), (2560, 30, 990, 630));
+        assert_eq!(scaled(&Frame { x: -1920.0, y: 0.0, width: 228.0, height: 46.0 }, 1.0), (-1920, 0, 228, 46));
     }
 
     #[test]

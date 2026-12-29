@@ -4,11 +4,10 @@
 //! gets a click, so each other window answers that it goes under the bar (`WM_WINDOWPOSCHANGING`).
 
 mod capture;
-mod keyboard;
 mod share;
 mod watch;
 
-use super::{frames, launcher_window::dress_floating};
+use super::{frames, launcher_window::dress_floating, quiet_windows};
 use crate::platform::{
     whiteboard_host::{DisplayGeometry, HostEvent, HostWatch, OverlayInputMode, PointerPosition, WhiteboardHost},
     Code, Frame, Look, Native,
@@ -194,7 +193,7 @@ impl WhiteboardHost for Host {
         // A click on the bar leaves the keyboard where it is.
         set_style(native.window, WS_EX_NOACTIVATE, true);
         BAR.store(native.window, Ordering::Relaxed);
-        keyboard::keep_out_of_bar();
+        quiet_windows::keep_out(native.window);
         Ok(Look::Plain)
     }
 
@@ -228,7 +227,7 @@ impl WhiteboardHost for Host {
 
     fn restore(&self, native: Native) -> Result<(), Code> {
         if BAR.compare_exchange(native.window, null_mut(), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-            keyboard::let_bar_go();
+            quiet_windows::let_go(native.window);
         }
         Ok(())
     }

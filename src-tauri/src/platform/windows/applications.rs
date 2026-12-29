@@ -285,8 +285,9 @@ mod tests {
 
     #[test]
     fn a_program_has_the_name_it_gives_itself() {
-        let notepad = super::super::ssh_tools::system_folder().join("cmd.exe");
-        assert_eq!(description(&notepad).as_deref(), Some("Windows Command Processor"));
+        // Windows says it in its own language, so only the name of the file is known not to be it.
+        let shell = description(&super::super::ssh_tools::system_folder().join("cmd.exe"));
+        assert!(shell.as_deref().is_some_and(|name| !name.trim().is_empty() && !name.eq_ignore_ascii_case("cmd")), "{shell:?}");
         assert_eq!(description(Path::new(r"C:\no\such.exe")), None);
     }
 
