@@ -837,7 +837,7 @@ fn one_request_at_an_address_is_answered_by_the_app_behind_the_pinned_host_key_o
     if !has_openssh() {
         return;
     }
-    let (Some(program), Some(user), Some(rig)) = (built_program(), crate::remote::access::current_user(), rig("ask")) else { return };
+    let (Some(program), Some(user), Some(rig)) = (built_program(), crate::remote::access::current_user(), rig("addr")) else { return };
     rig.peers.insert(rig.known(ID_A, "Studio")).unwrap();
     let host = keygen(&rig.base.join("host_key"));
     let other = keygen(&rig.base.join("other_key"));
