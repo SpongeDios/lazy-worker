@@ -227,3 +227,16 @@ test("a desktop app that runs without its connection offers Close and reopen; on
   assert.equal(needsRestart(open, app({ id: "claude-code", route: { kind: "devicePlan", device: "dev-1" } })), false);
   assert.equal(needsRestart(makeContext({ pairedDevices: open.state.pairedDevices, sharedCache: open.state.sharedCache }), through), false);
 });
+
+test("the internet of another device follows its own permission, not the one for its providers", () => {
+  const through = app({ id: "claude-code", route: { kind: "devicePlan", device: "dev-1" } });
+  const reason = (shared: object) => blocked(makeContext({
+    pairedDevices: [{ id: "dev-1" }] as ProxyState["pairedDevices"],
+    sharedCache: new Map([["dev-1", { servers: [], passThrough: true, ...shared }]]) as unknown as ProxyState["sharedCache"],
+  }), through);
+  assert.equal(reason({ control: false, usePassThrough: true }), undefined);
+  assert.equal(reason({ control: true, usePassThrough: false }), "passThroughNeedsControl");
+  // An older device says one thing for both.
+  assert.equal(reason({ control: true }), undefined);
+  assert.equal(reason({ control: false }), "passThroughNeedsControl");
+});

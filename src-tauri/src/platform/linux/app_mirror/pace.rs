@@ -113,6 +113,14 @@ impl Here {
     }
 }
 
+/// How long ago the person at the device may have used it for the application in front to be in use.
+const LATELY: Duration = Duration::from_secs(300);
+
+/// Whether the last input is lately and of the person at this device.
+pub fn used_lately(idle: Option<Duration>, posted: Option<Duration>) -> bool {
+    idle.is_some_and(|idle| idle < LATELY && posted.is_none_or(|posted| posted > idle + MARGIN))
+}
+
 /// Why a mirror ends by itself: the byte of a `reason` frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -121,6 +129,8 @@ pub enum Reason {
     Hidden = 2,
     /// The app has no window any more. A viewer that does not know it ignores it.
     Over = 3,
+    /// The person at the device stopped it in the desktop. A viewer that does not know it ignores it.
+    Stopped = 4,
 }
 
 /// Whether nobody used the mirror, or saw it, for the time that the viewer set. No time is never.
@@ -186,6 +196,14 @@ mod tests {
         assert!(!seen(&[740, 990, 1240], &[740, 990, 1240]), "what the viewer does");
         assert!(!seen(&[740, 1100], &[760, 1100]), "a screen that comes, which is said a moment later");
         assert!(!seen(&[], &[]));
+    }
+
+    #[test]
+    fn the_app_in_front_is_in_use_only_after_a_late_input_of_the_person_here() {
+        assert!(used_lately(Some(ms(60_000)), None) && used_lately(Some(ms(60_000)), Some(ms(90_000))));
+        assert!(!used_lately(Some(ms(300_000)), None), "nobody is there");
+        assert!(!used_lately(Some(ms(60_000)), Some(ms(60_000))), "what a mirror sent");
+        assert!(!used_lately(None, None));
     }
 
     #[test]

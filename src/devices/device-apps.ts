@@ -349,7 +349,7 @@ export function mountDeviceApps(ctx: DevicesContext): AppsApi {
       const through = app.route?.through || t("appRouteSomeDevice");
       return fill(t(code), { app: app.name, name, through });
     }
-    if (code === "appQuitSelf" || code === "appNotOpen" || code === "appQuitFailed") return t(code);
+    if (code === "appQuitSelf" || code === "appNotOpen" || code === "appQuitFailed" || code === "screenLocked") return t(code);
     if (code === "appMirrorUnsupported") return fill(t("appMirrorUnsupportedNote"), { name });
     // The device shows four applications to one device at a time, and one application opens once.
     if (code === "busy" || code === "streamsFull") return fill(t("appMirrorBusy"), { name });

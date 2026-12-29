@@ -4,12 +4,15 @@
 //! application (`super::stream::Service::UseApplication`). The device checks Use applications at the link and on
 //! every stream, then speaks this protocol on the stream:
 //!
-//! 1. The controller writes one line, at most `MAX_HEADER` bytes: `{"bundle":"<id>","width":<n>,"height":<n>}`.
+//! 1. The controller writes one line, at most `MAX_HEADER` bytes: `{"bundle":"<id>","width":<n>,"height":<n>}`. A space
+//!    after it says that the window opens by itself and nobody asked for it now. Versions up to 1.0.0-beta.66 refuse a
+//!    field that they do not know, and read a space at the end as nothing.
 //!    The bundle id is only a name: the device takes the application from its own scanned list (`apps`), never a
 //!    path from the wire, and the size is checked as any display is (`MirrorSize::valid`).
 //! 2. The device starts the program of its platform that shares the application (`platform::AppMirror::share`),
 //!    waits until it gives its first byte or ends, and answers one line: `ok`, or a code (`appMirrorUnsupported`,
-//!    `appMirrorNotAllowed`, `appMirrorFailed`, `appNotFound`). The program checks the permissions before it
+//!    `appMirrorNotAllowed`, `appMirrorFailed`, `appNotFound`, `screenLocked`, and only for a window that opens by
+//!    itself `appMirrorInUse`: the person there uses the application). The program checks the permissions before it
 //!    writes anything, so a refusal always comes before the first byte.
 //! 3. After `ok` the two directions are copied raw between the stream and the pipes of the program on each end:
 //!    the pictures one way, the pointer and keys the other. The core never reads either. The one exception is the
@@ -21,7 +24,7 @@
 //! went, the device was removed, the app quits) ends the stream. No program is left running.
 
 use crate::{
-    platform::{AppMirror, Code, MirrorProcess, MirrorSession, MirrorSize, MirrorWords, MIRROR_FAILED, MIRROR_NEEDS_SHELL, MIRROR_NOT_ALLOWED, MIRROR_UNSUPPORTED},
+    platform::{AppMirror, Code, MirrorProcess, MirrorSession, MirrorSize, MirrorWords, MIRROR_FAILED, MIRROR_IN_USE, MIRROR_LOCKED, MIRROR_NEEDS_SHELL, MIRROR_NOT_ALLOWED, MIRROR_UNSUPPORTED},
     providers::DeviceStream,
 };
 pub use crate::platform::MirrorEnd;
@@ -73,10 +76,12 @@ const REFUSALS: [Code; 9] = [
     MIRROR_UNSUPPORTED,
 ];
 /// What the answer line may carry besides `ok`.
-const ANSWERS: [Code; 7] = [
+const ANSWERS: [Code; 9] = [
     MIRROR_UNSUPPORTED,
     MIRROR_NOT_ALLOWED,
     MIRROR_FAILED,
+    MIRROR_LOCKED,
+    MIRROR_IN_USE,
     APP_NOT_FOUND,
     MIRROR_NEEDS_SHELL,
     super::app_route::APP_ROUTE_OFF,
@@ -91,16 +96,17 @@ struct Header {
     height: u32,
 }
 
-/// The request line of the controller, with its newline.
-pub fn header_line(bundle_id: &str, size: MirrorSize) -> Vec<u8> {
+/// The request line of the controller, with its newline. `automatic` is the space at its end.
+pub fn header_line(bundle_id: &str, size: MirrorSize, automatic: bool) -> Vec<u8> {
     let header = Header { bundle: bundle_id.to_owned(), width: size.width, height: size.height };
     let mut line = serde_json::to_vec(&header).unwrap_or_default();
-    line.push(b'\n');
+    line.extend_from_slice(if automatic { b" \n" } else { b"\n" });
     line
 }
 
-/// Reads a request line (without its newline): a plain bundle id and a size that a display can have.
-pub fn parse_header(line: &[u8]) -> Result<(String, MirrorSize), Code> {
+/// Reads a request line (without its newline): a plain bundle id, a size that a display can have, and whether the window
+/// opens by itself.
+pub fn parse_header(line: &[u8]) -> Result<(String, MirrorSize, bool), Code> {
     if line.len() > MAX_HEADER {
         return Err(MIRROR_FAILED);
     }
@@ -109,7 +115,7 @@ pub fn parse_header(line: &[u8]) -> Result<(String, MirrorSize), Code> {
     if !crate::platform::valid_bundle_id(&header.bundle) || !size.valid() {
         return Err(MIRROR_FAILED);
     }
-    Ok((header.bundle, size))
+    Ok((header.bundle, size, line.ends_with(b" ")))
 }
 
 /// The answer line of the device, with its newline.
@@ -180,7 +186,7 @@ impl Ends {
 
     /// How the window ended, once it has.
     pub fn end_kind(&self) -> MirrorEnd {
-        self.process.lock().map_or(MirrorEnd::Other, |process| process.end_kind())
+        self.process.lock().map_or(MirrorEnd::Lost, |process| process.end_kind())
     }
 
     pub fn end(&self) {
@@ -326,9 +332,9 @@ fn serve_within(stream: crate::platform::Duplex, mirror: &dyn AppMirror, find: F
     let _ = stream.set_read_timeout(Some(HEADER_WAIT));
     let line = read_line(&mut &stream, MAX_HEADER);
     let _ = stream.set_read_timeout(None);
-    let prepared = line.ok_or(MIRROR_FAILED).and_then(|line| parse_header(&line)).and_then(|(bundle, size)| {
+    let prepared = line.ok_or(MIRROR_FAILED).and_then(|line| parse_header(&line)).and_then(|(bundle, size, automatic)| {
         let path = find(&bundle)?;
-        let ready = ready(mirror.share(&bundle, &path, size)?, wait)?;
+        let ready = ready(mirror.share(&bundle, &path, size, automatic)?, wait)?;
         started(&bundle);
         Ok(ready)
     });
@@ -515,7 +521,7 @@ pub fn connect(stream: DeviceStream, device: &str, bundle: &str, title: &str, wo
     };
     let status = within(STATUS_WAIT, canceller(), || read_line(&mut *reader, MAX_LINE));
     parse_status(&status.ok_or_else(|| refused("streamFailed"))?).map_err(refused)?;
-    if !write_all(&mut *writer, &header_line(bundle, MirrorSize::DEFAULT)) {
+    if !write_all(&mut *writer, &header_line(bundle, MirrorSize::DEFAULT, words.quiet)) {
         return Err(refused("streamFailed"));
     }
     let answer = within(ANSWER_WAIT, canceller(), || read_line(&mut *reader, MAX_LINE));
@@ -680,10 +686,16 @@ mod tests {
 
     #[test]
     fn the_request_line_names_a_plain_bundle_id_and_a_size_a_display_can_have() {
-        let line = header_line(BUNDLE, MirrorSize { width: 1440, height: 900 });
+        let size = MirrorSize { width: 1440, height: 900 };
+        let line = header_line(BUNDLE, size, false);
         assert_eq!(line, b"{\"bundle\":\"com.apple.TextEdit\",\"width\":1440,\"height\":900}\n");
         let bare = &line[..line.len() - 1];
-        assert_eq!(parse_header(bare), Ok((BUNDLE.to_owned(), MirrorSize { width: 1440, height: 900 })));
+        assert_eq!(parse_header(bare), Ok((BUNDLE.to_owned(), size, false)));
+        // A window that opens by itself says so after the same line, where an earlier version reads nothing.
+        let by_itself = header_line(BUNDLE, size, true);
+        assert_eq!(by_itself, [bare, b" \n"].concat());
+        assert_eq!(parse_header(&by_itself[..by_itself.len() - 1]), Ok((BUNDLE.to_owned(), size, true)));
+        assert_eq!(serde_json::from_slice::<Header>(&by_itself).unwrap().bundle, BUNDLE);
         for bad in [
             &b"junk"[..],
             br#"{"bundle":"com.a","width":1440}"#,
@@ -817,13 +829,13 @@ mod tests {
     #[test]
     fn the_device_answers_a_code_and_starts_nothing_for_what_it_cannot_share() {
         for (request, setup, code) in [
-            (header_line(BUNDLE, MirrorSize::DEFAULT), "refuse-unsupported", MIRROR_UNSUPPORTED),
-            (header_line(BUNDLE, MirrorSize::DEFAULT), "not-allowed", MIRROR_NOT_ALLOWED),
-            (header_line("com.other.App", MirrorSize::DEFAULT), "", APP_NOT_FOUND),
+            (header_line(BUNDLE, MirrorSize::DEFAULT, false), "refuse-unsupported", MIRROR_UNSUPPORTED),
+            (header_line(BUNDLE, MirrorSize::DEFAULT, false), "not-allowed", MIRROR_NOT_ALLOWED),
+            (header_line("com.other.App", MirrorSize::DEFAULT, false), "", APP_NOT_FOUND),
             (b"{\"bundle\":\"../etc\",\"width\":1440,\"height\":900}\n".to_vec(), "", MIRROR_FAILED),
             (b"not json\n".to_vec(), "", MIRROR_FAILED),
-            (header_line(BUNDLE, MirrorSize::DEFAULT), "exit-permission", MIRROR_NOT_ALLOWED),
-            (header_line(BUNDLE, MirrorSize::DEFAULT), "exit-failed", MIRROR_FAILED),
+            (header_line(BUNDLE, MirrorSize::DEFAULT, false), "exit-permission", MIRROR_NOT_ALLOWED),
+            (header_line(BUNDLE, MirrorSize::DEFAULT, false), "exit-failed", MIRROR_FAILED),
         ] {
             let mirror = fake_mirror();
             match setup {
@@ -848,12 +860,26 @@ mod tests {
         let frames = vec![2, 0, 0, 0, 3, 1, 2, 3];
         *mirror.frames.lock().unwrap() = frames.clone();
         let (mut stream, serving) = device_stream(&mirror);
-        stream.write_all(&header_line(BUNDLE, MirrorSize { width: 1600, height: 1000 })).unwrap();
+        stream.write_all(&header_line(BUNDLE, MirrorSize { width: 1600, height: 1000 }, false)).unwrap();
         let mut expected = b"ok\n".to_vec();
         expected.extend_from_slice(&frames);
         assert_eq!(read_all(&mut stream), expected);
         serving.join().unwrap();
         assert_eq!(mirror.shared.all(), vec![(BUNDLE.to_owned(), MirrorSize { width: 1600, height: 1000 })]);
+    }
+
+    #[test]
+    fn an_application_that_the_person_there_uses_is_given_to_a_person_and_never_to_a_window_that_opens_by_itself() {
+        for (automatic, answer) in [(true, "appMirrorInUse\n"), (false, "ok\n")] {
+            let mirror = fake_mirror();
+            *mirror.in_use.lock().unwrap() = true;
+            *mirror.frames.lock().unwrap() = vec![2, 0, 0, 0, 0];
+            let (mut stream, serving) = device_stream(&mirror);
+            stream.write_all(&header_line(BUNDLE, MirrorSize::DEFAULT, automatic)).unwrap();
+            assert!(read_all(&mut stream).starts_with(answer.as_bytes()));
+            serving.join().unwrap();
+            assert_eq!(mirror.shared.all().is_empty(), automatic);
+        }
     }
 
     #[test]
@@ -873,7 +899,7 @@ mod tests {
             *mirror.hold.lock().unwrap() = true;
             *mirror.frames.lock().unwrap() = vec![9, 9];
             let (mut stream, serving) = device_stream(&mirror);
-            stream.write_all(&header_line(BUNDLE, MirrorSize::DEFAULT)).unwrap();
+            stream.write_all(&header_line(BUNDLE, MirrorSize::DEFAULT, false)).unwrap();
             let mut got = [0u8; 5];
             stream.read_exact(&mut got).unwrap();
             assert_eq!(&got, b"ok\n\x09\x09");
@@ -1183,7 +1209,7 @@ mod tests {
                 let find = |bundle: &str| admit(Some("/Applications/Terminal.app".into()), bundle == fake::TERMINAL, &slot, || shell);
                 serve(Duplex::new(theirs), &*shared, &find, &|bundle| heard.lock().unwrap().push(bundle.to_owned()));
             });
-            ours.write_all(&header_line(fake::TERMINAL, MirrorSize::DEFAULT)).unwrap();
+            ours.write_all(&header_line(fake::TERMINAL, MirrorSize::DEFAULT, false)).unwrap();
             assert_eq!(read_line(&mut &ours, 64).as_deref(), Some(answer.as_bytes()));
             drop(ours);
             serving.join().unwrap();

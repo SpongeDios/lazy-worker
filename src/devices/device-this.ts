@@ -17,6 +17,8 @@ const logOutcomes: Record<string, Message> = {
   ok: "remoteOutcomeOk", notPermitted: "remoteOutcomeNotPermitted", localOnly: "remoteOutcomeLocalOnly",
   notPaired: "remoteOutcomeNotPaired", badRequest: "remoteOutcomeBadRequest", failed: "remoteOutcomeFailed",
   stopped: "remoteOutcomeStopped", idle: "remoteOutcomeIdle", timedOut: "remoteOutcomeTimedOut", skipped: "remoteOutcomeSkipped",
+  // Why mutual control did not start.
+  pairBackClosed: "remoteOutcomeTimedOut", pairBackUnsupported: "remoteOutcomeOlder", pairingHostMismatch: "remoteOutcomeOther", pairingKnownHere: "remoteOutcomeOther", pairingKnownThere: "remoteOutcomeOther", sshUnreachable: "remoteOutcomeUnreachable",
 };
 /** What this part gives the others (the type is written out so the parts do not depend on each other's inferred types). */
 export type ThisApi = {

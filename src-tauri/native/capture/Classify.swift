@@ -1,8 +1,10 @@
+import CoreAudio
 import CoreGraphics
 import Foundation
+import IOKit.audio
 
-// Pure functions of the helper's screen mode: which window is a meeting, and which color marks the speaker. They use
-// only Foundation, so `tests/ClassifyTests.swift` runs them with `npm run test:capture`. A title is read here and
+// Pure functions of the helper's screen mode: which window is a meeting, and which color marks the speaker. They ask
+// the system nothing, so `tests/ClassifyTests.swift` runs them with `npm run test:capture`. A title is read here and
 // never sent, except the name of the meeting that `meetingName` takes out of a call window (the vault keeps it). Every pattern below is a first guess from what each program documents or shows; the ones that need the
 // device are listed in docs/design/meetings/build-log.md ("Teams, Meet and Zoom: device checks").
 
@@ -197,26 +199,67 @@ func onDisplay(frame: CGRect, onScreen: Bool, displays: [CGRect]) -> Bool {
 /// How a device is connected.
 enum Connection { case bluetooth, usb, builtIn, other }
 
+/// What a device says that it is, by the terminal type of its output streams.
+enum Declared { case headphones, speaker, nothing }
+
+/// Reads the terminal types, in the words of Core Audio or in the codes of USB (`IOAudioTypes.h`), which some drivers
+/// pass on as they are. A device that has a speaker too is a speaker.
+func declares(_ terminals: [UInt32]) -> Declared {
+    let speakers: Set<UInt32> = [
+        kAudioStreamTerminalTypeSpeaker, UInt32(OUTPUT_SPEAKER), UInt32(OUTPUT_DESKTOP_SPEAKER), UInt32(OUTPUT_ROOM_SPEAKER), UInt32(OUTPUT_COMMUNICATION_SPEAKER),
+        UInt32(BIDIRECTIONAL_SPEAKERPHONE_NO_ECHO_REDX), UInt32(BIDIRECTIONAL_ECHO_SUPPRESSING_SPEAKERPHONE), UInt32(BIDIRECTIONAL_ECHO_CANCELING_SPEAKERPHONE),
+    ]
+    let headphones: Set<UInt32> = [
+        kAudioStreamTerminalTypeHeadphones, kAudioStreamTerminalTypeHeadsetMicrophone, UInt32(OUTPUT_HEADPHONES), UInt32(BIDIRECTIONAL_HEADSET),
+    ]
+    if terminals.contains(where: speakers.contains) { return .speaker }
+    return terminals.contains(where: headphones.contains) ? .headphones : .nothing
+}
+
+/// The product lines that a whole room hears: speakerphones, portable and home speakers, and televisions. Each one is the
+/// start of a word of the name, in lower case and with a space for every other sign; a space at the end asks for the whole
+/// word. The makers of headphones are here by the line and never by the maker alone (Jabra Elite, Marshall Major, Sony WH).
+/// `ROOM_DEVICES` in `platform/meeting_audio.rs` holds the same words for Ubuntu, and its test compares both.
+let roomDevices = [
+    "jabra speak", "poly sync", "plantronics sync", "calisto", "powerconf", "emeet", "yealink cp", "yealink sp", "epos expand", "sennheiser sp ",
+    "boom ", "megaboom", "wonderboom", "hyperboom", "epicboom", "miniboom", "ue roll", "boombox", "partybox", "soundbar", "sound bar", "linkbuds speaker",
+    "jbl flip", "jbl charge", "jbl clip", "jbl go", "jbl xtreme", "jbl pulse", "jbl grip", "jbl bar", "jbl authentics",
+    "revolve", "soundtouch", "soundlink flex", "soundlink micro", "soundlink mini", "soundlink max", "soundlink plus", "soundlink home", "soundlink color",
+    "emberton", "willen ", "stanmore", "acton ", "woburn", "kilburn", "stockwell", "tufton", "middleton", "bromley",
+    "srs ", "ult field", "ult tower", "beosound", "beolit", "beolab", "beoplay a", "beoplay p", "beoplay m", "beoplay s",
+    "sonos roam", "sonos move", "sonos era", "sonos play", "sonos one", "sonos five", "homepod", "echo ", "nest mini", "nest audio", "nest hub", "google home",
+    "soundcore motion", "soundcore flare", "soundcore mini", "soundcore rave", "soundcore select", "soundcore 2 ", "soundcore 3 ",
+    "stormbox", "onyx studio", "aura studio", "edifier r1", "edifier r2", "edifier mr", "tv ",
+]
+
+/// Whether the name is one of `roomDevices`. "Acton's AirPods" is not: an apostrophe joins its word.
+func namesRoomDevice(_ name: String) -> Bool {
+    let joined = name.lowercased().filter { $0 != "'" && $0 != "\u{2019}" }
+    let words = " " + joined.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+    return roomDevices.contains { words.contains(" " + $0) }
+}
+
 private func says(_ name: String, _ words: [String]) -> Bool { words.contains { name.contains($0) } }
 
 /// Whether an output is headphones, from its name, its connection and what it says of itself. Few Bluetooth headphones have a
-/// name that says so (`WH-1000XM5`), so a Bluetooth output is headphones unless it looks like a speaker.
-func namesHeadphones(_ name: String, connection: Connection, says advertised: Bool) -> Bool {
-    let name = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let headphones = ["headphone", "headset", "earphone", "airpod", "earbud", "earpod", "buds"]
+/// name that says so (`WH-1000XM5`), so a Bluetooth output is headphones unless it says or looks like a speaker. The two
+/// mistakes do not cost the same: a room taken for headphones gives the words of others to the person, and headphones taken
+/// for a room only leave the voices to be measured. So a name that may be a room device answers no.
+func namesHeadphones(_ name: String, connection: Connection, says declared: Declared) -> Bool {
+    let advertised = declared == .headphones
+    let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let named = says(lower, ["headphone", "headset", "earphone", "airpod", "earbud", "earpod", "buds"])
+    // A speaker may say that it is headphones, and speakerphones do: a name that is surely of a room wins.
+    let room = namesRoomDevice(name) && (!named || lower.contains("linkbuds speaker"))
     switch connection {
     case .bluetooth:
-        // A speaker may say that it is headphones: a name that is surely a speaker wins.
-        let surely = name == "edifier r1280dbs"
-            || (says(name, ["speaker", "soundbar", "sound bar"]) && !says(name, headphones + ["speaker's", "speaker\u{2019}s"]))
-        let seems = says(name, [
-            "speaker", "soundbar", "sound bar", "soundlink", "boombox", "homepod", "sonos", "megaboom", "wonderboom", "jbl flip", "jbl charge",
-            "jbl clip", "jbl go", "jbl xtreme",
-        ])
-        return !surely && (advertised || !seems)
-    case .usb: return advertised || says(name, headphones)
-    case .builtIn: return advertised || name.contains("headphone")
-    case .other: return advertised
+        let speaker = lower.contains("speaker") && !says(lower, ["speaker's", "speaker\u{2019}s"])
+        if room || speaker && !named { return false }
+        return advertised || named || declared == .nothing && !says(lower, ["speaker", "soundlink", "sonos"])
+    // Many USB headsets say that they are a speaker, so there the name is asked too.
+    case .usb: return !room && (advertised || named)
+    case .builtIn: return advertised || lower.contains("headphone")
+    case .other: return advertised && !room
     }
 }
 

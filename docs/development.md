@@ -169,9 +169,9 @@ Devices lets one device control another over the system SSH server. [Devices](us
 
 ### Test on two devices
 
-1. On the Mac you want to control, open **Devices** and turn on remote access.
-2. On the device to control, select **Allow control**. On the other one, select **Connect a device** and enter the code.
-3. Select **Open** to open the remote window. Turn a tool on, open an application, and run an action.
+1. On the device to control, open **Devices**, select **Connect a device**, then **Let another control this one**. Turn on remote access there if it asks, and pick **Recommended** beside the code.
+2. On the other one, select **Connect a device**, choose the first one and enter the code.
+3. On the page of the device, select **Open its Lazy Worker** to open the remote window. Turn a tool on, open an application, and run an action.
 4. Check the **Log** tab on the controlled device.
 
 Use two devices. A device cannot pair with itself.

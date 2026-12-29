@@ -14,12 +14,19 @@ const PATH = '/com/rendis/lazyworker/Windows';
 const PROGRAM = '/usr/bin/lazy-worker';
 const INTERFACE = `<node><interface name="${NAME}">
   <method name="Take"><arg type="s" name="app" direction="in"/><arg type="s" name="screen" direction="in"/><arg type="b" name="any" direction="out"/></method>
+  <method name="InFront"><arg type="s" name="app" direction="in"/><arg type="b" name="focused" direction="out"/></method>
   <method name="Front"><arg type="b" name="focused" direction="out"/></method>
   <method name="GiveBack"/>
   <signal name="Any"><arg type="b" name="any"/></signal>
   <signal name="Focused"><arg type="b" name="focused"/></signal>
   <signal name="Dragged"/>
 </interface></node>`;
+
+/** Whether it is a window of the app, or one that another program opened for it, such as the one to choose a file. */
+function belongs(window, app) {
+    const parent = window.get_transient_for();
+    return parent ? belongs(parent, app) : Shell.WindowTracker.get_default().get_window_app(window)?.get_id() === app;
+}
 
 /** The windows of one app on the screen of one caller. */
 class Taken {
@@ -45,10 +52,8 @@ class Taken {
         for (const window of this.all()) this.move(window);
     }
 
-    /** A window of the app, or one that another program opened for it, such as the one to choose a file. */
     owns(window) {
-        const parent = window.get_transient_for();
-        return parent ? this.owns(parent) : Shell.WindowTracker.get_default().get_window_app(window)?.get_id() === this.app;
+        return belongs(window, this.app);
     }
 
     all() {
@@ -192,6 +197,11 @@ export default class LazyWorkerExtension extends Extension {
             this._taken.set(caller, {taken, watch});
             return new GLib.Variant('(b)', [taken.windows.size > 0]);
         });
+    }
+
+    InFrontAsync([app], invocation) {
+        const window = global.display.focus_window;
+        this._answer(invocation, () => new GLib.Variant('(b)', [window !== null && belongs(window, `${app}.desktop`)]));
     }
 
     FrontAsync(_, invocation) {

@@ -5,7 +5,7 @@
 //! device is never offered to a host that is not yet known to be the right one.
 
 use super::{
-    controlled::{Controlled, Store},
+    controlled::{Controlled, Share, Store},
     destination::Destination,
     identity::{self, DeviceId},
     discovery, known_hosts::{self, HostKey},
@@ -46,13 +46,14 @@ fn key_text(key: &HostKey) -> String {
 
 /// Runs the protocol over a reader and a writer. `connected` is the host key of the machine that
 /// the transport is really connected to. Nothing leaves this function before the target has
-/// proved that it holds that very key.
+/// proved that it holds that very key. `known` refuses an id (`same_device`), before the target saves anything.
 pub fn controller_session(
     reader: &mut impl BufRead,
     writer: &mut impl Write,
     code: &str,
     me: &Own,
     connected: &HostKey,
+    known: impl Fn(&str) -> Result<(), &'static str>,
 ) -> Result<Paired, &'static str> {
     if !pake::valid_code(code) {
         return Err("pairingCodeInvalid");
@@ -87,6 +88,7 @@ pub fn controller_session(
     if reply.device.id == controller.id {
         return Err("pairingSelf");
     }
+    known(&reply.device.id)?;
     let shared = spake.finish(&target_pake).map_err(|_| "badMessage")?;
     let keys = pake::derive(&shared);
     let hash = pake::transcript(
@@ -116,17 +118,18 @@ pub fn controller_session(
 }
 
 /// Refuses a device that says it is `id`, one that this device controls already, and that is found behind another host key
-/// (`key`), or that cannot be dialed when the known one can.
+/// (`key`), or that is dialed when the known one is not, or the other way around.
 pub(super) fn same_device(layout: &Layout, store: &Store, id: &str, key: Option<&HostKey>) -> Result<(), &'static str> {
-    if store.get(id).is_none_or(|known| known.held) {
-        return Ok(());
-    }
-    let pinned = known_hosts::pinned(layout, &DeviceId::parse(id)?)?;
-    (key.is_some() && pinned.as_ref() == key).then_some(()).ok_or("pairingHostMismatch")
+    let Some(known) = store.get(id) else { return Ok(()) };
+    let same = match key {
+        None => known.held,
+        Some(_) => !known.held && known_hosts::pinned(layout, &DeviceId::parse(id)?)?.as_ref() == key,
+    };
+    same.then_some(()).ok_or(pake::KNOWN_HERE)
 }
 
-/// Pins the host key under the id of the target and saves the device. A failure puts the pin
-/// back as it was, so nothing stays half done.
+/// Pins the host key under the id of the target and saves the device, one that is new here with `share`. A failure
+/// puts the pin back as it was, so nothing stays half done.
 pub(super) fn conclude(
     layout: &Layout,
     store: &Store,
@@ -134,6 +137,7 @@ pub(super) fn conclude(
     reached: Option<&str>,
     key: &HostKey,
     paired: &Paired,
+    share: Share,
 ) -> Result<Controlled, &'static str> {
     let id = DeviceId::parse(&paired.target.id)?;
     // The account that the target named is the one that the controller connects as.
@@ -141,6 +145,7 @@ pub(super) fn conclude(
     let mut device = Controlled::new(&id, &paired.target.name, paired.target.kind, &address, now())?;
     // The address that this pairing reached, when it was another one than the name.
     device.last_address = device.last_address.or(reached.map(str::to_owned));
+    device.share = share;
     let before = known_hosts::pinned(layout, &id)?;
     known_hosts::pin(layout, &id, key)?;
     if let Err(code) = store.insert(device.clone()) {
@@ -168,9 +173,9 @@ pub fn pair(
     }
     let me = own()?;
     let (paired, reached, key) = connect(layout, destination, RemoteCommand::Pair, |reader, writer, key| {
-        controller_session(reader, writer, code, &me, key)
+        controller_session(reader, writer, code, &me, key, |id| same_device(layout, store, id, Some(key)))
     })?;
-    conclude(layout, store, destination, reached.as_deref(), &key, &paired)
+    conclude(layout, store, destination, reached.as_deref(), &key, &paired, Share::default())
 }
 
 /// Runs the session `session` of a pairing on the device at `destination`, with the host key that it showed.
@@ -228,7 +233,7 @@ impl Dial for Dialer {
         let target = TargetInfo { id: controller.id.clone(), name: controller.name.clone(), kind: controller.kind };
         let reached = discovery::address_of(at.host());
         let paired = Paired { target, account: at.user().to_owned() };
-        conclude(&self.layout, &self.homes, at, reached.as_deref(), key, &paired).map(|_| ())
+        conclude(&self.layout, &self.homes, at, reached.as_deref(), key, &paired, Share::default()).map(|_| ())
     }
 
     fn forget(&self, controller: &str) {
@@ -488,7 +493,8 @@ mod tests {
             let mut writer = client.try_clone().unwrap();
             let mut reader = BufReader::new(client.try_clone().unwrap());
             let me = own(ID_A, "Laptop", Kind::Laptop, KEY);
-            let result = controller_session(&mut reader, &mut writer, code, &me, connected);
+            let known = |id: &str| same_device(&self.layout, &self.store, id, Some(connected));
+            let result = controller_session(&mut reader, &mut writer, code, &me, connected, known);
             // Close every handle of the controller's socket before waiting. A shutdown is not enough:
             // when the target hung up at once, the relay toward the controller may have shut its end
             // first, and then this shutdown fails, while macOS does not wake a read that is already
@@ -552,7 +558,7 @@ mod tests {
 
         // The controller saves the target and pins its host key under its id.
         let destination = Destination::new("me", "studio.local", Some(22)).unwrap();
-        let device = conclude(&rig.layout, &rig.store, &destination, None, &rig.host_key, &paired).unwrap();
+        let device = conclude(&rig.layout, &rig.store, &destination, None, &rig.host_key, &paired, Share::default()).unwrap();
         assert_eq!((device.id.as_str(), device.user.as_str()), (ID_B, "me"));
         assert_eq!(rig.store.get(ID_B).unwrap().host, "studio.local");
         assert_eq!(
@@ -591,15 +597,44 @@ mod tests {
         known.public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHKjGk2Wx4XBjjiB3D8MToO7hsZa2IGGUxDFhJHVv/Lo".into();
         rig.peers.insert(known.clone()).unwrap();
         let code = rig.open(true, true, true);
-        assert!(rig.plain(&code).is_err());
+        // Both sides say why, so the person knows which entry has to go.
+        assert_eq!(rig.plain(&code), Err(pake::KNOWN_THERE));
+        assert_eq!(rig.pairing.state().refused, Some(pake::KNOWN_HERE));
         assert_eq!(rig.peers.get(ID_A).unwrap().public_key, known.public_key);
         assert_eq!(rig.pairing.state().paired, None);
         // Once the person removes it here, it can pair again.
         rig.peers.remove(ID_A).unwrap();
         let code = rig.open(true, true, true);
         assert_eq!(rig.pairing.state().paired, None);
+        assert_eq!(rig.pairing.state().refused, None);
         rig.plain(&code).unwrap();
         assert_eq!(rig.pairing.state().paired.as_deref(), Some(ID_A));
+    }
+
+    #[test]
+    fn a_typed_code_never_replaces_the_pin_of_a_known_device_and_the_same_one_pairs_again_at_a_new_address() {
+        let rig = rig("pair-known");
+        let id = DeviceId::parse(ID_B).unwrap();
+        let known = crate::remote::controlled::testing::device(ID_B, "Studio");
+        rig.store.insert(known.clone()).unwrap();
+        let old = HostKey::new("ssh-ed25519", OTHER_HOST_KEY.split(' ').nth(1).unwrap()).unwrap();
+        known_hosts::pin(&rig.layout, &id, &old).unwrap();
+        let code = rig.open(true, false, false);
+        assert_eq!(rig.plain(&code), Err(pake::KNOWN_HERE));
+        assert_eq!((known_hosts::pinned(&rig.layout, &id), rig.store.get(ID_B)), (Ok(Some(old)), Some(known)));
+        // The other side saved nothing, and its code is still good.
+        assert!(rig.peers.list().is_empty() && rig.pairing.state().open);
+        assert_eq!(rig.pairing.state().attempts_left, crate::remote::pairing::ATTEMPTS);
+        // The same machine, behind its own key.
+        known_hosts::pin(&rig.layout, &id, &rig.host_key).unwrap();
+        let paired = rig.plain(&code).unwrap();
+        let moved = Destination::new("me", "192.168.1.31", None).unwrap();
+        conclude(&rig.layout, &rig.store, &moved, None, &rig.host_key, &paired, Share::default()).unwrap();
+        assert_eq!(rig.store.get(ID_B).unwrap().host, "192.168.1.31");
+        // One that keeps its own link here is never one that can be dialed.
+        rig.store.insert(Controlled::held(&id, "PC", Kind::Desktop, "pc.local", 1).unwrap()).unwrap();
+        assert_eq!(same_device(&rig.layout, &rig.store, ID_B, Some(&rig.host_key)), Err(pake::KNOWN_HERE));
+        assert_eq!(same_device(&rig.layout, &rig.store, ID_B, None), Ok(()));
     }
 
     #[test]
@@ -961,6 +996,7 @@ mod tests {
                 code,
                 &me,
                 &key,
+                |_| Ok(()),
             )
             .err()
         };
@@ -1013,13 +1049,13 @@ mod tests {
         };
         // A file that cannot be replaced makes the store fail.
         fs::create_dir(rig.layout.devices_file()).unwrap();
-        assert!(conclude(&rig.layout, &rig.store, &destination, None, &rig.host_key, &paired).is_err());
+        assert!(conclude(&rig.layout, &rig.store, &destination, None, &rig.host_key, &paired, Share::default()).is_err());
         assert_eq!(known_hosts::pinned(&rig.layout, &id), Ok(Some(old)));
         assert!(rig.store.list().is_empty());
         fs::remove_dir(rig.layout.devices_file()).unwrap();
         // The account that the target names, not the one typed, is saved.
         let typed = Destination::new("someone", "studio.local", Some(2222)).unwrap();
-        let device = conclude(&rig.layout, &rig.store, &typed, Some("192.168.1.30"), &rig.host_key, &paired).unwrap();
+        let device = conclude(&rig.layout, &rig.store, &typed, Some("192.168.1.30"), &rig.host_key, &paired, Share::default()).unwrap();
         assert_eq!((device.user.as_str(), device.port), ("me", 2222));
         // The name stays the address of the device, and the one that worked is kept beside it.
         assert_eq!((device.host.as_str(), device.last_address.as_deref()), ("studio.local", Some("192.168.1.30")));

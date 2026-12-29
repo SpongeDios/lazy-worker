@@ -518,8 +518,10 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
   }
 
   function submit(): void {
+    if (!input.value.trim()) return;
     const to = sendingSide(sides);
-    if (!to || !input.value.trim()) return;
+    // The text stays in the field, so nothing that the person wrote is lost.
+    if (!to) return showError("remoteChangeFailed");
     const text = input.value;
     const secret = secretToggle.getAttribute("aria-pressed") === "true";
     input.value = "";
@@ -599,8 +601,11 @@ export function mountMailbox({ translate, language, refreshIcons, onChange, open
     /** Opens the conversation with a device. `online` is nothing for a device that only controls this one. */
     open(next: MailboxWith, deviceName: string, deviceOnline: boolean | null, from?: HTMLElement): void {
       if (shownWith && shownWith.id !== next.id) setOpen(false);
-      shownWith = next;
       const asked = mailboxParties(next);
+      // A notice can outlive the mailbox it came by. With no side left there is no conversation: the page of the device says
+      // that its mailbox is off, and holds the switch.
+      if (!asked.length) return openRoute(`device:${next.id}`);
+      shownWith = next;
       parties = asked;
       name = deviceName;
       online = deviceOnline;

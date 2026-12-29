@@ -1,6 +1,7 @@
 import {
   type ClientRoute, type DeviceKind, type ProviderServerState, type ProxyApp, type SharedProviderServer,
 } from "../bridge/desktop";
+import { mayUseInternet } from "../bridge/desktop-types";
 import type { Message } from "../i18n/messages";
 import { flowText, setHidden } from "../ui/motion";
 import { iconButton, powerButton, tip } from "../ui/ui";
@@ -257,7 +258,7 @@ export function createRouteList(ctx: ProxyContext, app: ProxyApp) {
         if (previous.nextElementSibling !== root) previous.after(root);
         previous = root;
       }
-      // Control on that device lets this Mac use its Pass-through and its servers. Without it they show, dimmed.
+      // That device lets this Mac use its providers and its internet, each on its own. Without it they show, dimmed.
       const control = cached && cached !== "failed" ? cached.control : false;
       // The person there may keep turning them on and off to themselves. Then no power button shows here.
       const remotePower = cached && cached !== "failed" ? cached.remotePower !== false : false;
@@ -267,8 +268,9 @@ export function createRouteList(ctx: ProxyContext, app: ProxyApp) {
       {
         const known = cached !== undefined && cached !== "failed";
         const on = known && cached.passThrough;
+        const allowed = known && mayUseInternet(cached);
         const checked = selected === routeKey({ kind: "devicePlan", device: device.id });
-        const usable = online !== false && known && control;
+        const usable = online !== false && allowed;
         const pending = `${device.id} ${passThroughKey}`;
         // The check runs while the Pass-through there is on and usable here, and again after it was not.
         if (!usable || !on) dropTls(ctx, device.id);
@@ -278,11 +280,11 @@ export function createRouteList(ctx: ProxyContext, app: ProxyApp) {
         entry.plan.setTls(tls);
         entry.plan.update({
           title: t("routeChipPassThrough"),
-          hint: online === false ? t("routeOfflineShort") : !known ? t("routeChecking") : !control ? t("routeNeedsControlShort")
+          hint: online === false ? t("routeOfflineShort") : !known ? t("routeChecking") : !allowed ? t("routeNeedsControlShort")
             : on ? "" : offHint,
           checked,
           disabled: off || !usable || !on,
-          tip: off ? undefined : online === false ? t("deviceOfflineTip") : known && !control ? needsControl
+          tip: off ? undefined : online === false ? t("deviceOfflineTip") : known && !allowed ? needsControl
             : known && !on ? offThere("passThroughOffOn") : undefined,
           warning: checked && (!usable || !on || inspected),
           // The row stays a choice, and while it is the chosen one it says what that network does.

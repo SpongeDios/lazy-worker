@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 
 // Run: npm run test:capture. Window titles are fixtures; the real ones are device checks.
@@ -120,14 +121,44 @@ import Foundation
             ("Sonos Ace", true, true), ("Bose SoundLink Around-Ear", true, true), ("Speaker's AirPods", true, true), ("Speaker\u{2019}s WH-1000XM5", true, true),
         ]
         for (name, advertised, want) in bluetooth {
-            checkFlag(namesHeadphones(name, connection: .bluetooth, says: advertised), want, "Bluetooth \(name), says so: \(advertised)")
+            checkFlag(namesHeadphones(name, connection: .bluetooth, says: advertised ? .headphones : .nothing), want, "Bluetooth \(name), says so: \(advertised)")
         }
         let wired: [(String, Connection, Bool, Bool)] = [
             ("USB Headset", .usb, false, true), ("USB Audio Device", .usb, false, false), ("USB Audio Device", .usb, true, true), ("Jabra Speak 510", .usb, false, false),
             ("External Headphones", .builtIn, false, true), ("MacBook Pro Speakers", .builtIn, false, false), ("Headphones", .other, false, false), ("Studio Display", .other, false, false),
         ]
         for (name, connection, advertised, want) in wired {
-            checkFlag(namesHeadphones(name, connection: connection, says: advertised), want, "\(connection) \(name), says so: \(advertised)")
+            checkFlag(namesHeadphones(name, connection: connection, says: advertised ? .headphones : .nothing), want, "\(connection) \(name), says so: \(advertised)")
+        }
+        // A room device stays one even when it says that it is headphones, as speakerphones do over Bluetooth.
+        let rooms = [
+            "Jabra SPEAK 510", "Jabra Speak2 75", "Poly Sync 20", "Plantronics Calisto 3200", "Anker PowerConf S3", "eMeet Luna", "UE BOOM 2", "BOOM 3", "MEGABOOM 3",
+            "Bose Revolve+ SoundLink", "Bose SoundLink Flex", "EMBERTON II", "Marshall Willen", "ACTON III", "SRS-XB13", "JBL Flip 6", "JBL Go 3", "JBL PartyBox 110",
+            "Beosound A1", "Beolit 20", "Beoplay A1", "Echo Dot-4XK", "[TV] Samsung 7 Series", "LinkBuds Speaker", "Sonos Roam", "Soundcore 3", "HomePod mini",
+        ]
+        for name in rooms {
+            for declared in [Declared.headphones, .nothing, .speaker] {
+                checkFlag(namesHeadphones(name, connection: .bluetooth, says: declared), false, "Bluetooth \(name), declares \(declared)")
+            }
+            checkFlag(namesHeadphones(name, connection: .usb, says: .headphones), false, "USB \(name)")
+        }
+        let personal = [
+            "MAJOR IV", "Marshall Monitor II A.N.C.", "WH-1000XM5", "WF-1000XM4", "LinkBuds S", "ULT WEAR", "Jabra Elite 85t", "Jabra Evolve2 65", "JBL Tune 760NC", "JBL Live Pro 2",
+            "JBL Quantum 800", "Beoplay H95", "Beoplay EX", "Bose QC Ultra", "Poly Voyager Focus 2", "Soundcore Life Q30", "Soundcore Liberty 4", "EDIFIER W820NB", "Sennheiser Sport True Wireless",
+            "Momentum 4", "Echo Buds", "Acton\u{2019}s WH-1000XM5", "Galaxy Buds2 Pro", "Beats Studio Pro",
+        ]
+        for name in personal {
+            checkFlag(namesHeadphones(name, connection: .bluetooth, says: .headphones), true, "Bluetooth \(name), says so")
+            checkFlag(namesHeadphones(name, connection: .bluetooth, says: .nothing), true, "Bluetooth \(name)")
+        }
+        checkFlag(namesHeadphones("Bluetooth Audio", connection: .bluetooth, says: .speaker), false, "Bluetooth that says it is a speaker")
+        checkFlag(namesHeadphones("USB Headset", connection: .usb, says: .speaker), true, "a USB headset that says it is a speaker")
+        let terminals: [([UInt32], Declared)] = [
+            ([kAudioStreamTerminalTypeHeadphones], .headphones), ([0x0302], .headphones), ([0x0402], .headphones), ([], .nothing), ([0], .nothing), ([kAudioStreamTerminalTypeHDMI], .nothing),
+            ([kAudioStreamTerminalTypeSpeaker], .speaker), ([0x0301], .speaker), ([0x0304], .speaker), ([0x0405], .speaker), ([kAudioStreamTerminalTypeHeadphones, 0x0304], .speaker),
+        ]
+        for (streams, want) in terminals {
+            checkFlag(declares(streams) == want, true, "terminal types \(streams)")
         }
         checkFlag(playsOnlyToHeadphones(playing: [], standard: true), true, "nothing plays: the default output answers")
         checkFlag(playsOnlyToHeadphones(playing: [], standard: false), false, "nothing plays, and the default is a speaker")

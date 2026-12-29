@@ -1,5 +1,5 @@
 use super::Calls;
-use crate::platform::{self, Code, MirrorPermission, MirrorProcess, MirrorSession, MirrorSize, MirrorStatus, MIRROR_NOT_ALLOWED};
+use crate::platform::{self, Code, MirrorPermission, MirrorProcess, MirrorSession, MirrorSize, MirrorStatus, MIRROR_IN_USE, MIRROR_NOT_ALLOWED};
 use std::{
     io::{self, Read, Write},
     sync::{
@@ -22,6 +22,8 @@ pub struct AppMirror {
     pub hold: Mutex<bool>,
     /// A refusal that `share` gives before it starts anything.
     pub refusal: Mutex<Option<Code>>,
+    /// The person at the device uses the application now.
+    pub in_use: Mutex<bool>,
     pub shared: Calls<(String, MirrorSize)>,
     pub shown: Calls<String>,
     pub requested: Calls<MirrorPermission>,
@@ -38,6 +40,7 @@ impl Default for AppMirror {
             exit: Mutex::new(Ok(())),
             hold: Mutex::new(false),
             refusal: Mutex::new(None),
+            in_use: Mutex::new(false),
             shared: Calls::default(),
             shown: Calls::default(),
             requested: Calls::default(),
@@ -120,9 +123,12 @@ impl platform::AppMirror for AppMirror {
         self.status()
     }
 
-    fn share(&self, bundle_id: &str, _: &std::path::Path, size: MirrorSize) -> Result<MirrorSession, Code> {
+    fn share(&self, bundle_id: &str, _: &std::path::Path, size: MirrorSize, automatic: bool) -> Result<MirrorSession, Code> {
         if let Some(code) = *self.refusal.lock().unwrap() {
             return Err(code);
+        }
+        if automatic && *self.in_use.lock().unwrap() {
+            return Err(MIRROR_IN_USE);
         }
         if !self.status().ready() {
             return Err(MIRROR_NOT_ALLOWED);

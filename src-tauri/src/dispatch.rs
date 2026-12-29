@@ -35,6 +35,7 @@ mod whiteboard_ops;
 
 pub(crate) use launch::{quick_start_through_devices, restore_place};
 pub(crate) use app_guard::AppGuard;
+pub(crate) use device_ops::access_lost;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

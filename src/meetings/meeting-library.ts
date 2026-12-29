@@ -5,6 +5,7 @@ import {
 import { collapse, fill, h, icon, labels, mountDisclosure, setAttribute, setCollapse, setText } from "../ui/dom";
 import { formatBytes } from "../bridge/files";
 import { clearMeetingFavorites, isMeetingFavorite, meetingGeneration, onMeetingFavoritesChanged, syncMeetingFavorites, toggleMeetingFavorite } from "../bridge/meeting-favorites";
+import type { DocumentDrafts } from "./document-drafts";
 import { mountMeetingDocument, type MeetingDocumentTab } from "./meeting-document";
 import { messages, type Language, type Message } from "../i18n/messages";
 import { formatHourMinute, formatMeetingLength, formatRecent, formatShortDay } from "../ui/time";
@@ -49,6 +50,8 @@ type Host = {
   vaultChanged?(): void;
   /** The live view of the meeting that runs (`meeting-view.ts`). */
   live: { root: HTMLElement; show(on: boolean): Promise<void>; releaseNotes(): Promise<void>; retranslate(): void };
+  /** The edits of a document that wait while the vault is locked. */
+  drafts: DocumentDrafts;
   /** Starts a recording: the action of the empty library. */
   record(): void;
 };
@@ -157,6 +160,7 @@ export function mountLibrary(host: Host) {
       await run();
       // Before any meeting shows, so none opens without the notes that waited for the unlock.
       await host.live.releaseNotes();
+      await host.drafts.release();
       lock = null;
       await reload();
       host.vaultChanged?.();
@@ -217,22 +221,37 @@ export function mountLibrary(host: Host) {
     store(STORE.sort, sort);
     drawColumn();
   });
+  /**
+   * Locks for the person who pressed the button, here or in Settings. The vault says whether it is open: `lock` is only what
+   * this page showed last, and an unlock from Settings does not reach it while the page is hidden.
+   */
   async function lockVault(discardDrafts = false): Promise<void> {
-    if (host.remote || root.inert || lock !== null) return;
+    if (host.remote || root.inert) return;
     root.inert = true;
     try {
+      const { vault } = await desktop.getMeetingsState();
+      if (vault.locked) {
+        // It locked by itself since the button showed: the page and the settings catch up.
+        await showLocked(false);
+        return;
+      }
+      const epoch = vaultEpoch;
       if (!await doc.canLeave()) return;
       await taskOps.flushWrites();
-      if (lock !== null || (!discardDrafts && host.beforeLock && !await host.beforeLock())) return;
-      if (lock !== null) return;
+      if (epoch !== vaultEpoch || (!discardDrafts && host.beforeLock && !await host.beforeLock())) return;
+      // It locked by itself during these saves: what was not saved waits, so nothing may discard it.
+      if (epoch !== vaultEpoch) return;
       await desktop.lockMeetings();
-      lock = "locked";
-      await forget(true);
-      render();
-      host.vaultChanged?.();
+      await showLocked(true);
     } finally {
       root.inert = false;
     }
+  }
+  async function showLocked(byPerson: boolean): Promise<void> {
+    lock = "locked";
+    await forget(byPerson);
+    render();
+    host.vaultChanged?.();
   }
   lockNow.addEventListener("click", () => void lockVault().catch(host.fail));
 
@@ -837,7 +856,7 @@ export function mountLibrary(host: Host) {
   const doc = mountMeetingDocument({
     manage: from => void manage.open(from),
     translate: t, language: host.language, refreshIcons: host.refreshIcons, fail: reportFailure, remote: host.remote,
-    folders: () => data.folders, settings: host.settings, summaries: host.summaries,
+    folders: () => data.folders, settings: host.settings, summaries: host.summaries, drafts: host.drafts,
     // The names that tasks of any meeting already have as owners: the directory of people for the owner picker.
     owners: () => [...new Set(data.meetings.flatMap(item => item.tasks.flatMap(task => (task.owner?.trim() ? [task.owner.trim()] : []))))],
     back: () => go(cameFrom.kind === "meeting" ? { kind: "dashboard" } : cameFrom, () => {

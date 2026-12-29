@@ -95,6 +95,20 @@ fn headphones_count_when_the_device_or_its_name_says_so() {
 }
 
 #[test]
+fn a_speakerphone_that_says_it_is_a_headset_is_not_headphones() {
+    for (name, factor, want) in [
+        ("Jabra SPEAK 510", "headset", false), ("Poly Sync 20", "headphone", false), ("Car Kit", "hands-free", false),
+        ("Jabra Evolve2 65", "headset", true), ("WH-1000XM5", "headphone", true), ("WH-1000XM5", "", false),
+    ] {
+        let mut graph = desktop();
+        graph.apply(Change::Removed(12));
+        node(&mut graph, 13, true, "Audio/Sink", &[("node.name", "blue"), ("node.description", name), ("device.form-factor", factor)]);
+        graph.apply(Change::Default("default.audio.sink".into(), Some("blue".into())));
+        assert_eq!((graph.route().headphones, graph.route().personal_microphone), (want, want), "{name} ({factor})");
+    }
+}
+
+#[test]
 fn the_microphone_is_personal_while_only_headphones_play() {
     let mut graph = desktop();
     assert!(!graph.route().personal_microphone, "the speakers play");

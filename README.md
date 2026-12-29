@@ -135,7 +135,7 @@ Keep using your AI coding tools cleanly across work and personal Macs without du
 
 - Works by intent: **Open my apps** launches AI tools through the connection you choose; **Share** shares this Mac's connection and provider servers.
 - Runs **Shared internet**, a built-in HTTP/HTTPS forward proxy bound to `127.0.0.1` with no extra software required.
-- Serves only paired devices whose access level permits Shared internet, carried over SSH, reaching public internet ports 443 and 80 only (never the host device or its local network).
+- Serves only the paired devices that you let use your internet, carried over SSH, reaching public internet ports 443 and 80 only (never the host device or its local network).
 - Shows active device count and live requests (last 200 kept in memory, cleared on stop).
 - Adds provider servers (such as Kimi or OpenRouter) from a searchable list, storing API keys in the macOS Keychain.
 - Host decides whether permitted paired devices can remotely toggle its Shared internet and provider servers.

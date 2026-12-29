@@ -497,15 +497,29 @@ impl Peers {
                 .iter_mut()
                 .find(|peer| peer.id == id)
                 .ok_or("notPaired")?;
-            let level = level.normalized();
-            let custom = match &level {
-                Level::Custom { capabilities } => Some(capabilities.clone()),
-                _ => peer.permissions.custom.clone(),
-            };
-            let screen = level.allows(Capability::Screen);
-            let next = PeerPermissions { level, screen, shell: false, custom };
+            let next = Self::at_level(&peer.permissions, level);
             Ok(std::mem::replace(&mut peer.permissions, next))
         })
+    }
+
+    fn at_level(before: &PeerPermissions, level: Level) -> PeerPermissions {
+        let level = level.normalized();
+        let custom = match &level {
+            Level::Custom { capabilities } => Some(capabilities.clone()),
+            _ => before.custom.clone(),
+        };
+        PeerPermissions { screen: level.allows(Capability::Screen), level, shell: false, custom }
+    }
+
+    /// Takes a peer down to `level`, which holds here at once also when the file cannot be written. The next change
+    /// writes it.
+    pub fn narrow(&self, id: &str, level: Level) {
+        let mut state = self.lock();
+        let Some(peer) = state.data.peers.iter_mut().find(|peer| peer.id == id) else { return };
+        peer.permissions = Self::at_level(&peer.permissions, level);
+        if let Ok(bytes) = state.data.to_bytes() {
+            let _ = write_atomic(&self.path, &bytes);
+        }
     }
 
     pub fn remove(&self, id: &str) -> Result<Option<Peer>, &'static str> {

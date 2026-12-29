@@ -237,10 +237,9 @@ func outputIsHeadphones() -> Bool {
 /// Whether an output device is headphones, for `personalMicrophone`.
 func isHeadphones(_ device: AudioObjectID) -> Bool {
     guard device != kAudioObjectUnknown else { return false }
-    // What the device says of itself: the terminal type of its streams, in the words of Core Audio or of USB.
-    let types: Set<UInt32> = [kAudioStreamTerminalTypeHeadphones, kAudioStreamTerminalTypeHeadsetMicrophone, 0x0302, 0x0304]
-    let says = objects(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
-        .contains { types.contains(property($0, kAudioStreamPropertyTerminalType, UInt32(0))) }
+    // What the device says of itself. Core Audio answers this with no permission, for Bluetooth too.
+    let declared = declares(objects(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
+        .map { property($0, kAudioStreamPropertyTerminalType, UInt32(0)) })
     let jack = builtIn(device) && property(device, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput, UInt32(0)) == 0x6864_706E  // 'hdpn'
     let connection: Connection
     switch transport(device) {
@@ -249,15 +248,17 @@ func isHeadphones(_ device: AudioObjectID) -> Bool {
     case kAudioDeviceTransportTypeBuiltIn: connection = .builtIn
     default: connection = .other
     }
-    return namesHeadphones(stringProperty(device, kAudioObjectPropertyName) ?? "", connection: connection, says: says || jack)
+    return namesHeadphones(stringProperty(device, kAudioObjectPropertyName) ?? "", connection: connection, says: jack ? .headphones : declared)
 }
 
 /// Whether the microphone hears only the person at this Mac: every device that plays now is headphones, or the default
 /// output is when nothing plays. It decides who speaks, and never the echo (`outputIsHeadphones`), which needs a surer
-/// answer: here a Bluetooth output counts as headphones unless it looks like a speaker.
+/// answer: here a Bluetooth output counts as headphones unless it says or looks like a speaker.
 func microphoneIsPersonal() -> Bool {
     let own = Set([getpid(), getppid()])
-    // A program that plays through a private device of its own (the voice processing of the system) is not in the list.
+    // A program that plays through a private device of its own (the voice processing of the system) is not in the list, and
+    // Core Audio does not say where that device ends up. The default output answers for it: a call program told to play in
+    // another device through one of these is read wrong. To answer no would turn this off for ordinary calls with headphones.
     let devices = Set(objects(system, kAudioHardwarePropertyDevices))
     let playing = Set(audioProcesses().filter { $0.output && !own.contains($0.pid) }
         .flatMap { objects($0.id, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput) })

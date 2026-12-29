@@ -93,17 +93,8 @@ extension HostSession {
         event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: id)
     }
 
-    /// Whether the shared app is in front now. Accessibility answers for this instant; the workspace's own value is
-    /// only as new as the last turn of the main run loop.
-    func inFront() -> Bool {
-        var focused: CFTypeRef?
-        if AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute as CFString, &focused) == .success,
-           let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() {
-            var owner: pid_t = 0
-            if AXUIElementGetPid(focused as! AXUIElement, &owner) == .success { return owner == pid }
-        }
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-    }
+    /// Whether the shared app is in front now.
+    func inFront() -> Bool { isInFront(pid) }
 
     /// Real keys go to the app in front, and a right click does not bring an app to the front. A helper in the
     /// background may not activate another app, so Accessibility puts it in front. Answers whether it is in front.
@@ -166,10 +157,11 @@ extension HostSession {
                 postHID(CGEvent(mouseEventSource: source, mouseType: kind, mouseCursorPosition: here, mouseButton: [.left, .right, .center][button]))
             }
         }
+        LastPosted.keep()
         note("ending: \(keys.count) keys and \(buttons.count) buttons let go")
     }
 
-    /// The person here uses this device: they get the window back where they had it, with every other window of the
+    /// The person here uses this device, or the mirror ends: they get the window back where they had it, with every other window of the
     /// application that is on the mirror's display, which nobody sees, and the pointer when the viewer left it there.
     /// It runs again while the mirror waits (`ticker`), and does nothing once all of it is back.
     func giveBack() {

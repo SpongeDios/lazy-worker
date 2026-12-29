@@ -17,6 +17,7 @@ import { engineNoticeClosed, mountBanner } from "./meeting-banner";
 import { mountStatus, needs, setSlot } from "./meeting-readiness";
 import { repeatWhile, roleFlag, roleProblem, withoutModel, workingRoles } from "./meeting-roles";
 import { concealCopies } from "./meeting-copy";
+import { createDocumentDrafts } from "./document-drafts";
 import { mountLibrary } from "./meeting-library";
 import { mountLiveView } from "./meeting-view";
 import { durations, enterNode, fadeText, fadeThrough, hideNow, only, setHidden, spotlight } from "../ui/motion";
@@ -1028,9 +1029,14 @@ export function mountMeetings(host: Host) {
     },
     headline: words => { liveWords = words; drawHeader(); },
   });
+  const draftWords = { title: "docTitle", folder: "docFolder", kind: "docKind", people: "docPeople", tags: "docTags", tasks: "libTasks", notes: "docNotes", summaryDoc: "docSummary" } as const;
+  const drafts = createDocumentDrafts({
+    read: id => desktop.getMeeting(id), write: (id, change) => desktop.updateMeeting(id, change),
+    label: field => t(draftWords[field]), changed: () => pages.drawRecovery(), fail: error => host.fail(error),
+  });
   const library = mountLibrary({
     translate: t, language: host.language, refreshIcons: host.refreshIcons, fail: error => host.fail(error), remote: host.remote,
-    settings: () => settings, change, live, record: () => record.click(),
+    settings: () => settings, change, live, drafts, record: () => record.click(),
     beforeLock: () => pages.prepareNotesForLock(), onLocked: byPerson => pages.clearPrivatePages(byPerson),
     vaultChanged: () => void api.refresh().catch(() => {}),
     summaries: host.remote ? undefined : { chosen: () => !state || summariesChosen(settings), choose: from => jobs.open(from, "summary") },
@@ -1066,6 +1072,7 @@ export function mountMeetings(host: Host) {
     translate: t,
     bind,
     live,
+    drafts,
     fail: host.fail,
     language: () => host.language(),
     refreshIcons: host.refreshIcons,
@@ -1597,7 +1604,7 @@ export function mountMeetings(host: Host) {
           if (current.vault.locked) {
             pages.clearPrivatePages();
             knownVoices.close();
-          } else void live.releaseNotes();
+          } else void live.releaseNotes().then(() => drafts.release());
           return current;
         }),
         desktop.listMeetingVoices().catch(() => []),

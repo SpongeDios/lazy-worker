@@ -1,6 +1,6 @@
 //! The programs behind mirrors, which the adapters of each system start: how they are started, asked to end and logged.
 
-use crate::platform::{Code, MirrorEnd, MirrorProcess, MirrorSession, MIRROR_FAILED, MIRROR_NOT_ALLOWED, MIRROR_UNSUPPORTED};
+use crate::platform::{Code, MirrorEnd, MirrorProcess, MirrorSession, MIRROR_FAILED, MIRROR_IN_USE, MIRROR_LOCKED, MIRROR_NOT_ALLOWED, MIRROR_UNSUPPORTED};
 use std::{
     path::{Path, PathBuf},
     process::{Child, Stdio},
@@ -11,19 +11,20 @@ use std::{
 pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_UNSUPPORTED: i32 = 3;
 pub const EXIT_NOT_ALLOWED: i32 = 4;
+pub const EXIT_LOCKED: i32 = 5;
+pub const EXIT_IN_USE: i32 = 6;
 /// How a viewer ended (`MirrorEnd`; `Exit` in `native/mirror/Support.swift`). 0 is a lost connection.
 pub const EXIT_CLOSED: i32 = 10;
 /// The system shuts down: only the viewer of the Mac hears it.
-#[cfg(test)]
 const EXIT_SYSTEM: i32 = 11;
 pub const EXIT_GONE: i32 = 12;
 
 fn end_kind(code: Option<i32>) -> MirrorEnd {
     match code {
-        Some(0) => MirrorEnd::Lost,
         Some(EXIT_CLOSED) => MirrorEnd::Closed,
         Some(EXIT_GONE) => MirrorEnd::Gone,
-        _ => MirrorEnd::Other,
+        Some(EXIT_SYSTEM) => MirrorEnd::System,
+        _ => MirrorEnd::Lost,
     }
 }
 
@@ -33,6 +34,8 @@ fn reason(code: Option<i32>) -> Result<(), Code> {
         Some(0) => Ok(()),
         Some(EXIT_UNSUPPORTED) => Err(MIRROR_UNSUPPORTED),
         Some(EXIT_NOT_ALLOWED) => Err(MIRROR_NOT_ALLOWED),
+        Some(EXIT_LOCKED) => Err(MIRROR_LOCKED),
+        Some(EXIT_IN_USE) => Err(MIRROR_IN_USE),
         _ => Err(MIRROR_FAILED),
     }
 }
@@ -245,7 +248,7 @@ pub fn start(role: &'static str, executable: PathBuf, arguments: &[&str], shim: 
         cleanup(shim);
         return Err(MIRROR_FAILED);
     };
-    Ok(MirrorSession { input: Box::new(input), output: Box::new(output), process: Box::new(Running { child, role, exit: None, ended: MirrorEnd::Other, shim }) })
+    Ok(MirrorSession { input: Box::new(input), output: Box::new(output), process: Box::new(Running { child, role, exit: None, ended: MirrorEnd::Lost, shim }) })
 }
 
 #[cfg(test)]
@@ -257,17 +260,20 @@ mod tests {
         assert_eq!(reason(Some(0)), Ok(()));
         assert_eq!(reason(Some(EXIT_UNSUPPORTED)), Err(MIRROR_UNSUPPORTED));
         assert_eq!(reason(Some(EXIT_NOT_ALLOWED)), Err(MIRROR_NOT_ALLOWED));
+        assert_eq!(reason(Some(EXIT_LOCKED)), Err(MIRROR_LOCKED));
+        assert_eq!(reason(Some(EXIT_IN_USE)), Err(MIRROR_IN_USE));
         assert_eq!(reason(Some(1)), Err(MIRROR_FAILED));
         assert_eq!(reason(None), Err(MIRROR_FAILED));
     }
 
     #[test]
     fn an_exit_code_says_whether_the_window_opens_again() {
-        assert_eq!(end_kind(Some(0)), MirrorEnd::Lost);
         assert_eq!(end_kind(Some(EXIT_CLOSED)), MirrorEnd::Closed);
         assert_eq!(end_kind(Some(EXIT_GONE)), MirrorEnd::Gone);
-        for other in [Some(EXIT_SYSTEM), Some(EXIT_FAILED), None] {
-            assert_eq!(end_kind(other), MirrorEnd::Other);
+        assert_eq!(end_kind(Some(EXIT_SYSTEM)), MirrorEnd::System);
+        // A window that failed or was killed was closed by nobody either.
+        for lost in [Some(0), Some(EXIT_FAILED), None] {
+            assert_eq!(end_kind(lost), MirrorEnd::Lost);
         }
     }
 

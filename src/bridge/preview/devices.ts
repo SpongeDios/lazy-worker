@@ -12,7 +12,7 @@ import { system } from "../system";
 import { PROTOCOL, type Session, refusal } from "../remote";
 import { type ToolId } from "../tools";
 import { previewQuery, previewVersion } from "./base";
-import { previewGate, previewHeldFacts, previewHeldId, previewPermissions, previewStates, remoteId } from "./gate";
+import { previewGate, previewGoneId, previewHeldFacts, previewHeldId, previewPermissions, previewStates, remoteId } from "./gate";
 import { loadPreviewPreferences } from "./preferences";
 import { previewSystem } from "./facts";
 import { copyText } from "./system";
@@ -152,6 +152,11 @@ function sampleControllers(now: number): Controller[] {
       id: "new", name: "Mac mini", kind: "desktop", lastAccess: null, connected: false,
       permissions: { level: { kind: "paired" }, screen: false, mailbox: true, shell: false, files: false }, shell: null, files: null,
     },
+    // `?mailbox-gone` is a device that left a message here before its mailbox was turned off.
+    ...(previewQuery.has("mailbox-gone") ? [{
+      id: previewGoneId, name: "Mac mini de la sala", kind: "desktop" as const, lastAccess: now - 7200, connected: false,
+      permissions: { level: { kind: "custom" as const, capabilities: ["awake" as const] }, screen: false, mailbox: false, shell: false, files: false }, shell: null, files: null,
+    }] : []),
   ];
 }
 
@@ -639,18 +644,25 @@ export async function pairDevice(user: string, host: string, port: number | null
     tools: [], apps: { pinned: [] }, share: {}, shareChannels: 0, shareServices: 0,
   };
   previewDeviceAdditions.push(device);
+  // `?mutual=known` was paired here before the other way, with Messages only.
+  if (previewQuery.get("mutual") === "known") previewControllerList().push({
+    id: device.id, name: device.name, kind: device.kind, lastAccess: null, connected: false,
+    permissions: { level: { kind: "paired" }, screen: false, mailbox: true, shell: false, files: false }, shell: null, files: null,
+  });
   return device;
 }
 
-/** `?mutual=old|late|fails`: why mutual control cannot be turned on after a pairing. */
+/** `?mutual=old|late|fails`: why mutual control cannot be turned on after a pairing. `?mutual=known` works. */
 export async function pairBack(id: string, level: AccessLevel): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, 1200));
   const failure = previewQuery.get("mutual");
   if (failure === "old") throw "pairBackUnsupported";
   if (failure === "late") throw "pairBackClosed";
-  if (failure) throw "sshUnreachable";
+  if (failure && failure !== "known") throw "sshUnreachable";
   const device = previewDevices().devices.find(item => item.id === id);
   if (!device) throw "notPaired";
+  // One that is paired here already only gets the level, like `pair_back` in the app.
+  if (previewControllerList().some(item => item.id === id)) return setPeerPermissions(id, { level });
   previewControllers = [...previewControllerList(), {
     id, name: device.name, kind: device.kind, lastAccess: Math.floor(Date.now() / 1000), connected: true,
     permissions: { level, screen: levelAllows(level, "screen"), shell: false, files: false, mailbox: levelAllows(level, "mailbox") }, shell: null, files: null,

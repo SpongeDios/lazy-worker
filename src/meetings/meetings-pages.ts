@@ -11,6 +11,7 @@ import { mountLiveOrganize } from "./meeting-live-organize";
 import { later, stepOf } from "./summary-steps";
 import { failureKey } from "./summary-words";
 import { mountSteps } from "./summary-steps-view";
+import type { DocumentDrafts } from "./document-drafts";
 import type { mountLiveView } from "./meeting-view";
 
 type Live = ReturnType<typeof mountLiveView>;
@@ -25,6 +26,8 @@ export type MeetingPagesHost = {
   translate(key: Message): string;
   bind: Bind;
   live: Live;
+  /** The edits of a document that wait while the vault is locked. */
+  drafts: DocumentDrafts;
   fail(error: unknown): void;
   language(): Language;
   refreshIcons(): void;
@@ -38,7 +41,7 @@ export type MeetingPagesHost = {
 
 /** Post-recording finish screen, encrypted notes-only scratchpad, and unsaved-notes recovery page. */
 export function mountMeetingPages(host: MeetingPagesHost) {
-  const { translate: t, bind, live } = host;
+  const { translate: t, bind, live, drafts } = host;
 
   const finishHeading = bind(h("h2", { class: "meeting-page-title", tabindex: "-1" }), "meetingFinishTitle");
   const finishName = h("h3");
@@ -206,7 +209,10 @@ export function mountMeetingPages(host: MeetingPagesHost) {
   });
   notesInput.addEventListener("blur", () => void saveScratch());
 
-  let recoveryId: string | undefined;
+  /** What was not saved: the notes of a recording, by the id of its meeting, and the edits of a document, each by a key of its own. */
+  const unsaved = () => [...live.noteDrafts().map(draft => ({ ...draft, key: draft.id, edits: false })), ...drafts.list().map(draft => ({ ...draft, edits: true }))];
+  const chosen = () => unsaved().find(draft => draft.key === recoveryKey);
+  let recoveryKey: string | undefined;
   let recoveryWriting: string | undefined;
   const recoveryHeading = bind(h("h2", { class: "meeting-page-title", tabindex: "-1" }), "meetingNotesRecover");
   const recoveryStatus = h("p", { class: "setting-note", role: "status" });
@@ -214,7 +220,8 @@ export function mountMeetingPages(host: MeetingPagesHost) {
   const recoveryText = bind(h("textarea", { class: "meeting-notes-only", rows: "8", readonly: true }), "liveNotes", "aria-label");
   const recoveryRetry = actionButton({ label: bind(h("span"), "liveRetry"), tone: "primary" });
   const recoveryCopy = actionButton({ label: bind(h("span"), "copy") });
-  const recoveryOpen = actionButton({ label: bind(h("span"), "meetingFinishNotesAction") });
+  const recoveryOpenLabel = bind(h("span"), "meetingFinishNotesAction");
+  const recoveryOpen = actionButton({ label: recoveryOpenLabel });
   const recoveryBack = actionButton({ label: bind(h("span"), "meetingsSettingsBack"), onClick: () => host.showLibrary() });
   const discard = actionButton({ label: bind(h("span"), "meetingNotesLockAnyway"), tone: "danger", onClick: () => {
     void host.lockNow(true).catch(host.fail);
@@ -227,27 +234,33 @@ export function mountMeetingPages(host: MeetingPagesHost) {
     h("div", { class: "meeting-paper meeting-finish" }, recoveryHeading, recoveryStatus, recoveryChoice, recoveryText,
       h("div", { class: "meeting-paper-actions" }, recoveryBack, recoveryOpen, recoveryCopy, recoveryRetry), lockWarning.root));
   const recoverNotes = actionButton({ label: bind(h("span"), "meetingNotesRecover"), onClick: () => openRecovery() });
-  const recoveryNotice = collapse(notice({ icon: "triangle-alert", text: bind(h("span"), "meetingNotesUnsaved"), action: recoverNotes }));
+  const recoveryWords = bind(h("span"), "meetingNotesUnsaved");
+  const recoveryNotice = collapse(notice({ icon: "triangle-alert", text: recoveryWords, action: recoverNotes }));
+
+  const textOf = (draft: ReturnType<typeof unsaved>[number]) => draft.edits ? drafts.text(draft.key) : live.noteDraft(draft.id);
 
   function drawRecovery(): void {
-    const pending = live.noteDrafts();
-    const selected = pending.find(draft => draft.id === recoveryId);
+    const pending = unsaved();
+    const selected = chosen();
     recoveryNotice.set(pending.length > 0);
-    recoveryChoice.replaceChildren(...pending.map(draft => h("option", { value: draft.id }, draft.label)));
-    recoveryChoice.value = selected?.id ?? "";
+    bind(recoveryWords, pending.some(draft => !draft.edits) ? "meetingNotesUnsaved" : "meetingEditsUnsaved");
+    recoveryChoice.replaceChildren(...pending.map(draft => h("option", { value: draft.key }, draft.label)));
+    recoveryChoice.value = selected?.key ?? "";
     setHidden(recoveryChoice, pending.length < 2);
-    recoveryText.value = selected ? live.noteDraft(selected.id) ?? "" : "";
-    setText(recoveryStatus, selected ? t(selected.error === "conflict" ? "meetingNotesConflict" : "meetingNotesUnsaved") : "");
-    const writing = !!selected && recoveryWriting === selected.id;
+    recoveryText.value = selected ? textOf(selected) ?? "" : "";
+    setText(recoveryStatus, selected ? t(selected.edits ? selected.error === "conflict" ? "meetingEditsConflict" : "meetingEditsUnsaved"
+      : selected.error === "conflict" ? "meetingNotesConflict" : "meetingNotesUnsaved") : "");
+    bind(recoveryOpenLabel, selected?.edits ? "meetingFinishOpen" : "meetingFinishNotesAction");
+    const writing = !!selected && recoveryWriting === selected.key;
     recoveryRetry.disabled = !selected || writing;
     recoveryCopy.disabled = !selected;
     recoveryOpen.disabled = !selected || writing;
   }
 
   function openRecovery(id?: string): void {
-    const pending = live.noteDrafts();
-    recoveryId = pending.find(draft => draft.id === id)?.id ?? pending[0]?.id;
-    if (!recoveryId) return;
+    const pending = unsaved();
+    recoveryKey = (pending.find(draft => draft.id === id) ?? pending[0])?.key;
+    if (!recoveryKey) return;
     drawRecovery();
     host.selectTab("recover-notes");
     host.focusPage(recoveryHeading, "recover-notes");
@@ -255,7 +268,10 @@ export function mountMeetingPages(host: MeetingPagesHost) {
 
   async function prepareNotesForLock(): Promise<boolean> {
     window.clearTimeout(notesTimer);
-    const saved = await live.saveAllNotes();
+    // An unlock from another place may still be saving what waited: none of it is discarded unseen.
+    await live.releaseNotes();
+    await drafts.release();
+    const saved = [await live.saveAllNotes(), await drafts.saveAll()].every(Boolean);
     if (!saved) {
       openRecovery();
       lockWarning.set(true);
@@ -263,12 +279,13 @@ export function mountMeetingPages(host: MeetingPagesHost) {
     return saved;
   }
 
-  /** The vault locked. `discard`: the person locked it, so no unsaved note waits (`forgetNotes`). */
+  /** The vault locked. `discard`: the person locked it, so nothing unsaved waits (`forgetNotes`). */
   function clearPrivatePages(discard = false): void {
     if (notesId) clearScratch();
-    recoveryId = recoveryWriting = undefined;
+    recoveryKey = recoveryWriting = undefined;
     recoveryText.value = "";
     recoveryChoice.replaceChildren();
+    drafts.lock(discard);
     live.forgetNotes(discard);
     if (finished) {
       finished = undefined;
@@ -280,30 +297,32 @@ export function mountMeetingPages(host: MeetingPagesHost) {
   }
 
   recoveryChoice.addEventListener("change", () => {
-    recoveryId = recoveryChoice.value;
+    recoveryKey = recoveryChoice.value;
     drawRecovery();
   });
   recoveryRetry.addEventListener("click", () => {
-    const id = recoveryId;
-    if (!id || recoveryRetry.disabled) return;
-    recoveryWriting = id;
+    const draft = chosen();
+    if (!draft || recoveryRetry.disabled) return;
+    const { key, id, edits } = draft;
+    recoveryWriting = key;
     drawRecovery();
-    void live.writeDraft(id).then(saved => {
-      if (recoveryWriting === id) recoveryWriting = undefined;
-      if (recoveryId !== id || host.selectedTab() !== "recover-notes") return;
-      if (saved) host.openMeeting(id, "notes");
+    void (edits ? drafts.retry(key) : live.writeDraft(id)).then(saved => {
+      if (recoveryWriting === key) recoveryWriting = undefined;
+      if (recoveryKey !== key || host.selectedTab() !== "recover-notes") return;
+      if (saved) host.openMeeting(id, edits ? "summary" : "notes");
       else drawRecovery();
     });
   });
   recoveryCopy.addEventListener("click", () => {
-    const id = recoveryId;
-    const draft = id ? live.noteDraft(id) : undefined;
-    if (id && draft !== undefined) {
-      void desktop.copyMeetingText(draft).then(() => live.copiedDraft(id, draft)).catch(host.fail);
+    const draft = chosen();
+    const text = draft && textOf(draft);
+    if (draft && text !== undefined) {
+      void desktop.copyMeetingText(text).then(() => draft.edits ? drafts.copied(draft.key, text) : live.copiedDraft(draft.id, text)).catch(host.fail);
     }
   });
   recoveryOpen.addEventListener("click", () => {
-    if (recoveryId) host.openMeeting(recoveryId, "notes");
+    const draft = chosen();
+    if (draft) host.openMeeting(draft.id, draft.edits ? "summary" : "notes");
   });
 
   function showFinish(item: NonNullable<MeetingsState["recording"]>): void {
@@ -344,7 +363,7 @@ export function mountMeetingPages(host: MeetingPagesHost) {
     if (id !== "notes" && notesId) flushNotes();
     if (id !== "recover-notes") {
       lockWarning.set(false);
-      recoveryId = undefined;
+      recoveryKey = undefined;
       recoveryText.value = "";
     }
   }

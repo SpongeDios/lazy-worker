@@ -2,7 +2,7 @@
 //! it, its picture on the wire and the input that comes back.
 
 use super::{
-    super::{applications, device_info, input::Input, main_thread, portal::{self, Refusal}, posted, remote_desktop::{Controls, Permission, Session, REMEMBERED}, screencast::{Screencast, Seen}, session_activity},
+    super::{applications, bus, device_info, input::Input, main_thread, portal::{self, Refusal}, posted, remote_desktop::{Controls, Permission, Session, REMEMBERED}, screencast::{Screencast, Seen}, session_activity},
     badges,
     keys::{self, Keys, Way},
     pace::{self, Here, Pace},
@@ -11,7 +11,7 @@ use super::{
     windows::{self, News, Windows},
     wire::{self, Kind, Wire},
 };
-use crate::platform::{unix::mirror_process::{EXIT_FAILED, EXIT_NOT_ALLOWED, EXIT_UNSUPPORTED}, MirrorSize};
+use crate::platform::{unix::mirror_process::{EXIT_FAILED, EXIT_IN_USE, EXIT_LOCKED, EXIT_NOT_ALLOWED, EXIT_UNSUPPORTED}, MirrorSize};
 use gtk::{gdk, gio, glib, prelude::*};
 use serde_json::{json, Value};
 use std::{
@@ -33,6 +33,10 @@ const OPENING: Duration = Duration::from_secs(30);
 const NO_WINDOW: Duration = Duration::from_secs(3);
 /// How long the desktop has to make a screen.
 const SCREEN: Duration = Duration::from_secs(5);
+/// How long a screen takes to go once its session ends.
+const SCREEN_GOES: Duration = Duration::from_millis(300);
+/// How long the desktop has to say that it locks or ends, after it ended a screen for that.
+const ENDS: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_millis(250);
 /// The last picture of a change keeps the quality of the rush, so it goes again a few times once nothing changes.
 const REFINE: Duration = Duration::from_millis(70);
@@ -52,8 +56,10 @@ enum Event {
     Badge(Option<String>),
     /// The other end left, or the app asked this program to end.
     Leave,
-    /// The desktop ended the screen, or its picture.
+    /// The picture ended.
     Stopped,
+    /// The desktop ended the session: the person here stopped it, or the screen locks, or the desktop ends.
+    Closed,
 }
 
 /// Why a mirror did not open or ended, for the log, with the exit code that says it to the app.
@@ -72,7 +78,8 @@ impl From<glib::Error> for End {
 }
 
 /// Runs until the mirror ends, and gives its exit code. For the main thread.
-pub fn run(app: &str, entry: &Path, size: MirrorSize) -> i32 {
+/// With `automatic` nobody asked for the app now, so it stays with the person here while they use it.
+pub fn run(app: &str, entry: &Path, size: MirrorSize, automatic: bool) -> i32 {
     let wire = match Wire::open() {
         Ok(wire) => wire,
         Err(error) => {
@@ -103,10 +110,17 @@ pub fn run(app: &str, entry: &Path, size: MirrorSize) -> i32 {
     });
     let (app, entry) = (app.to_owned(), entry.to_owned());
     thread::spawn(move || {
-        let End(code, why) = match open(&app, &entry, size, &wire, sender, &events) {
+        let End(code, why) = match open(&app, &entry, size, automatic, &wire, sender, &events) {
             Ok(mut host) => {
                 let end = host.serve(&events);
                 host.let_go();
+                let paused = host.paused;
+                drop(host);
+                // The desktop counts the screen that goes as an input. It is ours, and no person here (`pace::used_lately`).
+                thread::sleep(SCREEN_GOES);
+                if !paused {
+                    posted::mark();
+                }
                 end
             }
             Err(end) => end,
@@ -150,17 +164,24 @@ fn launch(entry: &Path) -> Result<(), End> {
 
 type Latest = Arc<Mutex<Option<Arc<Picture>>>>;
 
-fn open(app: &str, entry: &Path, size: MirrorSize, wire: &Wire, sender: Sender<Event>, events: &Receiver<Event>) -> Result<Host, End> {
+fn open(app: &str, entry: &Path, size: MirrorSize, automatic: bool, wire: &Wire, sender: Sender<Event>, events: &Receiver<Event>) -> Result<Host, End> {
     let permission = permission().ok_or_else(|| End(EXIT_UNSUPPORTED, "no folder of the person".into()))?;
     if !windows::running() || !permission.given() {
         return Err(End(EXIT_NOT_ALLOWED, "the person here has not allowed it".into()));
+    }
+    // The desktop gives no screen while it is locked, and that is no missing permission.
+    if session_activity::adapter().screen_locked() {
+        return Err(End(EXIT_LOCKED, "the screen is locked".into()));
+    }
+    if automatic && windows::in_front(app) && pace::used_lately(session_activity::idle(), posted::age()) {
+        return Err(End(EXIT_IN_USE, "the person here is using the app".into()));
     }
     // One mirror opens at a time: the word that opens a session works once, and the new screen is known by being new.
     let turn = super::turn().map_err(|error| End(EXIT_FAILED, error.to_string()))?;
     let known = windows::made_screens()?;
     let mut session = open_session(&permission)?;
     let ended = sender.clone();
-    let _ = session.on_end(move || drop(ended.send(Event::Stopped)));
+    let _ = session.on_end(move || drop(ended.send(Event::Closed)));
     let latest = Latest::default();
     let (kept, told) = (latest.clone(), sender.clone());
     let node = session.shown.ok_or_else(|| End(EXIT_FAILED, "no screen".into()))?.node;
@@ -214,11 +235,17 @@ fn open(app: &str, entry: &Path, size: MirrorSize, wire: &Wire, sender: Sender<E
 
 fn open_session(permission: &Permission) -> Result<Session, End> {
     Session::open(permission, Controls::OwnScreen, REMEMBERED).map_err(|refusal| {
-        // The desktop asks again when the person took the permission back.
-        if refusal != Refusal::Portal {
-            permission.forget();
-        }
-        End(EXIT_NOT_ALLOWED, format!("the desktop does not give a screen: {refusal:?}"))
+        let code = match refusal {
+            // The desktop asks again when the person took the permission back.
+            Refusal::Person | Refusal::LookOnly => {
+                permission.forget();
+                EXIT_NOT_ALLOWED
+            }
+            // It may have locked meanwhile.
+            Refusal::Portal | Refusal::NoAnswer if session_activity::adapter().screen_locked() => EXIT_LOCKED,
+            Refusal::Portal | Refusal::NoAnswer => EXIT_FAILED,
+        };
+        End(code, format!("the desktop does not give a screen: {refusal:?}"))
     })
 }
 
@@ -330,7 +357,8 @@ impl Host {
             let event = events.recv_timeout((pulse + wire::PULSE).saturating_duration_since(Instant::now()));
             let served = match event {
                 Ok(Event::Leave) | Err(RecvTimeoutError::Disconnected) => return End(0, "the other end left".into()),
-                Ok(Event::Stopped) => return End(EXIT_FAILED, "the desktop ended the screen".into()),
+                Ok(Event::Stopped) => return self.ended(events, false),
+                Ok(Event::Closed) => return self.ended(events, true),
                 Ok(Event::Picture) => {
                     self.refined = 0;
                     self.encode(false)
@@ -367,6 +395,32 @@ impl Host {
                 }
             }
         }
+    }
+
+    /// The desktop ended the screen (`closed`), or only its picture so far. When the person here did it, the viewer does not
+    /// open again by itself. The desktop ends it too as it locks, sleeps or ends, and says so a moment later.
+    fn ended(&mut self, events: &Receiver<Event>, mut closed: bool) -> End {
+        let until = Instant::now() + ENDS;
+        loop {
+            if system_ends() {
+                return End(EXIT_FAILED, "the desktop ended the screen".into());
+            }
+            match events.recv_timeout(LOOK.min(until.saturating_duration_since(Instant::now()))) {
+                Ok(Event::Leave) | Err(RecvTimeoutError::Disconnected) => return End(0, "the other end left".into()),
+                Ok(Event::Closed) => closed = true,
+                _ => {}
+            }
+            if Instant::now() >= until {
+                break;
+            }
+        }
+        if !closed {
+            return End(EXIT_FAILED, "the picture ended".into());
+        }
+        if self.reads_reason {
+            self.wire.send(Kind::Reason, &[pace::Reason::Stopped as u8]);
+        }
+        End(0, "the person here stopped it".into())
     }
 
     /// What is looked at four times a second.
@@ -597,6 +651,12 @@ impl Host {
         }
         Ok(())
     }
+}
+
+/// Whether the screen is locked, or this device or its desktop is going away.
+fn system_ends() -> bool {
+    let login = |fact| bus::system().ok().and_then(|bus| bus::LOGIN.property(&bus, fact).ok()?.get::<bool>()).unwrap_or(false);
+    session_activity::adapter().screen_locked() || !windows::running() || login("PreparingForSleep") || login("PreparingForShutdown")
 }
 
 fn nanos(start: Instant) -> u64 {

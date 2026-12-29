@@ -22,6 +22,8 @@ const permissions: { id: CapabilityId; icon: string; name: Message; tip: Message
   { id: "meetings", icon: "mic", name: "capMeetingsName", tip: "capMeetings" },
   { id: "useApplications", icon: "mouse-pointer-2", name: "capUseApplicationsName", tip: "capUseApplications" },
 ];
+/** What a device that this one controls borrows over the link that this one opens, so it goes on while nobody can come in. */
+const lent: readonly CapabilityId[] = ["passThrough", "providers"];
 const shortcuts: { id: Shortcut; icon: string; name: Message; note: Message }[] = [
   { id: "messages", icon: "mail", name: "levelMessages", note: "levelMessagesNote" },
   { id: "recommended", icon: "user-round", name: "levelRecommended", note: "levelRecommendedNote" },
@@ -36,6 +38,8 @@ export type PermissionsState = {
   sensitive: boolean;
   /** Files and Terminal in words, for the folded list. */
   sensitiveWords: string;
+  /** Nobody can come in now, so what the device controls here waits, dimmed. `lends` says that this device lends it things over its own link, and those stay in use. */
+  paused?: { lends: boolean };
 };
 
 export type PermissionsPanel = ReturnType<typeof permissionsPanel>;
@@ -149,8 +153,17 @@ export function permissionsPanel(t: (key: Message) => string, options: {
     });
   }
 
+  /** Dims what does nothing now and keeps it out of reach. */
+  function wait(node: HTMLElement, on: boolean): void {
+    node.toggleAttribute("data-paused", on);
+    if (node.inert !== on) node.inert = on;
+  }
+
   function render(): void {
     if (!state) return;
+    const { paused } = state;
+    for (const node of [group, reverse, options.sensitive]) wait(node, paused !== undefined);
+    for (const row of rows) wait(row.root, paused !== undefined && !(paused.lends && lent.includes(row.id)));
     const { level, offered, recommended, sensitive, sensitiveWords } = state;
     const on = new Set(grantedBy(level, offered));
     const chosen = shortcutOf(level, recommended, sensitive);

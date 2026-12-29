@@ -3,11 +3,13 @@
 //   mirror status                              one JSON line: permissions and support, no prompt
 //   mirror badges                              one JSON line: the Dock label of each open application, by bundle id
 //   mirror request screenRecording|accessibility   asks macOS for that permission, then prints the status
-//   mirror host --bundle <id> [--size WxH]     captures the app and applies input; frames over stdin and stdout
+//   mirror host --bundle <id> [--size WxH]     captures the app and applies input; frames over stdin and stdout.
+//                                              With --automatic yes it leaves an app that the person here uses now
 //   mirror view --title <text>                 shows the frames in a window; input goes out on stdout
 //
 // Standard output carries frames and nothing else; diagnostics are one line each on standard error,
-// prefixed "mirror:". Both ends finish with exit 0 when standard input closes.
+// prefixed "mirror:". The exit code of each end says why it ended (`Exit` in Support.swift): 0 is that standard input
+// closed or a host ended by itself, and a viewer gives its own code when the person, the system or the host ended it.
 
 import AppKit
 import ApplicationServices
@@ -42,14 +44,16 @@ func request(_ permission: String) {
 }
 
 /// The app is the copy at `path`, which the device's own scan found for this bundle id; no path ever comes from the
-/// wire. Without a path the system says where the app is.
+/// wire. Without a path the system says where the app is. With `automatic` nobody asked for the app now, so it stays with
+/// the person here while they use it.
 @available(macOS 12.3, *)
-func runHost(bundle: String, path: String?, size: (Int, Int)) {
+func runHost(bundle: String, path: String?, size: (Int, Int), automatic: Bool) {
     guard CGPreflightScreenCaptureAccess() else { fail("screen recording is not allowed", code: Exit.permission) }
     guard AXIsProcessTrusted() else { fail("accessibility is not allowed", code: Exit.permission) }
     // The host has no window and must never be the app in front: real keys go to the app in front.
     NSApplication.shared.setActivationPolicy(.accessory)
     _ = NSApplication.shared // a window server connection, which the capture needs
+    if automatic, inUseHere(bundle) { fail("the person here is using the application", code: Exit.inUse) }
     let wire = Wire()
     wire.start() // standard input closing ends the program, also while the app opens
     wire.endOnTerminate()
@@ -156,9 +160,9 @@ func runHost(bundle: String, path: String?, size: (Int, Int)) {
                     made.letGo()
                     let done = DispatchSemaphore(value: 0)
                     made.inputQueue.async {
-                        // Nothing pins the window from here on.
+                        // Nothing pins the window from here on. The other windows of the app go back with it.
                         made.fixed = nil
-                        made.restore()
+                        made.giveBack()
                         done.signal()
                     }
                     _ = done.wait(timeout: .now() + 1)
@@ -203,7 +207,7 @@ func runView(title: String?, waiting: String?, spanish: Bool, closeAfter: Int, p
 
 func usage() -> Never {
     fail("""
-    usage: mirror status | mirror badges | mirror request screenRecording|accessibility | mirror host --bundle <bundle id> [--path <absolute path>] [--size WxH] | mirror view [--title <text>] [--waiting <text>] [--language en|es] [--close-after <minutes>] [--place <file>] [--quiet yes]
+    usage: mirror status | mirror badges | mirror request screenRecording|accessibility | mirror host --bundle <bundle id> [--path <absolute path>] [--size WxH] [--automatic yes] | mirror view [--title <text>] [--waiting <text>] [--language en|es] [--close-after <minutes>] [--place <file>] [--quiet yes]
     """, code: 2)
 }
 
@@ -231,7 +235,7 @@ case "host":
     guard #available(macOS 12.3, *), VirtualScreen.available else { fail("unsupported", code: Exit.unsupported) }
     let path = arg("path")
     if let path, !path.hasPrefix("/") { usage() }
-    runHost(bundle: bundle, path: path, size: size)
+    runHost(bundle: bundle, path: path, size: size, automatic: arg("automatic") == "yes")
 case "view":
     // The app says its language; alone, the system's first language decides.
     let spanish = arg("language").map { $0 == "es" } ?? (Locale.preferredLanguages.first?.hasPrefix("es") ?? false)

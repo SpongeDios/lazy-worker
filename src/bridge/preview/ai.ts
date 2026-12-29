@@ -3,7 +3,7 @@ import {
   type CommandLine, type CopiedLine, type HubShare, type HubShareList, type LinkStreams, type LostLaunch, type PassThroughCheck,
   type ProviderLogEntry, type ProviderModelList, type ProviderModels, type ProviderServer, type ProviderServerState, type ProviderStatus,
   type ProviderTemplate, type ProviderTest, type ProxyApp, type ProxyCopy, type ProxyLogEntry, type ProxyNetwork, type ProxyPeer,
-  type ProxySettings, type SharedProviders, builtInClient,
+  type ProxySettings, type SharedProviders, builtInClient, mayUseInternet,
 } from "../desktop-types";
 import { previewSessions } from "./awake";
 import { previewQuery, previewSessionOffset } from "./base";
@@ -299,7 +299,7 @@ export async function launchProxyApp(id: string): Promise<void> {
   }
   if (app?.route.kind === "devicePlan") {
     const shared = await remoteSharedProviders(app.route.device);
-    if (!shared.control) throw "passThroughNeedsControl";
+    if (!mayUseInternet(shared)) throw "passThroughNeedsControl";
     if (!shared.passThrough) throw "passThroughOffOn";
   }
 }

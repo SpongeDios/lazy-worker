@@ -27,6 +27,8 @@ export const remoteId: string | null = (() => {
 })();
 /** The sample device that keeps its link here (`?held`), and its system. */
 export const previewHeldId = "49b9f296c6d928710199384adf48beaf";
+/** The sample device whose mailbox was turned off here after it left a message (`?mailbox-gone`). */
+export const previewGoneId = "8c0de1f25a7b4c3d9e6f0a1b2c3d4e5f";
 export const previewHeldFacts = previewSystem("windows");
 /** The system that the page is about: the one of the device, in a window that controls it. */
 export const previewedSystem = (): SystemFacts => remoteId === previewHeldId ? previewHeldFacts : system;

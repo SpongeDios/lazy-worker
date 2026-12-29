@@ -303,7 +303,7 @@ impl Worker {
                 self.say(Event::Failed(FAILED))?;
                 return Err(Over);
             }
-            Err(Refusal::Person | Refusal::LookOnly) => (Choice::Nothing, Ok(None)),
+            Err(Refusal::Person | Refusal::LookOnly | Refusal::NoAnswer) => (Choice::Nothing, Ok(None)),
         };
         *self.choice.lock().unwrap() = kept;
         answer

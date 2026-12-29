@@ -56,7 +56,7 @@ const translations = {
     meetingsK2: "Shared slides, never faces",
     meetingsV2: "Crops shared screens only when they change; images stay strictly local.",
     meetingsK3: "Your AI engine & encrypted vault",
-    meetingsV3: "Topics, people chips, source circles and tasks from a ChatGPT/Copilot plan, BYOK provider, or local LLM; types, tags and folders by themselves. Sealed with XChaCha20-Poly1305, opened with Touch ID or your password & BIP39 recovery.",
+    meetingsV3: "Topics, people chips, source circles and tasks from a ChatGPT/Copilot plan, BYOK provider, or local LLM; types, tags and folders by themselves. Sealed with XChaCha20-Poly1305, with BIP39 recovery and, if you want it, Touch ID or your password to open them.",
     devicesHeading: "Control your other devices over zero-server SSH.",
     devicesDesc:
       "Pair devices with a one-time 6-digit SPAKE2 code over LAN or Tailscale. No relays, no password logins, and every permission is enforced locally by the host device.",
@@ -65,7 +65,7 @@ const translations = {
     devicesK2: "Screen, Files & Mailbox",
     devicesV2: "SSH-tunneled Screen Sharing, time-scoped folder access, and a Mailbox with 10-minute in-memory Secrets.",
     devicesK3: "Actions, shell & kill switch",
-    devicesV3: "Scheduled remote actions, locally-granted timed shell, per-subsystem access levels, and an audit log.",
+    devicesV3: "Scheduled remote actions, locally-granted timed shell, a permission for each thing, and an audit log.",
     aiHeading: "Route Claude Code, Codex, and API keys across your devices.",
     aiDesc:
       "Launch AI desktop and CLI apps locally or through another paired Mac's connection and provider gateways — keys stay sealed in their owner's Keychain.",
@@ -101,7 +101,7 @@ const translations = {
     privSub:
       "Rust core (Tauri) with native Swift helpers for virtual-display App Mirror, macOS audio capture, speaker diarization, and screen classification.",
     privC1Title: "Encrypted local vault",
-    privC1: "Meeting transcripts, summaries, notes, and voiceprints are encrypted on disk with a key in the Keychain or the Ubuntu keyring, Touch ID or password unlock, and a 24-word recovery phrase. Audio is deleted once the meeting is processed.",
+    privC1: "Meeting transcripts, summaries, notes, and voiceprints are encrypted on disk with a key in the Keychain or the Ubuntu keyring and a 24-word recovery phrase. Touch ID or your password to open them is optional. Audio is deleted once the meeting is processed.",
     privC2Title: "Direct device-to-device transport",
     privC2: "One-time 6-digit SPAKE2 verification never crosses the network. Every remote tool, file transfer, mailbox message, and mirrored window runs over key-only SSH.",
     privC3Title: "Loopback-only & local authority",
@@ -194,7 +194,7 @@ const translations = {
     meetingsK2: "Pantallas compartidas, nunca rostros",
     meetingsV2: "Recorta diapositivas solo cuando cambian; las imágenes jamás salen del equipo.",
     meetingsK3: "Tu motor de IA y bóveda cifrada",
-    meetingsV3: "Temas, etiquetas de personas, círculos de fuente y tareas con un plan de ChatGPT/Copilot, proveedor propio o LLM local; tipos, etiquetas y carpetas solos. Cifrado con XChaCha20-Poly1305, se abre con Touch ID o tu contraseña, y recuperación BIP39.",
+    meetingsV3: "Temas, etiquetas de personas, círculos de fuente y tareas con un plan de ChatGPT/Copilot, proveedor propio o LLM local; tipos, etiquetas y carpetas solos. Cifrado con XChaCha20-Poly1305, con recuperación BIP39 y, si quieres, Touch ID o tu contraseña para abrirlas.",
     devicesHeading: "Controla tus otros dispositivos por SSH sin servidores intermedios.",
     devicesDesc:
       "Empareja dispositivos con un código SPAKE2 de 6 dígitos en red local o Tailscale. Sin relays, sin contraseñas abiertas y con cada permiso aplicado localmente por el dispositivo remoto.",
@@ -239,7 +239,7 @@ const translations = {
     privSub:
       "Núcleo en Rust (Tauri) con helpers nativos en Swift para App Mirror con pantalla virtual, audio de macOS, diarización y clasificación de pantallas.",
     privC1Title: "Bóveda local cifrada",
-    privC1: "Transcripciones, resúmenes, notas y huellas de voz se cifran en disco con la llave en el Keychain o en el llavero de Ubuntu, se abren con Touch ID o contraseña y se recuperan con una frase BIP39 de 24 palabras. El audio se elimina una vez procesada la reunión.",
+    privC1: "Transcripciones, resúmenes, notas y huellas de voz se cifran en disco con la llave en el Keychain o en el llavero de Ubuntu y se recuperan con una frase BIP39 de 24 palabras. Pedir Touch ID o contraseña para abrirlas es opcional. El audio se elimina una vez procesada la reunión.",
     privC2Title: "Transporte directo entre dispositivos",
     privC2: "La verificación SPAKE2 de 6 dígitos nunca cruza la red. Herramientas remotas, archivos, buzón y ventanas espejo corren por SSH solo con llaves.",
     privC3Title: "Solo loopback y autoridad local",

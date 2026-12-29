@@ -595,7 +595,7 @@ impl AppMirror for Unsupported {
         MirrorStatus::default()
     }
 
-    fn share(&self, _: &str, _: &std::path::Path, _: MirrorSize) -> Result<MirrorSession, Code> {
+    fn share(&self, _: &str, _: &std::path::Path, _: MirrorSize, _: bool) -> Result<MirrorSession, Code> {
         Err(MIRROR_UNSUPPORTED)
     }
 

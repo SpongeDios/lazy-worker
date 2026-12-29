@@ -1,7 +1,7 @@
 // The sample bell, update, permissions, and clipboard of a browser preview.
 import { type AppNotification, type NotificationPermission, type UpdateStatus } from "../desktop-types";
 import { previewQuery } from "./base";
-import { previewGate } from "./gate";
+import { previewGate, previewGoneId } from "./gate";
 
 let previewUpdate: UpdateStatus = { version: null, back: false, checked: null };
 /** The bell of a browser preview: a sample of each kind, some read. `?bell-empty` starts it empty. */
@@ -13,6 +13,10 @@ let previewNotifications: AppNotification[] = previewQuery.has("bell-empty") ? [
   // `?model-moved` shows that a job went on to the new suggested model.
   ...(previewQuery.has("model-moved")
     ? [{ id: "p6", at: previewNow - 240, kind: "info" as const, key: "meetingsModelMovedSummary", params: { model: "claude-sonnet-5.6" }, route: "meetings:models-summary", quiet: true }]
+    : []),
+  // `?mailbox-gone` is a message from a device whose mailbox was turned off here since.
+  ...(previewQuery.has("mailbox-gone")
+    ? [{ id: "p7", at: previewNow - 120, kind: "message" as const, key: "mailboxText", params: { device: "Mac mini de la sala", item: "¿Me abres los archivos?" }, route: `mailbox:peer:${previewGoneId}` }]
     : []),
   // The live entry of the downloads of Meetings, while the preview has them running.
   ...(previewQuery.get("meetings") === "models-missing"

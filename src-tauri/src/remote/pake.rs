@@ -43,8 +43,19 @@ const MAX_BASE64: usize = 64;
 const MAX_HOST_KEY: usize = 256;
 const MAX_KEY: usize = 256;
 
+/// The other device says the id of one that this device has already, with another key. The old entry has to go first.
+pub const KNOWN_HERE: &str = "pairingKnownHere";
+/// The same, when the other device has this one already.
+pub const KNOWN_THERE: &str = "pairingKnownThere";
+
+/// A failure here, as the other device reads it.
+pub fn told(code: &str) -> &str {
+    if code == KNOWN_HERE { KNOWN_THERE } else { code }
+}
+
 /// The error codes that the other side may name. Any other text is read as `pairingFailed`.
-const KNOWN_ERRORS: [&str; 16] = [
+const KNOWN_ERRORS: [&str; 17] = [
+    KNOWN_THERE,
     "pairingClosed",
     "pairingBusy",
     "wrongCode",

@@ -34,6 +34,8 @@ pub enum Refusal {
     LookOnly,
     /// The desktop has no such portal, or it failed.
     Portal,
+    /// Nobody answered in time, which says nothing about what the person gave before.
+    NoAnswer,
 }
 
 impl From<Error> for Refusal {
@@ -124,7 +126,7 @@ pub fn request_unless(
         })
         .map_err(|_| Refusal::Portal)?;
     got?;
-    let answer = answer.take().ok_or(Refusal::Person)?;
+    let answer = answer.take().ok_or(Refusal::NoAnswer)?;
     match answer.child_value(0).get::<u32>() {
         Some(0) => Ok(VariantDict::new(Some(&answer.child_value(1)))),
         Some(1) => Err(Refusal::Person),

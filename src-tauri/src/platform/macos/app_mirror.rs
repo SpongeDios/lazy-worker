@@ -200,14 +200,19 @@ impl AppMirror for Helper {
             .unwrap_or_default()
     }
 
-    fn share(&self, bundle_id: &str, path: &std::path::Path, size: MirrorSize) -> Result<MirrorSession, Code> {
+    fn share(&self, bundle_id: &str, path: &std::path::Path, size: MirrorSize, automatic: bool) -> Result<MirrorSession, Code> {
         // The path is the one the scan of this device found. It is absolute and follows its own option, so it is
         // never read as one, and the program checks that the application there has this bundle id.
         let Some(path) = path.to_str().filter(|_| path.is_absolute()) else { return Err(MIRROR_FAILED) };
         if !valid_bundle_id(bundle_id) || !size.valid() {
             return Err(MIRROR_FAILED);
         }
-        mirror_process::start("host", program()?, &["host", "--bundle", bundle_id, "--path", path, "--size", &format!("{}x{}", size.width, size.height)], None)
+        let size = format!("{}x{}", size.width, size.height);
+        let mut arguments = vec!["host", "--bundle", bundle_id, "--path", path, "--size", &size];
+        if automatic {
+            arguments.extend(["--automatic", "yes"]);
+        }
+        mirror_process::start("host", program()?, &arguments, None)
     }
 
     fn show(&self, title: &str, words: MirrorWords) -> Result<MirrorSession, Code> {
@@ -296,9 +301,9 @@ mod tests {
 
     #[test]
     fn sharing_refuses_a_name_that_is_not_an_identifier_before_it_starts_anything() {
-        assert_eq!(Helper.share("--title", std::path::Path::new("/Applications/TextEdit.app"), MirrorSize::DEFAULT).err(), Some(MIRROR_FAILED));
-        assert_eq!(Helper.share("com.apple.TextEdit", std::path::Path::new("/Applications/TextEdit.app"), MirrorSize { width: 1, height: 1 }).err(), Some(MIRROR_FAILED));
-        assert_eq!(Helper.share("com.apple.TextEdit", std::path::Path::new("TextEdit.app"), MirrorSize::DEFAULT).err(), Some(MIRROR_FAILED));
+        assert_eq!(Helper.share("--title", std::path::Path::new("/Applications/TextEdit.app"), MirrorSize::DEFAULT, false).err(), Some(MIRROR_FAILED));
+        assert_eq!(Helper.share("com.apple.TextEdit", std::path::Path::new("/Applications/TextEdit.app"), MirrorSize { width: 1, height: 1 }, false).err(), Some(MIRROR_FAILED));
+        assert_eq!(Helper.share("com.apple.TextEdit", std::path::Path::new("TextEdit.app"), MirrorSize::DEFAULT, false).err(), Some(MIRROR_FAILED));
     }
 
     #[test]

@@ -157,3 +157,52 @@ pub trait MeetingAudio: Send + Sync {
         Err("unsupported")
     }
 }
+
+/// The product lines that a whole room hears: the same words, in the same form, as `roomDevices` in
+/// `native/capture/Classify.swift`, which says what they are.
+#[cfg(any(target_os = "linux", test))]
+const ROOM_DEVICES: &[&str] = &[
+    "jabra speak", "poly sync", "plantronics sync", "calisto", "powerconf", "emeet", "yealink cp", "yealink sp", "epos expand", "sennheiser sp ",
+    "boom ", "megaboom", "wonderboom", "hyperboom", "epicboom", "miniboom", "ue roll", "boombox", "partybox", "soundbar", "sound bar", "linkbuds speaker",
+    "jbl flip", "jbl charge", "jbl clip", "jbl go", "jbl xtreme", "jbl pulse", "jbl grip", "jbl bar", "jbl authentics",
+    "revolve", "soundtouch", "soundlink flex", "soundlink micro", "soundlink mini", "soundlink max", "soundlink plus", "soundlink home", "soundlink color",
+    "emberton", "willen ", "stanmore", "acton ", "woburn", "kilburn", "stockwell", "tufton", "middleton", "bromley",
+    "srs ", "ult field", "ult tower", "beosound", "beolit", "beolab", "beoplay a", "beoplay p", "beoplay m", "beoplay s",
+    "sonos roam", "sonos move", "sonos era", "sonos play", "sonos one", "sonos five", "homepod", "echo ", "nest mini", "nest audio", "nest hub", "google home",
+    "soundcore motion", "soundcore flare", "soundcore mini", "soundcore rave", "soundcore select", "soundcore 2 ", "soundcore 3 ",
+    "stormbox", "onyx studio", "aura studio", "edifier r1", "edifier r2", "edifier mr", "tv ",
+];
+
+/// Whether an output's name is of a speakerphone or a speaker, whatever the device says of itself. "Acton's AirPods" is not:
+/// an apostrophe joins its word.
+#[cfg(any(target_os = "linux", test))]
+pub fn names_room_device(name: &str) -> bool {
+    let joined = name.to_lowercase().replace(['\'', '\u{2019}'], "");
+    let words: Vec<&str> = joined.split(|sign: char| !sign.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    let words = format!(" {} ", words.join(" "));
+    ROOM_DEVICES.iter().any(|line| words.contains(&format!(" {line}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{names_room_device, ROOM_DEVICES};
+
+    #[test]
+    fn a_room_device_is_known_by_its_product_line() {
+        for name in ["Jabra SPEAK 510", "Poly Sync 20", "Anker PowerConf S3", "BOOM 3", "EMBERTON II", "SRS-XB13", "JBL Flip 6", "Beoplay A1"] {
+            assert!(names_room_device(name), "{name}");
+        }
+        for name in ["Jabra Evolve2 65", "MAJOR IV", "WH-1000XM5", "JBL Tune 760NC", "Beoplay H95", "Acton\u{2019}s AirPods", "Built-in Audio Analog Stereo", ""] {
+            assert!(!names_room_device(name), "{name}");
+        }
+    }
+
+    /// The helper of macOS is written in Swift, so the words are there a second time.
+    #[test]
+    fn the_words_are_those_of_the_capture_helper() {
+        let helper = include_str!("../../native/capture/Classify.swift");
+        let list = helper.split_once("let roomDevices = [").and_then(|(_, rest)| rest.split_once("\n]")).unwrap().0;
+        let words: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        assert_eq!(words, ROOM_DEVICES);
+    }
+}

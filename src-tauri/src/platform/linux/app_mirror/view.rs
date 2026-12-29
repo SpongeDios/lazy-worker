@@ -29,7 +29,8 @@ const MOST_ICON: usize = 512 << 10;
 const LAST_WORDS: Duration = Duration::from_secs(4);
 /// How long after the last input the person still looks at the window.
 const LOOKING: Duration = Duration::from_secs(300);
-/// The desktop puts a new window in its place in this time. A move after it is one of the person.
+/// The desktop puts a new window in its place in this time, and every window after the screens change. A move after it is
+/// one of the person.
 const SETTLES: Duration = Duration::from_secs(3);
 /// The distance of one step of a wheel, which each system counts its own way.
 const STEP_ON_MAC: f64 = 40.0;
@@ -42,6 +43,7 @@ struct Words {
     in_use: &'static str,
     other: &'static str,
     unused: [&'static str; 2],
+    stopped: &'static str,
 }
 
 const ENGLISH: Words = Words {
@@ -51,6 +53,7 @@ const ENGLISH: Words = Words {
     in_use: "In use on ",
     other: "the other device",
     unused: ["without use", "out of sight"],
+    stopped: "Stopped on ",
 };
 const SPANISH: Words = Words {
     quality: "Calidad",
@@ -59,6 +62,7 @@ const SPANISH: Words = Words {
     in_use: "En uso en ",
     other: "el otro dispositivo",
     unused: ["sin uso", "fuera de vista"],
+    stopped: "Se detuvo en ",
 };
 
 /// What the threads tell the window.
@@ -413,6 +417,15 @@ impl Viewer {
             glib::Propagation::Proceed
         });
         self.window.connect_destroy(|_| gtk::main_quit());
+        // The desktop moves the window when the screens change, and that is no place that the person chose.
+        if let Some(screens) = gdk::Screen::default() {
+            let own = self.clone();
+            screens.connect_monitors_changed(move |_| {
+                if own.placed.get().is_some() {
+                    own.placed.set(Some(Instant::now()));
+                }
+            });
+        }
         let own = self.clone();
         glib::timeout_add_seconds_local(1, move || {
             own.keep_place();
@@ -691,15 +704,26 @@ impl Viewer {
         if body.first() == Some(&(Reason::Over as u8)) {
             return self.code.set(EXIT_GONE);
         }
-        self.code.set(EXIT_CLOSED);
+        if body.first() == Some(&(Reason::Stopped as u8)) {
+            self.code.set(EXIT_CLOSED);
+            // The cover names the device already.
+            let device = self.cover_words.text().strip_prefix(self.words.in_use).unwrap_or(self.words.other).to_owned();
+            return self.set_over(&format!("{}{device}", self.words.stopped));
+        }
+        // A later version may say what this one does not know.
         let Some(why) = body.first().and_then(|reason| self.words.unused.get(usize::from(*reason).wrapping_sub(1))) else { return };
+        self.code.set(EXIT_CLOSED);
         let minutes = body.get(1..3).map_or(30, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
         let time = if minutes == 60 { "1 h".to_owned() } else { format!("{minutes} min") };
         let after = if std::ptr::eq(self.words, &SPANISH) { "Se cerró tras" } else { "Closed after" };
+        self.set_over(&format!("{after} {time} {why}"));
+    }
+
+    fn set_over(&self, why: &str) {
         self.ended.set(true);
         self.set_cover(true);
         self.resume.hide();
-        self.cover_words.set_text(&format!("{after} {time} {why}"));
+        self.cover_words.set_text(why);
     }
 
     /// Ends this program, once the person could read why.

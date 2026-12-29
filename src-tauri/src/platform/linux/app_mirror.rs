@@ -68,7 +68,7 @@ pub fn run_if_requested() -> Option<i32> {
         Some(MirrorSize { width: width.parse().ok()?, height: height.parse().ok()? }).filter(|size| size.valid())
     };
     let end = match role.as_str() {
-        "host" => option("--bundle").filter(|app| valid_bundle_id(app)).zip(option("--path")).zip(size()).map(|((app, entry), size)| host::run(app, Path::new(entry), size)),
+        "host" => option("--bundle").filter(|app| valid_bundle_id(app)).zip(option("--path")).zip(size()).map(|((app, entry), size)| host::run(app, Path::new(entry), size, option("--automatic") == Some("yes"))),
         "view" => option("--title").map(|title| {
             let close_after = option("--close-after").and_then(|minutes| minutes.parse().ok()).unwrap_or(0);
             let look = view::Look { spanish: option("--language") == Some("es"), close_after, place: option("--place").map(PathBuf::from), quiet: option("--quiet") == Some("yes") };
@@ -111,11 +111,16 @@ impl AppMirror for Ends {
         self.status()
     }
 
-    fn share(&self, bundle_id: &str, path: &Path, size: MirrorSize) -> Result<MirrorSession, Code> {
+    fn share(&self, bundle_id: &str, path: &Path, size: MirrorSize, automatic: bool) -> Result<MirrorSession, Code> {
         // The path is the entry that the scan of this device found.
         let named = path.is_absolute() && path.extension().is_some_and(|kind| kind == "desktop") && path.file_stem().is_some_and(|name| name == bundle_id);
         let Some(entry) = path.to_str().filter(|_| named && valid_bundle_id(bundle_id) && size.valid()) else { return Err(MIRROR_FAILED) };
-        start("host", &["--bundle", bundle_id, "--path", entry, "--size", &format!("{}x{}", size.width, size.height)])
+        let size = format!("{}x{}", size.width, size.height);
+        let mut options = vec!["--bundle", bundle_id, "--path", entry, "--size", &size];
+        if automatic {
+            options.extend(["--automatic", "yes"]);
+        }
+        start("host", &options)
     }
 
     fn show(&self, title: &str, words: MirrorWords) -> Result<MirrorSession, Code> {
@@ -154,7 +159,7 @@ mod tests {
 
     #[test]
     fn sharing_refuses_what_is_no_entry_of_the_app_before_it_starts_anything() {
-        let share = |app: &str, path: &str, size| Ends.share(app, Path::new(path), size).err();
+        let share = |app: &str, path: &str, size| Ends.share(app, Path::new(path), size, false).err();
         let entry = "/usr/share/applications/org.gnome.Calculator.desktop";
         assert_eq!(share("--title", "/usr/share/applications/--title.desktop", MirrorSize::DEFAULT), Some(MIRROR_FAILED));
         assert_eq!(share("org.gnome.Calculator", entry, MirrorSize { width: 1, height: 1 }), Some(MIRROR_FAILED));

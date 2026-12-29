@@ -1,7 +1,7 @@
 //! What the audio server has now, as the adapter needs it: the programs that play or listen, the inputs, and the ports
 //! to link. It holds no connection, so its rules are tested without a server.
 
-use crate::platform::{AudioProcess, InputDevice, Route};
+use crate::platform::{meeting_audio::names_room_device, AudioProcess, InputDevice, Route};
 use std::collections::{BTreeMap, HashMap};
 
 pub type Properties = HashMap<String, String>;
@@ -269,18 +269,24 @@ impl Graph {
     }
 
     fn is_headphones(&self, node: &Node) -> bool {
+        let name = node.properties.get("node.description").map(|name| name.to_lowercase()).unwrap_or_default();
+        let says = |words: &[&str]| words.iter().any(|word| name.contains(word));
+        let named = says(&["headphone", "headset", "airpods", "earbuds", "earpods", "buds"]);
+        // A speakerphone says that it is a headset over Bluetooth, so its name comes first.
+        if !named && names_room_device(&name) {
+            return false;
+        }
         let device: Option<u32> = number(&node.properties, "device.id");
         let place = number(&node.properties, "card.profile.device").unwrap_or(0);
         if device.is_some_and(|device| self.headphones.get(&(device, Slot { place, plays: true })) == Some(&true)) {
             return true;
         }
-        let factor = |properties: &Properties| properties.get("device.form-factor").is_some_and(|kind| matches!(kind.as_str(), "headphone" | "headset" | "hands-free"));
+        // "hands-free" is a car kit or a speakerphone as often as a headset, so it says nothing.
+        let factor = |properties: &Properties| properties.get("device.form-factor").is_some_and(|kind| matches!(kind.as_str(), "headphone" | "headset"));
         if factor(&node.properties) || device.and_then(|device| self.devices.get(&device)).is_some_and(factor) {
             return true;
         }
-        let name = node.properties.get("node.description").map(|name| name.to_lowercase()).unwrap_or_default();
-        let says = |words: &[&str]| words.iter().any(|word| name.contains(word));
-        !says(&["speaker", "soundbar", "homepod", "boombox"]) && says(&["headphone", "headset", "airpods", "earbuds", "earpods", "buds"])
+        named && !says(&["speaker", "soundbar", "homepod", "boombox"])
     }
 
     /// The links that take the sound of these nodes to our stream, by their ports, with the node that gives it. What has

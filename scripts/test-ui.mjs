@@ -612,7 +612,68 @@ async function run() {
       assert(!await mutual.isChecked(), "the same switch takes the access back");
       await ctx.close();
     }
-    console.log("  ok  Devices: header, Ask for access, offline page, both halves of Connect a device, mutual control");
+    // A device that was paired here before with Messages only is not mutual control. The switch raises it, and off gives that back.
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1040, height: 640 } });
+      const p = await ctx.newPage();
+      attachErrorGuards(p);
+      await p.goto(`${base}/?preview&mutual=known`);
+      await waitForBoot(p);
+      await p.locator('.sidebar [data-view="devices"]').click();
+      await p.locator("#add-device").click();
+      const asked = p.locator("#permission-window[data-open]");
+      await asked.locator(".action-footer button").click();
+      await asked.waitFor({ state: "hidden", timeout: 5000 });
+      const connect = p.locator(".pair-window:visible");
+      await connect.locator("input:visible").first().fill("studio.local");
+      await p.keyboard.press("Enter");
+      await connect.locator(".pair-code-field").waitFor({ state: "visible", timeout: 5000 });
+      await connect.locator(".pair-form input:visible").first().fill("ana");
+      await connect.locator(".pair-code-field").fill("123456");
+      await connect.locator(".pair-result:visible .guide-actions").waitFor({ state: "visible", timeout: 15000 });
+      const mutual = connect.locator("[data-mutual]");
+      const shortcut = name => connect.locator(`.mutual-section [data-shortcut="${name}"][aria-checked="true"]`);
+      const settled = on => p.waitForFunction(on => { const box = document.querySelector("[data-mutual]"); return !box.disabled && box.checked === on; }, on, { timeout: 8000 });
+      await settled(false);
+      assert(await shortcut("messages").count() === 1, "a device paired with Messages only says so, with mutual control off");
+      await mutual.evaluate(node => node.click());
+      await settled(true);
+      assert(await shortcut("recommended").count() === 1, "mutual control raises a device that only left messages");
+      await mutual.evaluate(node => node.click());
+      await settled(false);
+      assert(await shortcut("messages").count() === 1, "turning it off gives back Messages only and keeps the device");
+      await ctx.close();
+    }
+    // With remote access off here nobody comes in, but what this device lends goes out from here and stays in its hands.
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1040, height: 640 } });
+      const p = await ctx.newPage();
+      attachErrorGuards(p);
+      await p.goto(`${base}/?preview&remote=off&mailbox-gone`);
+      await waitForBoot(p);
+      await p.locator('.sidebar [data-view="devices"]').click();
+      await p.locator("#device-list .device-toggle").first().click();
+      const pane = p.locator(".device-pane[data-open]");
+      await pane.locator('[data-tab="permissions"]').click();
+      await pane.locator(".permissions-paused").waitFor({ state: "visible", timeout: 5000 });
+      const inert = id => pane.locator(`[data-capability="${id}"]`).evaluate(node => node.closest("[inert]") !== null);
+      for (const id of ["tools", "actions", "screen", "hub"]) assert(await inert(id), `${id} waits while remote access is off`);
+      for (const id of ["passThrough", "providers"]) assert(!await inert(id), `${id} can still be turned off while remote access is off`);
+      const internet = pane.locator('[data-capability="passThrough"]');
+      assert(await internet.isChecked(), "the internet starts lent");
+      await pane.locator(".may-row", { has: p.locator('[data-capability="passThrough"]') }).locator(".permission-words").click();
+      await p.waitForTimeout(4000);
+      assert(!await internet.isChecked(), "the internet stays off after the app answered");
+      // A notice of a mailbox that is off now opens the page of its device, never an empty conversation.
+      await p.locator("#bell-button").click();
+      await p.locator("#bell-window").waitFor({ state: "visible", timeout: 5000 });
+      await p.locator("#bell-list button:visible", { hasText: "Mac mini de la sala" }).first().click();
+      await pane.getByText("You don’t control Mac mini de la sala").waitFor({ state: "visible", timeout: 5000 });
+      await p.waitForTimeout(600);
+      assert(await p.locator("#mailbox-window[data-open]").count() === 0, "a mailbox that is off opens no empty window");
+      await ctx.close();
+    }
+    console.log("  ok  Devices: header, Ask for access, offline page, both halves of Connect a device, mutual control, lending while remote access is off, a mailbox that is gone");
 
     // 4d. The question before an action (`confirmCard`): a card at the button that asked. Nothing of the page moves, the card
     // is whole in the window (and in the window that holds its button), and Escape, the cross or a press outside answer it.
@@ -940,6 +1001,66 @@ async function run() {
         assert(await recover(p).count() === 0, "notes that could be saved after the unlock ask for nothing");
         await p.locator("[data-meeting-row]").first().click();
         await p.waitForFunction(words => document.body.textContent.includes(words) || [...document.querySelectorAll("textarea")].some(area => area.value.includes(words)), text, { timeout: 5000 });
+      });
+      // "Lock meetings" in Settings asks the vault, not what the hidden library showed last: it locks after an unlock from another row.
+      await open("?meetings=locked", async p => {
+        await p.locator(".meetings-gear").click();
+        await p.locator("#meetings-settings-tab-voice").click();
+        await p.locator(".meetings-glossary").getByRole("button").filter({ visible: true }).first().click();
+        await p.locator("#permission-window .action-footer button").click();
+        await p.locator(".meetings-glossary-chip").first().waitFor({ state: "visible", timeout: 5000 });
+        await p.locator("#meetings-settings-tab-privacy").click();
+        const lock = p.getByRole("button", { name: "Lock meetings" }).filter({ visible: true }).first();
+        await lock.click();
+        await p.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.offsetParent && button.disabled && button.textContent.includes("Lock meetings")), null, { timeout: 5000 });
+        await p.locator("#meetings-settings-tab-voice").click();
+        await p.locator(".meetings-glossary").getByText("Meetings are locked. Open them first.").waitFor({ state: "visible", timeout: 5000 });
+      });
+      // The document too: a lock that comes by itself keeps what was typed a moment before, and the unlock saves it in its own meeting.
+      const writeInDocument = async (p, id, name, text) => {
+        await p.locator(`[data-meeting-row="${id}"]`).first().click();
+        const title = p.locator("textarea.doc-title:visible");
+        await title.waitFor({ state: "visible", timeout: 5000 });
+        await p.waitForTimeout(500);
+        if (name) await title.fill(name);
+        await p.getByRole("tab", { name: "Notes" }).filter({ visible: true }).first().click();
+        const notes = p.getByPlaceholder("Write your own notes.").filter({ visible: true });
+        await notes.waitFor({ state: "visible", timeout: 5000 });
+        await notes.fill(text);
+        return notes;
+      };
+      await open("?meetings=locked", async p => {
+        const [name, text] = ["Tiles for the kitchen", "Ask for two more boxes"];
+        await unlock(p);
+        await writeInDocument(p, "0000000000000001", name, text);
+        await lockByItself(p, text);
+        assert(!(await anywhere(p, name)), "no unsaved title stays on a page while the vault is locked");
+        await unlock(p);
+        assert(await recover(p).count() === 0, "edits that could be saved after the unlock ask for nothing");
+        await p.locator('[data-meeting-row="0000000000000001"]').first().click();
+        await p.waitForFunction(words => words.every(word => [...document.querySelectorAll("textarea")].some(area => area.value === word)), [name, text], { timeout: 5000 });
+        assert(await p.evaluate(words => [...document.querySelectorAll("textarea")].filter(area => area.value.includes(words)).length, text) === 1, "the notes are in one place");
+      });
+      // A vault that does not take them offers them, and the Lock button asks before it gives them up.
+      await open("?meetings=locked&notes-failure=persistent", async p => {
+        const text = "Ask for two more boxes";
+        await unlock(p);
+        await writeInDocument(p, "0000000000000001", "", text);
+        await lockByItself(p, text);
+        await unlock(p);
+        await p.getByText("Some changes to a meeting have not been saved.").filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5000 });
+        await recover(p).first().click();
+        await p.waitForFunction(words => [...document.querySelectorAll("textarea")].some(area => area.offsetParent && area.value === words), text, { timeout: 5000 });
+        await p.getByRole("button", { name: "Back to your meetings" }).filter({ visible: true }).first().click();
+        await p.locator(".meetings-gear").click();
+        await p.locator("#meetings-settings-tab-privacy").click();
+        await p.getByRole("button", { name: "Lock meetings" }).filter({ visible: true }).first().click();
+        await p.getByText("Locking now will discard everything that is not saved.").filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5000 });
+        await checkNoHorizontalOverflow(p, "unsaved edits");
+        await p.getByRole("button", { name: "Discard changes and lock" }).filter({ visible: true }).first().click();
+        await unlock(p);
+        await p.waitForTimeout(600);
+        assert(await recover(p).count() === 0 && !(await anywhere(p, text)), "edits that the person gave up do not come back");
       });
       await open("", async p => {
         await p.locator('[data-meeting-row="0000000000000001"]').click();

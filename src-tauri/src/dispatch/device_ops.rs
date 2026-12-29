@@ -427,22 +427,8 @@ pub(super) async fn run(
             }
         }
         Request::SetPeerPermissions { id, level } => {
-            let lost = app
-                .state::<crate::remote::service::Service>()
-                .set_permissions(&id, level)?;
-            // A device that lost Actions keeps no schedule and no run.
-            if lost.contains(&Capability::Actions) {
-                crate::actions::forget_peer(app, Some(&id));
-            }
-            // A device that lost the mailbox finds nothing waiting for it any more.
-            if lost.contains(&Capability::Mailbox) {
-                if let Some(mailbox) = app.try_state::<crate::remote::mailbox::Shared>() {
-                    mailbox.revoke_peer(&id);
-                }
-            }
-            if lost.contains(&Capability::Hub) {
-                let _ = tauri::Emitter::emit_to(app, "main", crate::remote::hub_channels::CHANGED_EVENT, ());
-            }
+            app.state::<crate::remote::service::Service>()
+                .change_permissions(&id, level, |lost| access_lost(app, &id, lost))?;
             Ok(Value::Null)
         }
         // A device removed here, or a device that controlled this one and ends its own access from there.
@@ -626,6 +612,23 @@ pub(super) async fn run(
             .map(|()| Value::Null);
         }
         _ => Err("badRequest"),
+    }
+}
+
+/// Ends what a device started here with the capabilities that it lost.
+pub(crate) fn access_lost(app: &AppHandle, id: &str, lost: &[Capability]) {
+    // A device that lost Actions keeps no schedule and no run.
+    if lost.contains(&Capability::Actions) {
+        crate::actions::forget_peer(app, Some(id));
+    }
+    // A device that lost the mailbox finds nothing waiting for it any more.
+    if lost.contains(&Capability::Mailbox) {
+        if let Some(mailbox) = app.try_state::<crate::remote::mailbox::Shared>() {
+            mailbox.revoke_peer(id);
+        }
+    }
+    if lost.contains(&Capability::Hub) {
+        let _ = tauri::Emitter::emit_to(app, "main", crate::remote::hub_channels::CHANGED_EVENT, ());
     }
 }
 

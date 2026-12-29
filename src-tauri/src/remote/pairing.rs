@@ -104,6 +104,8 @@ struct Inner {
     /// The device that came in with the code of the last window. The view takes it from here and never from what the list
     /// of devices gained meanwhile, because what the person chose for the new device goes to this one.
     paired: Option<String>,
+    /// Why the device that proved that code was not saved, when the person can do something about it.
+    refused: Option<&'static str>,
     generation: u64,
 }
 
@@ -127,6 +129,8 @@ pub struct Pairing {
     busy: AtomicBool,
     /// The device that proved the last code. Only it can ask this one to control it back (`super::pair_back`).
     proved: Mutex<Option<Proved>>,
+    /// The known devices that paired again, as they were before: what they lost is still to end (`Service::end_replaced`).
+    replaced: Mutex<Vec<Peer>>,
     /// Announces the open window on the local network, and only while it is open.
     advertiser: Arc<dyn Advertiser>,
     registration: Mutex<Option<Registration>>,
@@ -208,6 +212,7 @@ impl Pairing {
             changed: Condvar::new(),
             busy: AtomicBool::new(false),
             proved: Mutex::default(),
+            replaced: Mutex::default(),
             advertiser: Arc::new(advert::System),
             registration: Mutex::new(None),
             dial: None,
@@ -297,6 +302,7 @@ impl Pairing {
             let mut state = self.lock();
             state.generation += 1;
             state.paired = None;
+            state.refused = None;
             let generation = state.generation;
             state.window = Some(Window {
                 code: code.clone(),
@@ -379,6 +385,11 @@ impl Pairing {
         self.proved.lock().unwrap_or_else(|error| error.into_inner()).as_ref().is_some_and(|proved| proved.fresh(id, time))
     }
 
+    /// The known devices that paired again since the last call, as they were before.
+    pub(super) fn take_replaced(&self) -> Vec<Peer> {
+        std::mem::take(&mut *self.replaced.lock().unwrap_or_else(|error| error.into_inner()))
+    }
+
     /// Counts one more offer of the device `id`. Answers whether it may still make it.
     pub(super) fn take_offer(&self, id: &str, time: Duration) -> bool {
         let mut proved = self.proved.lock().unwrap_or_else(|error| error.into_inner());
@@ -458,7 +469,7 @@ impl Pairing {
         let (mut reader, mut writer) = (reader, writer);
         let result = self.answer_session(dial, own, at, &mut reader, &mut writer, key);
         if let Err(code) = result {
-            let _ = writer.write_all(error_line(code).as_bytes()).and_then(|()| writer.flush());
+            let _ = writer.write_all(error_line(pake::told(code)).as_bytes()).and_then(|()| writer.flush());
         }
         result
     }
@@ -482,19 +493,22 @@ impl Pairing {
         let permissions = self.take(window.generation)?;
         let controller = &claim.controller;
         let previous = self.peers.get(&controller.id);
-        let saved = self
-            .save_peer(controller, permissions)
-            .and_then(|_| {
-                let at = Destination::new(&claim.account, at.host(), Some(at.port()))?;
-                dial.keep(controller, &at, key)
-            })
-            .and_then(|()| claim.confirm(reader, writer));
-        if saved.is_err() {
-            // The other device does not know this one, so this one keeps nothing of it.
-            dial.forget(&controller.id);
-            self.put_back(&controller.id, previous);
-        } else {
-            self.note_proved(&controller.id);
+        // One that is refused changes nothing of the known device whose id it says.
+        let saved = self.save_peer(controller, permissions).and_then(|_| {
+            let kept = Destination::new(&claim.account, at.host(), Some(at.port())).and_then(|at| dial.keep(controller, &at, key));
+            let saved = kept.and_then(|()| claim.confirm(reader, writer));
+            if saved.is_err() {
+                // The other device does not know this one, so this one keeps nothing of it.
+                if kept.is_ok() {
+                    dial.forget(&controller.id);
+                }
+                self.put_back(&controller.id, previous);
+            }
+            saved
+        });
+        match saved {
+            Ok(()) => self.note_proved(&controller.id),
+            Err(code) => self.note_refused(code),
         }
         let _ = self.log.append(&Entry::new(Some(&controller.id), Some(&controller.name), "paired", saved.err().unwrap_or("ok")));
         saved
@@ -539,8 +553,9 @@ impl Pairing {
                 expires: Some(window.ends),
                 attempts_left: window.attempts,
                 paired: None,
+                refused: None,
             },
-            _ => State { paired: state.paired.clone(), ..State::closed() },
+            _ => State { paired: state.paired.clone(), refused: state.refused, ..State::closed() },
         }
     }
 
@@ -560,7 +575,7 @@ impl Pairing {
         };
         if let Err(code) = result {
             let _ = writer
-                .write_all(error_line(code).as_bytes())
+                .write_all(error_line(pake::told(code)).as_bytes())
                 .and_then(|()| writer.flush());
         }
     }
@@ -627,7 +642,10 @@ impl Pairing {
             "paired",
             outcome,
         ));
-        saved.map_err(|_| "pairingSaveFailed")?;
+        saved.map_err(|code| {
+            self.note_refused(code);
+            if code == pake::KNOWN_HERE { code } else { "pairingSaveFailed" }
+        })?;
         self.note_proved(&start.device.id);
         pake::send(
             writer,
@@ -694,7 +712,7 @@ impl Pairing {
 
     /// Saves the controller as a peer with the permissions chosen here, and its line. A failure
     /// puts the peer list back as it was.
-    fn save(
+    pub(super) fn save(
         &self,
         device: &ControllerInfo,
         permissions: PeerPermissions,
@@ -715,12 +733,19 @@ impl Pairing {
         peer.permissions = permissions;
         // The id is only what the device says, and its key is what it proves on every connection. One with another key is
         // another device, which would take the place of the known one.
-        if self.peers.get(&device.id).is_some_and(|known| known.public_key != peer.public_key) {
-            return Err("pairingHostMismatch");
+        let known = self.peers.get(&device.id);
+        if known.as_ref().is_some_and(|known| known.public_key != peer.public_key) {
+            return Err(pake::KNOWN_HERE);
         }
         self.peers.insert(peer.clone())?;
+        self.replaced.lock().unwrap_or_else(|error| error.into_inner()).extend(known);
         self.lock().paired = Some(device.id.clone());
         Ok(peer)
+    }
+
+    /// Keeps a refusal that the person can end, for the window that shows the code.
+    fn note_refused(&self, code: &'static str) {
+        self.lock().refused = [pake::KNOWN_HERE, pake::KNOWN_THERE].into_iter().find(|known| *known == code);
     }
 
     /// Puts the entry of a peer back as it was before a pairing that failed.

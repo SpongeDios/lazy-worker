@@ -50,7 +50,7 @@ const KNOWN_CODES: &[&str] = &[
     "lidAuthorizationFailed", "lidChangeFailed", "lidNeedsLocalPermission", "lineTooLong",
     "localOnly", "loginLaunchCheckFailed", "loginLaunchRequiresBundle",
     "loginLaunchSaveFailed", "networkInvalid", "notPaired", "notPermitted", "pairingBusy",
-    "pairBackClosed", "pairingHostMismatch",
+    "pairBackClosed", "pairingHostMismatch", "pairingKnownThere",
     "pairingClosed", "pairingCodeInvalid", "pairingFailed", "pairingSaveFailed",
     "peerInvalid", "peersFileInvalid", "peersFull", "permissionRequired", "proxyExited",
     "proxyLaunchFailed", "proxyLaunchUnsupported", "proxyPortInUse", "proxyServerInvalid",

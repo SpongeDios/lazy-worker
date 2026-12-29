@@ -8,7 +8,7 @@
 use super::{check_private_file, identity::DeviceId, read_small, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -137,8 +137,8 @@ fn valid(id: &str, bundle_id: &str) -> bool {
 }
 
 /// The applications that open by themselves once their device answers: at launch the marks of Quick start and the windows
-/// that were open when the app last ended, and later a window whose connection was lost. A device is handed out once for
-/// each time that something is added, so closing its windows never opens them again in the same run.
+/// that were open when the app last ended, and later a window whose connection was lost. An application is handed out
+/// once for each time that it is added, so closing its window never opens it again in the same run.
 #[derive(Default)]
 pub struct Pending(Mutex<Waiting>);
 
@@ -148,6 +148,10 @@ struct Waiting {
     devices: HashMap<String, Vec<(String, Instant)>>,
     /// Applications that ended at their device: `Pending::ended`.
     ended: HashMap<Mark, Instant>,
+    /// Applications that `take` handed out and nobody opened yet: the person may open or close one meanwhile.
+    handed: HashSet<Mark>,
+    /// How many times in a row the window of each was lost soon after it opened.
+    short: HashMap<Mark, u32>,
     /// When the app last had a reason to look for the devices on its own.
     armed: Option<Instant>,
 }
@@ -160,6 +164,14 @@ pub const LOOK_FOR: Duration = Duration::from_secs(10 * 60);
 const FRESH: Duration = Duration::from_secs(45);
 /// How long a device has to go away after an application ended there, for that end to be the device shutting down.
 const SHUTS_DOWN: Duration = Duration::from_secs(150);
+/// How long a window must have been open for its loss to be the first one again.
+const LIVED: Duration = Duration::from_secs(60);
+/// How long a lost window waits before the first try: a device that restarts Lazy Worker needs a moment.
+const COMES_BACK: Duration = Duration::from_secs(5);
+/// The longest wait of a window that is lost again and again.
+const LONGEST: Duration = Duration::from_secs(30 * 60);
+/// How long a window that the system here closed waits: this app ends first, unless the person cancels the shutdown.
+const CANCELED: Duration = Duration::from_secs(60);
 
 impl Pending {
     fn lock(&self) -> MutexGuard<'_, Waiting> {
@@ -186,6 +198,29 @@ impl Pending {
         self.lock().put(mark, after);
     }
 
+    /// The window was lost after it was open for `lived`. It opens again, and one that never lasts waits twice as long
+    /// each time.
+    pub fn lost(&self, mark: &Mark, lived: Duration) {
+        let mut waiting = self.lock();
+        if lived >= LIVED {
+            waiting.short.remove(mark);
+            waiting.armed = Some(Instant::now());
+            return waiting.put(mark, COMES_BACK);
+        }
+        let times = waiting.short.get(mark).map_or(1, |times| times + 1).min(16);
+        waiting.short.insert(mark.clone(), times);
+        if times == 1 {
+            waiting.armed = Some(Instant::now());
+        }
+        waiting.put(mark, (COMES_BACK * (1 << times)).min(LONGEST));
+    }
+
+    /// The system here closed the window with every other one. When the app is still here later, the person canceled the
+    /// shutdown, and the window opens again.
+    pub fn closed_by_system(&self, mark: &Mark) {
+        self.add(mark, CANCELED);
+    }
+
     /// The application ended at its device. A device that shuts down closes its applications first, so `settle` says
     /// later which of the two it was.
     pub fn ended(&self, mark: &Mark) {
@@ -196,7 +231,10 @@ impl Pending {
     pub fn forget(&self, id: &str, bundle_id: Option<&str>) {
         let gone = |bundle: &str| bundle_id.is_none_or(|one| one == bundle);
         let mut waiting = self.lock();
-        waiting.ended.retain(|mark, _| mark.id != id || !gone(&mark.bundle_id));
+        let stays = |mark: &Mark| mark.id != id || !gone(&mark.bundle_id);
+        waiting.ended.retain(|mark, _| stays(mark));
+        waiting.handed.retain(stays);
+        waiting.short.retain(|mark, _| stays(mark));
         if let Some(bundles) = waiting.devices.get_mut(id) {
             bundles.retain(|(bundle, _)| !gone(bundle));
         }
@@ -260,17 +298,27 @@ impl Pending {
             }
             let (ready, later): (Vec<_>, Vec<_>) = std::mem::take(bundles).into_iter().partition(|(_, at)| *at <= now);
             *bundles = later;
-            taken.push((id.clone(), ready.into_iter().map(|(bundle, _)| bundle).collect()));
+            taken.push((id.clone(), ready.into_iter().map(|(bundle, _)| bundle).collect::<Vec<_>>()));
+        }
+        for (id, bundles) in &taken {
+            waiting.handed.extend(bundles.iter().map(|bundle| Mark { id: id.clone(), bundle_id: bundle.clone() }));
         }
         waiting.devices.retain(|_, bundles| !bundles.is_empty());
         taken.sort();
         taken
+    }
+
+    /// Asked right before an application that `take` handed out opens. False when the person opened it, closed it or
+    /// forgot its device meanwhile.
+    pub fn still(&self, mark: &Mark) -> bool {
+        self.lock().handed.remove(mark)
     }
 }
 
 impl Waiting {
     fn put(&mut self, mark: &Mark, after: Duration) {
         self.ended.remove(mark);
+        self.handed.remove(mark);
         let bundles = self.devices.entry(mark.id.clone()).or_default();
         bundles.retain(|(bundle, _)| *bundle != mark.bundle_id);
         bundles.push((mark.bundle_id.clone(), Instant::now() + after));
@@ -286,13 +334,16 @@ pub enum Retry {
 
 /// `looking` says whether the app still looks for devices on its own (`Pending::looking`).
 pub fn retry(code: &str, looking: bool) -> Retry {
+    let pause = Duration::from_secs(if looking { 30 } else { 120 });
     match code {
         // The device answered and does not share it: only a person changes that.
         "useApplicationsNotAllowed" | "notPermitted" | "notPaired" | "appNotFound" | "appRouteOff" | "badRequest"
         | crate::platform::MIRROR_NEEDS_SHELL | crate::platform::MIRROR_UNSUPPORTED => Retry::GiveUp,
-        // A device that has just started, or whose screen is locked, may share it in a moment.
+        // The person there locks and unlocks the device, and stops using the application, whenever they do.
+        crate::platform::MIRROR_LOCKED | crate::platform::MIRROR_IN_USE => Retry::After(pause),
+        // A device that has just started may share it in a moment.
         "appRouteFailed" | "busy" | crate::platform::MIRROR_FAILED | crate::platform::MIRROR_NOT_ALLOWED if !looking => Retry::GiveUp,
-        _ => Retry::After(Duration::from_secs(if looking { 30 } else { 120 })),
+        _ => Retry::After(pause),
     }
 }
 
@@ -444,6 +495,60 @@ mod tests {
         assert!(!pending.waiting());
     }
 
+    /// How long the one application of `A` waits now, to the second.
+    fn waits(pending: &Pending) -> u64 {
+        let at = pending.lock().devices[A][0].1;
+        at.saturating_duration_since(Instant::now()).as_secs_f64().round() as u64
+    }
+
+    #[test]
+    fn a_window_that_never_lasts_waits_longer_each_time_and_one_that_lasted_starts_over() {
+        let pending = Pending::default();
+        let lose = |lived: u64| {
+            pending.lost(&mark(A, TEXT), Duration::from_secs(lived));
+            waits(&pending)
+        };
+        assert_eq!([lose(3), lose(59), lose(0), lose(0)], [10, 20, 40, 80]);
+        assert_eq!([lose(60), lose(3)], [5, 10]);
+        let longest = (0..40).map(|_| lose(0)).max();
+        assert_eq!(longest, Some(30 * 60));
+        // The person opened or closed it: what came before does not count.
+        pending.forget(A, Some(TEXT));
+        assert!(!pending.waiting());
+        assert_eq!(lose(3), 10);
+    }
+
+    #[test]
+    fn a_window_lost_soon_is_looked_for_once_and_not_for_ever() {
+        let pending = Pending::default();
+        pending.lost(&mark(A, TEXT), Duration::ZERO);
+        let first = pending.lock().armed;
+        assert!(first.is_some());
+        pending.lost(&mark(A, TEXT), Duration::ZERO);
+        assert_eq!(pending.lock().armed, first);
+    }
+
+    #[test]
+    fn a_window_that_the_system_closed_opens_again_when_the_shutdown_was_canceled() {
+        let pending = Pending::default();
+        pending.closed_by_system(&mark(A, TEXT));
+        assert_eq!(waits(&pending), CANCELED.as_secs());
+    }
+
+    #[test]
+    fn what_was_handed_out_opens_only_if_the_person_did_not_open_or_close_it_meanwhile() {
+        let pending = Pending::default();
+        let notes = mark(A, "com.apple.Notes");
+        pending.arm(&[mark(A, TEXT), notes.clone(), mark(B, TEXT)]);
+        assert_eq!(pending.take(|_| true, |_| true).len(), 2);
+        assert!(pending.still(&mark(A, TEXT)));
+        assert!(!pending.still(&mark(A, TEXT)), "once");
+        pending.forget(A, Some(&notes.bundle_id));
+        assert!(!pending.still(&notes));
+        pending.forget(B, None);
+        assert!(!pending.still(&mark(B, TEXT)));
+    }
+
     #[test]
     fn an_application_that_ended_opens_again_only_when_its_device_went_away_after_it() {
         let pending = Pending::default();
@@ -476,5 +581,10 @@ mod tests {
         assert_eq!(retry("appMirrorFailed", true), Retry::After(Duration::from_secs(30)));
         assert_eq!(retry("appMirrorFailed", false), Retry::GiveUp);
         assert_eq!(retry("sshUnreachable", false), Retry::After(Duration::from_secs(120)));
+        // These two are of the person there, and never a missing permission.
+        for code in ["screenLocked", "appMirrorInUse"] {
+            assert_eq!(retry(code, true), Retry::After(Duration::from_secs(30)));
+            assert_eq!(retry(code, false), Retry::After(Duration::from_secs(120)));
+        }
     }
 }

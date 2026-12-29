@@ -1,5 +1,6 @@
 import { desktop, type HubShareList, type MeetingsOutput, type MeetingsSettings, type SharedProviders } from "../bridge/desktop";
 import { findHubPassThrough, hubPassThroughItems, hubPassThroughState, sameMeetingsOutput, type HubPassThroughItem } from "../bridge/hub-pass-through";
+import { mayUseInternet } from "../bridge/desktop-types";
 import type { Message } from "../i18n/messages";
 import { drawIcons, fill, h, icon, labels, setText } from "../ui/dom";
 import { setHidden } from "../ui/motion";
@@ -116,7 +117,7 @@ export function mountExit(host: Host) {
       if (shared.get(id)?.read === "failed") return named("meetingsExitAwayUnknown");
       const there = sharedOf(id);
       if (!there) return undefined;
-      if (!there.control) return named("meetingsExitAwayControl");
+      if (!mayUseInternet(there)) return named("meetingsExitAwayControl");
       if (!there.passThrough) return named(there.remotePower === false ? "meetingsExitAwayOffThere" : "meetingsExitAwayOff");
       return undefined;
     }
@@ -164,7 +165,7 @@ export function mountExit(host: Host) {
       if (!there) {
         return { state: "checking", label: t("meetingsExitConnecting"), tip: joinTip(place, t("meetingsExitChecking"), changeWord) };
       }
-      if (!there.control) {
+      if (!mayUseInternet(there)) {
         return { state: "offline", label: dest, suffix: offlineSuffix, tip: joinTip(place, t("meetingsExitNeedsControl"), changeWord) };
       }
       if (!there.passThrough) {
@@ -278,21 +279,21 @@ export function mountExit(host: Host) {
       const { card, title, note, power, hint } = deviceCardOf(device.id);
       const there = sharedOf(device.id);
       const failed = shared.get(device.id)?.read === "failed";
-      const on = device.online !== false && there?.passThrough === true && there.control;
+      const on = device.online !== false && there?.passThrough === true && mayUseInternet(there);
       const named = (key: Message) => fill(t(key), { device: device.name });
       setText(title, device.name);
       setText(note, device.online === false ? t("meetingsExitDeviceOffline")
         : failed ? t("meetingsExitUnknown")
         : !there ? t("meetingsExitChecking")
-        : !there.control ? t("meetingsExitNeedsControl")
+        : !mayUseInternet(there) ? t("meetingsExitNeedsControl")
         : there.passThrough ? t("meetingsExitOn") : t("meetingsExitOff"));
       // A Shared internet that is off says how to turn it on: here, when that device lets this one, or there.
-      const canPower = device.online !== false && there?.control === true && !there.passThrough && there.remotePower !== false;
+      const canPower = device.online !== false && there !== undefined && mayUseInternet(there) && !there.passThrough && there.remotePower !== false;
       setHidden(power, !canPower && !busy.has(device.id));
       power.disabled = busy.has(device.id);
       power.setAttribute("aria-label", named("passThroughPowerOn"));
       const tipKey: Message | undefined = device.online === false ? undefined
-        : there && !there.control ? "meetingsExitControlHint"
+        : there && !mayUseInternet(there) ? "meetingsExitControlHint"
         : there && !there.passThrough ? (canPower ? "meetingsExitTurnOnHint" : "meetingsExitTurnOnThere")
         : undefined;
       setText(hint, tipKey ? named(tipKey) : "");

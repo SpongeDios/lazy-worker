@@ -28,6 +28,9 @@ export type PairingApi = {
   syncTicker: () => void;
 };
 
+/** What the window says when it closed and nobody paired. */
+const endedWords = { ended: "pairEnded", pairingKnownHere: "pairKnownHere", pairingKnownThere: "pairKnownThere" } as const;
+
 export function mountAllowControl(ctx: DevicesContext): PairingApi {
   const { host, t, fileGrants, registry, bind, codeFilter, seconds, settleIcons, deviceList } = ctx;
   const store = ctx.sensitive;
@@ -277,7 +280,7 @@ export function mountAllowControl(ctx: DevicesContext): PairingApi {
     const mine = ctx.overview?.devices.some(({ id }) => id === outcomePeer) === true;
     if (paired) fadeText(mutualWords, fill(t(mine ? "mutualCame" : "mutualThere"), { name: outcomeName ?? "" }));
     setHidden(mutualRow, !paired);
-    const outcome = stage !== "done" ? undefined : outcomeName === undefined ? t("pairEnded") : fill(t("pairPaired"), { name: outcomeName });
+    const outcome = stage !== "done" ? undefined : outcomeName === undefined ? t(endedWords[state?.refused ?? "ended"]) : fill(t("pairPaired"), { name: outcomeName });
     if (outcome !== resultShown) {
       resultShown = outcome;
       if (outcome !== undefined) pairResult.show(outcome, outcomeName !== undefined);
@@ -306,6 +309,7 @@ export function mountAllowControl(ctx: DevicesContext): PairingApi {
     if (opening) return;
     opening = true;
     openFailed = false;
+    appliedFor = undefined;
     resetGrant();
     renderPairWindow();
     // The loader shows at least `MIN_LOADING`, so a fast answer does not flash it.

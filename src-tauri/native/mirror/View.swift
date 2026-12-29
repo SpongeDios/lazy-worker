@@ -156,8 +156,12 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var placing = false
     var fullScreen = false
     var keeping: DispatchWorkItem?
-    /// The system told every application that it shuts down or that the person logs out.
+    /// The system closes every application.
     var systemEnds = false
+    /// When the system said that it shuts down or that the person logs out, which the person may still cancel.
+    var powerOffNs: UInt64 = 0
+    /// When the displays last changed. The system moves windows then.
+    var displaysNs: UInt64 = 0
 
     init(wire: Wire, title: String?, waiting words: String?, spanish: Bool, closeAfter: Int = 0, place: URL? = nil, quiet: Bool = false) {
         self.wire = wire
@@ -171,11 +175,13 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    /// Quitting is the person closing the window, unless the system asks every application to quit: that one says why.
+    /// Quitting is the person closing the window, unless the system asks every application to quit: that one says why, or
+    /// comes right after the word that the system ends. A shutdown that the person canceled does not count later.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == AEEventID(kAEQuitApplication) {
             let reason = AEKeyword(kAEQuitReason)
-            if event.attributeDescriptor(forKeyword: reason) != nil || event.paramDescriptor(forKeyword: reason) != nil { systemEnds = true }
+            systemEnds = event.attributeDescriptor(forKeyword: reason) != nil || event.paramDescriptor(forKeyword: reason) != nil
+                || (powerOffNs != 0 && nowNs() - powerOffNs < 60_000_000_000)
         }
         return .terminateNow
     }
@@ -200,8 +206,12 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.addTitlebarAccessoryViewController(accessory)
         menus()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.systemEnds = true
+            self?.powerOffNs = nowNs()
         }
+        // It says so before the displays change and after, for each one. This object lives as long as the program.
+        CGDisplayRegisterReconfigurationCallback({ _, _, viewer in
+            viewer.map { Unmanaged<Viewer>.fromOpaque($0).takeUnretainedValue().displaysChange() }
+        }, Unmanaged.passRetained(self).toOpaque())
         view.wantsLayer = true
         view.layer?.contentsGravity = .resizeAspect
         view.layer?.backgroundColor = NSColor.black.cgColor
@@ -440,9 +450,10 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func showInUseText() {
-        let on = deviceName.isEmpty ? (spanish ? "el otro dispositivo" : "the other device") : deviceName
-        inUseLabel.stringValue = spanish ? "En uso en \(on)" : "In use on \(on)"
+        inUseLabel.stringValue = spanish ? "En uso en \(there)" : "In use on \(there)"
     }
+
+    var there: String { deviceName.isEmpty ? (spanish ? "el otro dispositivo" : "the other device") : deviceName }
 
     func setInUse(_ on: Bool) {
         DispatchQueue.main.async {
@@ -462,14 +473,17 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         endCode = reason == .over ? Exit.gone : Exit.closed
         let minutes = body.count >= 3 ? Int(readBE(body, 1, UInt16.self)) : (reason == .hidden ? 10 : 30)
         let span = minutes == 60 ? "1 h" : "\(minutes) min"
-        let text: String
+        var text = ""
         switch reason {
         case .idle: text = spanish ? "Se cerró tras \(span) sin uso" : "Closed after \(span) without use"
         case .hidden: text = spanish ? "Se cerró tras \(span) fuera de vista" : "Closed after \(span) out of sight"
+        case .stopped: break
         case .over: return
         }
         onCleanup { sleep(4) }
         DispatchQueue.main.async {
+            // The name of the device is of this thread.
+            if reason == .stopped { text = self.spanish ? "Se detuvo en \(self.there)" : "Stopped on \(self.there)" }
             self.inUseOn = true
             self.resumeButton?.isHidden = true
             self.inUseLabel.stringValue = text
@@ -609,13 +623,27 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidMove(_ notification: Notification) { keepPlace() }
     func windowDidResize(_ notification: Notification) { keepPlace() }
 
-    /// Keeps the place that the person gives the window, once they stop moving it.
+    /// The displays change, and the system moves the window with them. That is no place that the person chose, so a move
+    /// that was about to be kept is not.
+    func displaysChange() {
+        displaysNs = nowNs()
+        guard let moving = keeping else { return }
+        moving.cancel()
+        keeping = nil
+        arranged = false
+    }
+
+    /// Keeps the place that the person gives the window, once they stop moving it. The system moves it too for a moment
+    /// after the displays change, unless the person holds it then.
     func keepPlace() {
         guard let kept, placed, !placing, !fullScreen, let panel, !panel.isMiniaturized else { return }
+        guard displaysNs == 0 || nowNs() - displaysNs > 3_000_000_000 || NSEvent.pressedMouseButtons & 1 != 0 else { return }
         arranged = true
         keeping?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.fullScreen, !panel.isMiniaturized else { return }
+            guard let self else { return }
+            self.keeping = nil
+            guard !self.fullScreen, !panel.isMiniaturized else { return }
             let frame = panel.frame
             guard let data = try? JSONSerialization.data(withJSONObject: [frame.minX, frame.minY, frame.width, frame.height].map(Double.init)) else { return }
             do { try data.write(to: kept, options: .atomic) } catch { note("the place of the window was not kept") }

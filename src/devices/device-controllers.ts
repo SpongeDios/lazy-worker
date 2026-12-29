@@ -244,7 +244,8 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
           ? { question: t("mailboxOffConfirm"), detail: fill(t("mailboxOffDetail"), { n: pending }) } : undefined;
       },
     });
-    // With remote access off nobody comes in: the permissions wait, dimmed, and the line leads to the way to turn it on.
+    // With remote access off nobody comes in: what it controls here waits, dimmed, and the line leads to the way to turn it
+    // on. What this device lends to one that it controls goes out over its own link, so those switches stay in use.
     const pausedText = h("span");
     const pausedGo = actionButton({ icon: "power", label: t("controllersPausedGo"), onClick: () => ctx.showAccess() });
     const pausedBox = collapse(notice({ icon: "lock-keyhole", text: pausedText, tone: "warning", class: "permissions-paused", action: pausedGo }));
@@ -263,16 +264,15 @@ export function mountControllers(ctx: DevicesContext): ControllersApi {
       if (!current) return;
       const overview = ctx.overview?.thisDevice;
       const on = sensitiveIds.filter(kind => sensitiveState(current!, kind).on);
+      const waits = paused();
       for (const kind of sensitiveIds) rows[kind].set(sensitiveState(current, kind));
       panel.update({
         level: current.permissions.level, offered: registry().map(({ id: capability }) => capability), recommended: overview?.recommendedLevel ?? { kind: "paired" },
         sensitive: on.length > 0, sensitiveWords: sensitiveSummary(t, sensitiveIds.map(sensitiveLabel), on.map(sensitiveLabel)),
+        paused: waits ? { lends: mine } : undefined,
       });
-      const waits = paused();
       pausedBox.set(waits);
-      setText(pausedText, fill(t("permsPaused"), { name: current.name }));
-      panel.root.toggleAttribute("data-paused", waits);
-      panel.root.inert = waits;
+      setText(pausedText, fill(t(mine ? "permsPausedMutual" : "permsPaused"), { name: current.name }));
       setText(removeText, fill(t(mine ? "removeAccessMutual" : canControl(current) ? "removeAccessControlled" : "removeAccessMessages"), { name: current.name }));
     }
     const view = {

@@ -1,4 +1,4 @@
-import { builtInClient, type LostLaunch, type ProviderServerState, type ProxyApp, type SharedProviderServer } from "../bridge/desktop-types";
+import { builtInClient, mayUseInternet, type LostLaunch, type ProviderServerState, type ProxyApp, type SharedProviderServer } from "../bridge/desktop-types";
 import type { Message } from "../i18n/messages";
 import { reasonWords } from "./proxy-route-keys";
 import type { ProxyContext } from "./proxy-context";
@@ -12,7 +12,7 @@ export const shortReasons: Partial<Record<Message, Message>> = {
   deviceOfflineTip: "statusOffline", passThroughOffOn: "statusPassThroughOff", providerOffOn: "statusServerOff",
   providerOff: "statusServerOffHere", providerChoose: "statusServerGone", routeDeviceGone: "statusDeviceGone",
   routeHubGone: "statusNotShared", hubNotShared: "statusNotShared", providerNotShared: "statusNotShared",
-  hubChannelUnavailable: "statusNotReady", passThroughNeedsControl: "routeNeedsControl",
+  hubChannelUnavailable: "statusNotReady", passThroughNeedsControl: "routeNeedsControlShort",
 };
 /** A note shows when this many connections of one app fail within `troubleWindow` seconds. */
 const troubleCount = 3;
@@ -128,13 +128,13 @@ export function blocked(ctx: ProxyContext, app: ProxyApp): Message | undefined {
   // `{server}` stood for a typed Pass-through address, which no longer exists.
   if (!isBuiltIn(app) && command(app).includes("{server}")) return "proxyNamesServer";
   if (route.kind === "devicePlan") {
-    // Leaving through another device uses this Mac's Control there, so only the person here does it.
+    // Leaving through another device uses what that device lets this Mac do, so only the person here does it.
     if (s.locked) return "localOnly";
     if (s.devicesLoaded && !s.pairedDevices.some(device => device.id === route.device)) return "routeDeviceGone";
     if (onlineOf(ctx, route.device) === false) return "deviceOfflineTip";
     const shared = s.sharedCache.get(route.device);
     if (shared && shared !== "failed") {
-      if (!shared.control) return "passThroughNeedsControl";
+      if (!mayUseInternet(shared)) return "passThroughNeedsControl";
       // Off means off for everyone: a Pass-through that is off there opens nothing here.
       if (!shared.passThrough) return "passThroughOffOn";
     }

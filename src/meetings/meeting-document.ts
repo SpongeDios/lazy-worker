@@ -19,6 +19,7 @@ import { createBridge } from "./meeting-bridge";
 import { clock, LiveModel, markedIds, meetingTitle, formatSwitch, picturesWords, speakerName, transcriptDrawer, turnsOf, type LiveRecording, type LiveSegment, type SummaryEvent, type SummaryStage, type Turn } from "./meeting-live";
 import { gapsOf } from "./meeting-losses";
 import { meetingParticipants, participantsOf } from "./meeting-participants";
+import { type DocumentDrafts, type Stored, storedAfter, storedOf, type Visit } from "./document-drafts";
 import { meetingParts } from "./meeting-parts";
 import { mountVoicePopover, pictureCaption, pictureViewer, quotesOf } from "./meeting-voices";
 import { voiceNaming } from "./voice-join";
@@ -42,7 +43,8 @@ export type MeetingDocumentTab = "summary" | "notes" | "transcript";
  *
  * Nothing the person writes is lost. Every change is queued and saved to the vault through `updateMeeting` a moment after
  * the person stops (and at once when they leave the document, close a menu, or change the view). A save that fails keeps
- * its change and tries again with the next one. The text of a meeting is only ever set as text.
+ * its change and tries again with the next one, and what the vault did not take before it locked waits in `drafts` for the
+ * unlock. The text of a meeting is only ever set as text.
  */
 type Host = {
   translate(key: Message): string;
@@ -73,6 +75,8 @@ type Host = {
   library(): MeetingItem[];
   /** Who writes the summaries: whether the person chose it, and the place where they do. */
   summaries?: { chosen(): boolean; choose(from: HTMLElement): void };
+  /** Where an edit waits when the vault locks before it is saved. */
+  drafts: DocumentDrafts;
 };
 
 const SAVE_DELAY = 1200;
@@ -125,6 +129,8 @@ export function mountMeetingDocument(host: Host) {
   let timer = 0;
   let chain: Promise<void> = Promise.resolve();
   let saveEpoch = 0;
+  /** What the vault has of the open meeting, as far as this page knows. */
+  let stored: Stored | null = null;
   let poll = 0;
   /** A pass is being asked for (the reset and the request before `poll` starts): the summary is locked as while it writes. */
   let starting = false;
@@ -159,6 +165,12 @@ export function mountMeetingDocument(host: Host) {
     timer = window.setTimeout(() => void flush(), SAVE_DELAY);
   }
 
+  /** The open meeting as its edits are kept if the vault locks: the visit, what the vault had, and the names on screen. */
+  function visit(): Visit | null {
+    if (!meeting || !stored) return null;
+    return { key: `${meeting.id}:${saveEpoch}`, id: meeting.id, label: meetingTitle(meeting, t), stored, names: { folder: folderButton.textContent ?? "", kind: root.querySelector(".doc-kind-button")?.textContent ?? "" } };
+  }
+
   /** Saves what is queued. A failure puts the change back, so the next save sends it again. Resolves when it is done. */
   function flush(): Promise<void> {
     window.clearTimeout(timer);
@@ -174,13 +186,22 @@ export function mountMeetingDocument(host: Host) {
       const change = pending;
       if (Object.keys(change).length === 0) return;
       pending = {};
+      const from = visit();
       try {
         await desktop.updateMeeting(id, change);
-        if (epoch !== saveEpoch || meeting?.id !== id) return;
+        if (epoch !== saveEpoch || meeting?.id !== id) {
+          if (from) host.drafts.arrived(from.key, change);
+          return;
+        }
+        if (stored) stored = storedAfter(stored, change);
         if (change.summaryDoc !== undefined || change.tasks) meeting.edited = true;
         host.changed();
       } catch (error) {
-        if (epoch !== saveEpoch || meeting?.id !== id) return;
+        if (epoch !== saveEpoch || meeting?.id !== id) {
+          // The vault locked under this save, and the page is closed or shows another meeting.
+          if (from) host.drafts.hold(from, change, true);
+          return;
+        }
         // The next write takes this patch and the newer edits together, in the order they were written.
         pending = { ...change, ...pending };
         if (change.summaryDoc !== undefined) docDirty = true;
@@ -1074,6 +1095,7 @@ export function mountMeetingDocument(host: Host) {
     meeting.voices = next.voices;
     meeting.segments = next.segments;
     meeting.people = next.people;
+    if (stored) stored = { ...stored, people: storedOf(next).people };
     meeting.unnamed = next.unnamed;
     meeting.waiting = next.waiting;
     segments = new Map(next.segments.map(line => [line.id, line]));
@@ -1501,6 +1523,7 @@ export function mountMeetingDocument(host: Host) {
     const changedDocument = meeting?.id !== next.id;
     if (changedDocument) organize.reset();
     meeting = next;
+    stored = storedOf(next);
     if (changedDocument) {
       trial = null;
       void loadTrial();
@@ -1696,7 +1719,9 @@ export function mountMeetingDocument(host: Host) {
       setPanel(false);
       failedPass = false;
       failedCode = null;
-      const next = await desktop.getMeeting(id);
+      let next = await desktop.getMeeting(id);
+      // The vault answered, so it is open: what waited for this meeting goes in before the page shows it.
+      if (await host.drafts.releaseOf(id)) next = await desktop.getMeeting(id);
       if (!current()) return;
       setHidden(root, false);
       root.inert = false;
@@ -1724,6 +1749,11 @@ export function mountMeetingDocument(host: Host) {
       const closing = saveEpoch;
       if (locked) {
         window.clearTimeout(timer);
+        // Nobody asked before this lock, so what is not saved waits for the unlock. After the Lock button nothing is left here.
+        if (docDirty) pending.summaryDoc = currentDoc();
+        const from = visit();
+        host.drafts.follow(chain);
+        if (from) host.drafts.hold(from, pending);
         pending = {};
         docDirty = false;
       } else if (!(await canLeave())) return false;
@@ -1748,6 +1778,7 @@ export function mountMeetingDocument(host: Host) {
       transcriptList.replaceChildren();
       segments = new Map();
       meeting = null;
+      stored = null;
       activeSource = undefined;
       parts.clear();
       title.value = "";

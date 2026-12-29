@@ -414,8 +414,8 @@ button.controller-row:hover { background: var(--track); }
    a device and the pairing window share it. */
 .permissions-view, .permissions-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; }
 .permissions-view { padding-block: 14px; }
-.permissions-panel { transition: opacity var(--motion-fast) ease; }
-.permissions-panel[data-paused] { opacity: .45; }
+.permissions-panel :is(.shortcut-cards, .may-row, .permission-reverse, .sensitive-group) { transition: opacity var(--motion-fast) ease; }
+.permissions-panel [data-paused] { opacity: .45; }
 .permissions-paused > span { flex: 1; min-width: 0; }
 .permissions-head { display: grid; gap: 4px; }
 .permissions-head h3 { margin: 0; font-size: 16px; font-weight: 650; }

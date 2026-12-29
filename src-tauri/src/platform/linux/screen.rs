@@ -145,7 +145,7 @@ fn live() -> Result<Arc<Live>, Code> {
         return Err(LOCKED);
     }
     let mut session = Session::open(&permission, Controls::Screen, REMEMBERED).map_err(|refusal| {
-        // The person took it back, so the desktop asked again and nobody was there to answer.
+        // The person took it back, so the desktop asked again, and the person said no.
         if refusal == Refusal::Person {
             permission.forget();
         }
@@ -451,7 +451,7 @@ impl ScreenSharing for Desktop {
     fn enable(&self) -> Result<(), Code> {
         match Session::open(&permission().ok_or(FAILED)?, Controls::Screen, portal::PERSON) {
             Ok(_) => Ok(()),
-            Err(Refusal::Person) => Err("adminCanceled"),
+            Err(Refusal::Person | Refusal::NoAnswer) => Err("adminCanceled"),
             Err(Refusal::LookOnly) => Err("screenLookOnly"),
             Err(Refusal::Portal) => Err(FAILED),
         }

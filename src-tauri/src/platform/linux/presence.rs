@@ -98,7 +98,7 @@ impl Presence for Pointer {
     fn request_permission(&self) -> Result<(), Code> {
         const FAILED: Code = "accessibilityRequestFailed";
         match Session::open(&permission().ok_or(FAILED)?, Controls::Pointer, portal::PERSON) {
-            Ok(_) | Err(Refusal::Person | Refusal::LookOnly) => Ok(()),
+            Ok(_) | Err(Refusal::Person | Refusal::LookOnly | Refusal::NoAnswer) => Ok(()),
             Err(Refusal::Portal) => Err(FAILED),
         }
     }

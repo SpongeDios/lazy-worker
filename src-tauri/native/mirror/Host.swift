@@ -567,9 +567,8 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     /// mirror or Keep Active helper of this user posted (`Posted`, shared by all of them) or that this viewer sent
     /// is what counts. Reading the counters needs no permission. Input that another program posts (Screen Sharing,
     /// automation) still counts.
-    func localInput(within seconds: Double, types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown, .keyDown, .flagsChanged, .scrollWheel]) -> Bool {
-        let idle = types.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
-        return Posted.isLocalInput(idle: idle, within: seconds, remoteAge: remoteAge(), postedAge: Posted.age(), margin: Self.localMargin)
+    func localInput(within seconds: Double) -> Bool {
+        Posted.isLocalInput(idle: inputIdle(), within: seconds, remoteAge: remoteAge(), postedAge: Posted.age(), margin: Self.localMargin)
     }
 
     /// Input at this device that no mirror sent. Not for a window in place, which the person here is expected to use.
@@ -741,7 +740,12 @@ final class HostSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             guard stream === self.stream else { return }
             // One that a resume is starting is for `resume` to tell.
             if self.resuming { self.stream = nil; return }
-            fail("capture stopped: \(error.localizedDescription)")
+            let why = "capture stopped: \(error.localizedDescription)"
+            // The person here stopped it in the menu of the system, so the viewer does not open again by itself. After any
+            // other stop (a locked screen, sleep, the system) it does.
+            let known = error as NSError
+            if known.domain == SCStreamErrorDomain, known.code == SCStreamError.Code.userStopped.rawValue { self.finish(why, reason: .stopped) }
+            fail(why)
         }
     }
 

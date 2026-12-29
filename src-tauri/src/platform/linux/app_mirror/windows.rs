@@ -66,6 +66,13 @@ pub fn made_screens() -> Result<HashSet<String>, Error> {
     Ok(state.child_value(1).iter().filter_map(name).collect())
 }
 
+/// Whether a window of the app has the keys now, with no mirror. An extension of an earlier version does not say it, and
+/// goes on until the person signs in again.
+pub fn in_front(app: &str) -> bool {
+    let asked = |bus: DBusConnection| WINDOWS.call(&bus, "InFront", Some(&(app,).to_variant()), "(b)").ok()?.child_value(0).get::<bool>();
+    portal::bus().ok().and_then(asked).unwrap_or(false)
+}
+
 /// What the desktop tells of the windows that were taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum News {

@@ -137,6 +137,9 @@ pub struct Pairing {
     /// The id of the device that came in with the code of the last window, once that window is closed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paired: Option<String>,
+    /// Why the device that proved that code was not saved, when an old entry has to go first (`pake::KNOWN_HERE`, `KNOWN_THERE`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<&'static str>,
 }
 
 impl Pairing {
@@ -146,6 +149,7 @@ impl Pairing {
             expires: None,
             attempts_left: 0,
             paired: None,
+            refused: None,
         }
     }
 }
@@ -470,6 +474,7 @@ mod tests {
                     expires: Some(1_800_000_000),
                     attempts_left: 2,
                     paired: None,
+                    refused: None,
                 },
                 account: Some("me".into()),
                 home: Some("/Users/me".into()),

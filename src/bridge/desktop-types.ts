@@ -201,14 +201,19 @@ export type SharedProviderServer = {
   models: ProviderModels | null;
 };
 /**
- * Every provider server of a paired device, whether its Pass-through runs, and whether this Mac has Control there,
- * which lets it use those servers and turn them on or off.
+ * Every provider server of a paired device, whether its Pass-through runs, and what that device lets this one use.
+ * `control` is its permission for the providers, and `usePassThrough` the one for the internet. Read the second with
+ * `mayUseInternet`.
  */
 export type SharedProviders = {
   servers: SharedProviderServer[]; passThrough: boolean; control: boolean;
-  /** Whether the person there lets a device with Control turn its servers on or off. Missing from an older device: allowed. */
+  /** Missing from a device of before the two permissions were apart, where `control` stands for both. */
+  usePassThrough?: boolean;
+  /** Whether the person there lets a device that may use its servers turn them on or off. Missing from an older device: allowed. */
   remotePower?: boolean;
 };
+/** Whether a paired device lets this one use its internet, and turn it on there. */
+export const mayUseInternet = (shared: Pick<SharedProviders, "control" | "usePassThrough">): boolean => shared.usePassThrough ?? shared.control;
 /** Who signed the certificate that a host presented. Both come from the network of another device, so they are text only. */
 export type TlsIssuer = { commonName: string | null; organization: string | null };
 /** What one host answered to a TLS handshake through the Pass-through of a device, as the trust store of this Mac sees it. */
@@ -897,8 +902,9 @@ export type RemoteAccess = {
 /** `ours` says that the switch is here and not in the settings of the system. */
 export type ScreenSharing = { on: boolean; userAllowed: boolean | null; ours?: boolean };
 /** Whether this device lets another one pair with it. `expires` is Unix seconds. */
-/** `paired` is the id of the device that came in with the code of the last window, once that window is closed. */
-export type PairingState = { open: boolean; expires: number | null; attemptsLeft: number; paired?: string };
+/** `paired` is the id of the device that came in with the code of the last window, once that window is closed. `refused` says
+ * that it was not saved, because an old entry with another key has to go first: the one here or the one there. */
+export type PairingState = { open: boolean; expires: number | null; attemptsLeft: number; paired?: string; refused?: "pairingKnownHere" | "pairingKnownThere" };
 /** What this device shows while it waits for another one to pair. `account` is the name the other device types. */
 export type OpenedPairing = { code: string; account: string; expires: number };
 /** A device that announced an SSH server on this network. */

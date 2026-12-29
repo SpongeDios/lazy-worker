@@ -13,6 +13,10 @@ pub const MIRROR_UNSUPPORTED: Code = "appMirrorUnsupported";
 pub const MIRROR_NOT_ALLOWED: Code = "appMirrorNotAllowed";
 /// The program of the platform did not start or ended with an error.
 pub const MIRROR_FAILED: Code = "appMirrorFailed";
+/// The person at the device uses the application now, so a window that opens by itself leaves it to them.
+pub const MIRROR_IN_USE: Code = "appMirrorInUse";
+/// The screen of the device is locked, so nothing there can be shown until the person unlocks it.
+pub const MIRROR_LOCKED: Code = "screenLocked";
 
 /// The application runs commands as the person there (a terminal), which the device allows only with its shell grant.
 pub const MIRROR_NEEDS_SHELL: Code = "appMirrorNeedsShell";
@@ -26,7 +30,8 @@ pub struct MirrorWords {
     pub language: &'static str,
     /// Minutes of idleness before the mirror closes itself, or `0` to stay open until closed.
     pub close_after_minutes: u32,
-    /// The window comes back by itself: it opens behind what the person uses now.
+    /// The window opens by itself, and nobody asked for it now: it opens behind what the person here uses, and the
+    /// other device refuses while the person there uses the application (`MIRROR_IN_USE`).
     pub quiet: bool,
 }
 
@@ -116,14 +121,15 @@ pub fn valid_bundle_id(id: &str) -> bool {
 /// How the window of a mirror ended, which says whether it opens again by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MirrorEnd {
-    /// The person closed it, or nobody used it for the time they chose.
+    /// A person ended it: the one here closed it, the one there stopped the capture, or nobody used it for the time that
+    /// was chosen.
     Closed,
-    /// The connection with the other device ended, and nobody closed anything.
+    /// The connection with the other device ended or the window failed, and nobody closed anything.
     Lost,
     /// The application there is over. It also ends first when its device shuts down.
     Gone,
-    /// The system here shuts down, or the window failed.
-    Other,
+    /// The system here closes every application: it shuts down, restarts, or the person logs out.
+    System,
 }
 
 /// A running end of a mirror.
@@ -138,7 +144,7 @@ pub trait MirrorProcess: Send {
     }
     /// How a viewer ended, once it has.
     fn end_kind(&self) -> MirrorEnd {
-        MirrorEnd::Other
+        MirrorEnd::Lost
     }
 }
 
@@ -154,8 +160,9 @@ pub trait AppMirror: Send + Sync {
     fn status(&self) -> MirrorStatus;
     /// Asks the system for one permission, which shows its own prompt the first time, and answers the status after.
     fn request(&self, permission: MirrorPermission) -> MirrorStatus;
-    /// Shares the application `bundle_id` of this device, opening it when it is closed.
-    fn share(&self, bundle_id: &str, path: &std::path::Path, size: MirrorSize) -> Result<MirrorSession, Code>;
+    /// Shares the application `bundle_id` of this device, opening it when it is closed. With `automatic` nobody asked for
+    /// it now, so it is not taken from the person here while they use it.
+    fn share(&self, bundle_id: &str, path: &std::path::Path, size: MirrorSize, automatic: bool) -> Result<MirrorSession, Code>;
     /// Shows an application that another device shares, in a window with `title`.
     fn show(&self, title: &str, words: MirrorWords) -> Result<MirrorSession, Code>;
     /// Whether the application is a terminal: using it is running commands as the person there, which is the shell.

@@ -6,8 +6,9 @@ import Foundation
 enum Kind: UInt8 { case format = 1, frame = 2, geometry = 3, info = 4, pulse = 5, moved = 6, front = 7, level = 8, badge = 9, input = 10, state = 11, reason = 12, closeAfter = 13 }
 
 /// Why the host ended a mirror by itself (the payload of a `reason` frame, one byte). `over` is that the application quit
-/// or has no window any more, which a viewer that does not know it ignores.
-enum Reason: UInt8 { case idle = 1, hidden = 2, over = 3 }
+/// or has no window any more, and `stopped` that the person there stopped the capture. A viewer that does not know one
+/// ignores it.
+enum Reason: UInt8 { case idle = 1, hidden = 2, over = 3, stopped = 4 }
 
 /// The most one frame may carry. A picture of a whole display is far below it.
 let maxFrame = 8 << 20

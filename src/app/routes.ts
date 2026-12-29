@@ -10,7 +10,7 @@ export type RouterHost = {
   openMailbox(conversation: MailboxWith, name: string, online: boolean | null): void;
   showDevicesAccess(): void;
   showDevice(id: string): void;
-  /** Opens the permissions window of a device that controls this one, lit at Files or Terminal when given. */
+  /** Opens the page of a device on what it may do here, lit at Files or Terminal when given. */
   showPermissions(peer: string, focus?: "files" | "shell"): void;
   showMeetingsDownloads(): void;
   showMeetingsSummaries(): void;
