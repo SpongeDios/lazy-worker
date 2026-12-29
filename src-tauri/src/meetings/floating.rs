@@ -54,7 +54,7 @@ const PREVIEW_TIMEOUT: Duration = Duration::from_secs(6);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(2);
 const PAGE: &str = "floating.html";
 /// The title of the window. It never holds content: the system shows it in Mission Control and window lists.
-pub const TITLE: &str = "Lazy Worker";
+const TITLE: &str = "Lazy Worker";
 const FILE: &str = "meeting-window.json";
 /// The event that tells the page which material it got.
 const EVENT: &str = "meeting-window";

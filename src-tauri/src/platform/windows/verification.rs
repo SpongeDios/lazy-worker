@@ -145,7 +145,7 @@ fn wide(text: &str) -> Vec<u16> {
 
 /// Asks for the password of the account in the dialog of Windows.
 fn password(window: HWND, reason: &str) -> Result<(), Code> {
-    let (title, words) = (wide(crate::meetings::floating::TITLE), wide(reason));
+    let (title, words) = (wide("Lazy Worker"), wide(reason));
     let about = CREDUI_INFOW {
         cbSize: size_of::<CREDUI_INFOW>() as u32,
         hwndParent: window,
