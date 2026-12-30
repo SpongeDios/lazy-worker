@@ -408,6 +408,7 @@ impl Request {
             | Self::SetWhiteboardCtrlHints { .. }
             | Self::WriteWhiteboardGallery { .. }
             | Self::SaveWhiteboardPreview { .. } => Access::LocalOnly,
+            Self::GetReportRecord | Self::OpenReport { .. } | Self::CopyReport { .. } | Self::RecordPageFault { .. } => Access::LocalOnly,
             Self::MailboxPut { .. }
             | Self::MailboxPutSecret { .. }
             | Self::MailboxPollSecrets
@@ -749,6 +750,9 @@ impl Request {
             | Self::RequestWhiteboardScreenAction { .. }
             | Self::SetWhiteboardOverlayUi { .. }
             | Self::ResizeWhiteboardControls { .. }
+            | Self::OpenReport { .. }
+            | Self::CopyReport { .. }
+            | Self::RecordPageFault { .. }
             | Self::SetWhiteboardCtrlHints { .. }
             | Self::WriteWhiteboardGallery { .. }
             | Self::SaveWhiteboardPreview { .. }
@@ -773,7 +777,8 @@ impl Request {
             | Self::WatchMyMeetingVoice
             | Self::GetMeetingGlossary
             | Self::GetMeetingOrganization
-            | Self::MailboxSummary => true,
+            | Self::MailboxSummary
+            | Self::GetReportRecord => true,
         }
     }
 
@@ -790,8 +795,9 @@ impl Request {
     /// arm: a new request must say where it runs.
     pub fn runs_on_viewer(&self) -> bool {
         match self {
-            Self::GetSystemLanguage | Self::GetViewer | Self::CopyText { .. } | Self::CopyMeetingText { .. } | Self::OpenLink { .. } | Self::WindowReady => true,
+            Self::GetSystemLanguage | Self::GetViewer | Self::CopyText { .. } | Self::CopyMeetingText { .. } | Self::OpenLink { .. } | Self::WindowReady | Self::RecordPageFault { .. } => true,
             Self::SetHubShare { .. } | Self::SetHubShares { .. } | Self::GetHubShares | Self::CheckHubPassThrough { .. } => false,
+            Self::GetReportRecord | Self::OpenReport { .. } | Self::CopyReport { .. } => false,
             Self::GetPreferences
             | Self::GetFirstRun
             | Self::MaximizeAfterSetup

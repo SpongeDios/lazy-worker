@@ -49,7 +49,7 @@ pub(super) async fn run(
                 move || app.state::<crate::remote::service::Service>().revoke_shell(&id)
             })
             .await
-            .map_err(|_| "workerUnavailable")?
+            .map_err(crate::journal::because("workerUnavailable"))?
             .map(|()| Value::Null);
         }
         Request::DismissKeysWarning { id } => {
@@ -62,7 +62,7 @@ pub(super) async fn run(
             json(
                 tauri::async_runtime::spawn_blocking(crate::remote::screen::status)
                     .await
-                    .map_err(|_| "workerUnavailable")?,
+                    .map_err(crate::journal::because("workerUnavailable"))?,
             )
         }
         Request::EnableScreenSharing => {
@@ -102,7 +102,7 @@ pub(super) async fn run(
         }
         Request::GetAppMirrorStatus => {
             let system = app.state::<crate::platform::System>().app_mirror.clone();
-            json(tauri::async_runtime::spawn_blocking(move || system.status()).await.map_err(|_| "workerUnavailable")?)
+            json(tauri::async_runtime::spawn_blocking(move || system.status()).await.map_err(crate::journal::because("workerUnavailable"))?)
         }
         Request::RequestAppMirrorAccess { permission } => {
             let system = app.state::<crate::platform::System>().inner().clone();
@@ -120,16 +120,16 @@ pub(super) async fn run(
                 status
             })
             .await
-            .map_err(|_| "workerUnavailable")?;
+            .map_err(crate::journal::because("workerUnavailable"))?;
             json(status)
         }
         Request::GetOldDisplays => {
             let system = app.state::<crate::platform::System>().app_mirror.clone();
-            return json(tauri::async_runtime::spawn_blocking(move || system.old_displays()).await.map_err(|_| "workerUnavailable")??);
+            return json(tauri::async_runtime::spawn_blocking(move || system.old_displays()).await.map_err(crate::journal::because("workerUnavailable"))??);
         }
         Request::ForgetOldDisplays => {
             let system = app.state::<crate::platform::System>().app_mirror.clone();
-            tauri::async_runtime::spawn_blocking(move || system.forget_old_displays()).await.map_err(|_| "workerUnavailable")??;
+            tauri::async_runtime::spawn_blocking(move || system.forget_old_displays()).await.map_err(crate::journal::because("workerUnavailable"))??;
             Ok(Value::Null)
         }
         request @ (Request::UseApplication { .. }
@@ -244,7 +244,7 @@ pub(super) async fn run(
                 move || app.state::<crate::remote::service::Service>().check_device(&id)
             })
             .await
-            .map_err(|_| "workerUnavailable")?
+            .map_err(crate::journal::because("workerUnavailable"))?
             .map(Value::Bool);
         }
         Request::RemoteCall { id, request } => {
@@ -268,7 +268,7 @@ pub(super) async fn run(
                     Ok::<_, &'static str>(listed)
                 })
                 .await
-                .map_err(|_| "workerUnavailable")??,
+                .map_err(crate::journal::because("workerUnavailable"))??,
             )
         }
         Request::GetAppIcon { bundle_id } => json(serde_json::json!({
@@ -298,7 +298,7 @@ pub(super) async fn run(
                     .cached_icon(&id, &bundle_id, &version)
             })
             .await
-            .map_err(|_| "workerUnavailable")??;
+            .map_err(crate::journal::because("workerUnavailable"))??;
             json(serde_json::json!({ "path": path }))
         }
         Request::SetHubShare { id, share } => {
@@ -307,7 +307,7 @@ pub(super) async fn run(
                 app.state::<crate::remote::service::Service>().set_hub_share(&id, &share).map(|()| Value::Null)
             })
             .await
-            .map_err(|_| "workerUnavailable")?;
+            .map_err(crate::journal::because("workerUnavailable"))?;
         }
         Request::SetHubShares { shares } => {
             // Only the device that controls this one sends it, never the person here.
@@ -366,7 +366,7 @@ pub(super) async fn run(
                 json(providers.check_hub_pass_through(&hub, again, service.hub_streams()?)?)
             })
             .await
-            .map_err(|_| "workerUnavailable")?;
+            .map_err(crate::journal::because("workerUnavailable"))?;
         }
         Request::SetPinnedApps { id, bundle_ids } => {
             app
@@ -396,7 +396,7 @@ pub(super) async fn run(
                     devices::overview(stores, access, &can)
                 })
                 .await
-                .map_err(|_| "workerUnavailable")?,
+                .map_err(crate::journal::because("workerUnavailable"))?,
             )
         }
         Request::DisableRemoteAccess => {
@@ -431,7 +431,7 @@ pub(super) async fn run(
                 _ => json(
                     tauri::async_runtime::spawn_blocking(crate::remote::discovery::discover)
                         .await
-                        .map_err(|_| "workerUnavailable")??,
+                        .map_err(crate::journal::because("workerUnavailable"))??,
                 ),
             }
         }
@@ -484,7 +484,7 @@ pub(super) async fn run(
                 });
                 return Ok(Value::Null);
             }
-            return tauri::async_runtime::spawn_blocking(remove).await.map_err(|_| "workerUnavailable")?.map(|()| Value::Null);
+            return tauri::async_runtime::spawn_blocking(remove).await.map_err(crate::journal::because("workerUnavailable"))?.map(|()| Value::Null);
         }
         // Opening a window and changing what it grants share one arm: both reach the pairing of the service.
         request @ (Request::OpenPairing { .. } | Request::SetPairingPermissions { .. }) => {
@@ -502,7 +502,7 @@ pub(super) async fn run(
                 }
             })
             .await
-            .map_err(|_| "workerUnavailable")?;
+            .map_err(crate::journal::because("workerUnavailable"))?;
         }
         Request::ClosePairing => {
             return tauri::async_runtime::spawn_blocking({
@@ -510,7 +510,7 @@ pub(super) async fn run(
                 move || app.state::<crate::remote::service::Service>().close_pairing()
             })
             .await
-            .map_err(|_| "workerUnavailable")?
+            .map_err(crate::journal::because("workerUnavailable"))?
             .map(|()| Value::Null);
         }
         Request::PairDevice { user, host, port, code, dials } => {
@@ -526,14 +526,14 @@ pub(super) async fn run(
                     }
                 })
                 .await
-                .map_err(|_| "workerUnavailable")??,
+                .map_err(crate::journal::because("workerUnavailable"))??,
             );
         }
         Request::PairBack { id, level } => {
             let service = app.clone();
             tauri::async_runtime::spawn_blocking(move || service.state::<crate::remote::service::Service>().pair_back(&id, level))
                 .await
-                .map_err(|_| "workerUnavailable")??;
+                .map_err(crate::journal::because("workerUnavailable"))??;
             let _ = tauri::Emitter::emit_to(app, "main", crate::remote::hub_channels::CHANGED_EVENT, ());
             Ok(Value::Null)
         }
@@ -542,7 +542,7 @@ pub(super) async fn run(
             return json(
                 tauri::async_runtime::spawn_blocking(move || app.state::<crate::remote::service::Service>().pair_back_key(&peer))
                     .await
-                    .map_err(|_| "workerUnavailable")??,
+                    .map_err(crate::journal::because("workerUnavailable"))??,
             );
         }
         Request::AcceptPairBack { offer } => {
@@ -552,7 +552,7 @@ pub(super) async fn run(
                 move || handle.state::<crate::remote::service::Service>().accept_pair_back(&peer, &offer)
             })
             .await
-            .map_err(|_| "workerUnavailable")??;
+            .map_err(crate::journal::because("workerUnavailable"))??;
             // Nobody touched this device, so the bell says what changed.
             inbox::record(
                 app,
@@ -599,7 +599,7 @@ pub(super) async fn run(
                     }
                 })
                 .await
-                .map_err(|_| "workerUnavailable")??,
+                .map_err(crate::journal::because("workerUnavailable"))??,
             );
         }
         Request::CutAllAccess => {
@@ -617,7 +617,7 @@ pub(super) async fn run(
                 }
             })
             .await
-            .map_err(|_| "workerUnavailable")?
+            .map_err(crate::journal::because("workerUnavailable"))?
             .map(|()| Value::Null);
         }
         _ => Err("badRequest"),
@@ -663,7 +663,7 @@ async fn session(app: &AppHandle, origin: Origin) -> Result<Value, &'static str>
     );
     let own = tauri::async_runtime::spawn_blocking(own)
         .await
-        .map_err(|_| "workerUnavailable")??;
+        .map_err(crate::journal::because("workerUnavailable"))??;
     let system = app.state::<crate::platform::System>().facts();
     let can = system.can;
     let offered = |capability: &Capability| capability.exists(&can);

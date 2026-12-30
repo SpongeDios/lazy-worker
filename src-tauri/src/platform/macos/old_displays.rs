@@ -4,7 +4,7 @@
 //! too, and keeps them, so the only proof is to list them again.
 
 use super::administrator;
-use crate::platform::Code;
+use crate::{journal, platform::Code};
 use std::{path::Path, process::Stdio, time::Duration};
 
 /// They could not be read, or macOS still keeps one after the person let the app take them out.
@@ -21,12 +21,12 @@ pub fn list(helper: &Path) -> Result<Vec<String>, Code> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .map_err(|_| OLD_DISPLAYS_FAILED)?;
+        .map_err(journal::because_io(OLD_DISPLAYS_FAILED))?;
     if !output.status.success() {
-        return Err(OLD_DISPLAYS_FAILED);
+        return Err(journal::missing(OLD_DISPLAYS_FAILED)());
     }
-    let ids: Vec<String> = serde_json::from_slice(&output.stdout).map_err(|_| OLD_DISPLAYS_FAILED)?;
-    if ids.iter().all(|id| is_uuid(id)) { Ok(ids) } else { Err(OLD_DISPLAYS_FAILED) }
+    let ids: Vec<String> = serde_json::from_slice(&output.stdout).map_err(journal::because(OLD_DISPLAYS_FAILED))?;
+    if ids.iter().all(|id| is_uuid(id)) { Ok(ids) } else { Err(journal::missing(OLD_DISPLAYS_FAILED)()) }
 }
 
 pub fn forget(helper: &Path) -> Result<(), Code> {
@@ -41,7 +41,7 @@ pub fn forget(helper: &Path) -> Result<(), Code> {
         }
         std::thread::sleep(BETWEEN_CHECKS);
     }
-    Err(OLD_DISPLAYS_FAILED)
+    Err(journal::missing(OLD_DISPLAYS_FAILED)())
 }
 
 /// `8-4-4-4-12` uppercase hexadecimal digits, so an id is one plain word for the shell and for the script.
