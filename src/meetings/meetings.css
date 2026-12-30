@@ -377,20 +377,26 @@
 .meetings-settings-title:focus { outline: none; }
 .meetings-settings .meetings-pane > .meetings-panel { margin: 0; padding: var(--workspace-section-gap) 6px var(--scroll-end, 40px) 0; }
 .meetings-settings .meetings-jobs-title { font-size: 19px; font-weight: 620; letter-spacing: -.025em; }
+/* Share each line between its groups. With the gaps, a 25% basis fits at most three across, so AI splits 3 + 2. */
 .meetings-page {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 470px), 1fr)); align-items: start; align-content: start;
+  display: flex; flex-wrap: wrap; align-items: start; align-content: start;
   gap: var(--workspace-section-gap) var(--workspace-gap);
 }
-.meetings-page > .meetings-block { container: meetings-column / inline-size; min-width: 0; }
-.meetings-page > .meetings-block-wide { grid-column: 1 / -1; }
+.meetings-page > .meetings-block { container: meetings-column / inline-size; min-width: 0; flex: 1 1 max(470px, 25%); }
+.meetings-page > .meetings-block-wide { flex-basis: 100%; }
 .meetings-page > .meetings-block > .meetings-subhead { margin: 0 0 8px; color: var(--text); font-size: 19px; font-weight: 620; letter-spacing: -.025em; }
-/* A narrow column: a control that would squeeze the words goes under them, at the full width of the row. That is every
-   choice of several options and every end with more than one control; a lone button, switch or menu stays beside. */
-@container meetings-column (width < 650px) {
-  .meetings-row > :is(.segments, .meetings-end:has(> :nth-child(2)):not(.meetings-task-controls)) { grid-column: 2 / -1; grid-row: 2; justify-self: stretch; min-width: 0; margin-top: var(--space-s); }
-  .meetings-row > .meetings-end:has(> :nth-child(2)):not(.meetings-task-controls) { flex-wrap: wrap; justify-content: flex-start; }
+/* The summary intervals and plan limits need up to 480px for their choices. Leave room for the explanation. */
+@container meetings-column (width < 800px) {
+  .meetings-row:has(> .meetings-cadence, > .meetings-end > .segments) { row-gap: var(--space-s); }
+  .meetings-row:has(> .meetings-cadence, > .meetings-end > .segments) > :is(.option-text, .meetings-end, .meetings-cadence) { grid-column: 2 / -1; }
   .meetings-row > .meetings-end > .segments { flex: 1 1 auto; }
-  .meetings-row:has(> :is(.segments, .meetings-end:not(.meetings-task-controls) > :nth-child(2))) > :is(.option-text, .setting-label) { grid-column: 2 / -1; }
+}
+/* A narrow column: a control that would squeeze the words goes under them, at the full width of the row. That is every
+   choice of several options, the connection with its device names and every end with more than one control. */
+@container meetings-column (width < 650px) {
+  .meetings-row > :is(.segments, .meetings-exit-button, .meetings-end:has(> :nth-child(2)):not(.meetings-task-controls)) { grid-column: 2 / -1; grid-row: 2; justify-self: stretch; min-width: 0; margin-top: var(--space-s); }
+  .meetings-row > .meetings-end:has(> :nth-child(2)):not(.meetings-task-controls) { flex-wrap: wrap; justify-content: flex-start; }
+  .meetings-row:has(> :is(.segments, .meetings-exit-button, .meetings-end:not(.meetings-task-controls) > :nth-child(2))) > :is(.option-text, .setting-label) { grid-column: 2 / -1; }
   .meetings-row > .segments { width: 100%; max-width: none; }
   .meetings-row > .group-by-control { max-width: 230px; }
 }
@@ -857,6 +863,8 @@
 }
 
 /* Connection: where everything that Meetings sends to the internet leaves. */
+.meetings-exit-button { max-width: min(360px, 100%); min-height: 32px; height: auto; padding-block: 6px; }
+.meetings-exit-button > span { white-space: normal; overflow-wrap: anywhere; }
 .meetings-exit-button[data-warning] { border-color: color-mix(in srgb, var(--dot-pending) 55%, var(--line)); }
 .meetings-exit-button > svg:last-child { width: 14px; height: 14px; opacity: .7; }
 /* Compact connection indicator right beside Record in the Meetings header. */

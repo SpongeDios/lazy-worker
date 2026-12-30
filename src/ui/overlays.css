@@ -478,8 +478,6 @@
 /* Notifications in Settings: where to tell you and the sound are rows of the pane; the sound folds away with Off. */
 .settings-preferences .segments .lucide { width: 15px; height: 15px; }
 .settings-notifications .segments { width: 400px; max-width: 52%; }
-.notification-sound-row .segments { width: 240px; }
-.notification-sound-row .switch { margin-inline-start: 4px; }
 /* macOS keeps banners off until the person allows them there. */
 .notification-permission { margin-block: 0 14px; }
 /* Banners refused in macOS can hide what matters: the warning tone. Not asked yet is only a question: the amber one. */
