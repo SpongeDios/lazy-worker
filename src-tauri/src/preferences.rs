@@ -286,6 +286,9 @@ pub struct Preferences {
     pub proxy: ProxySettings,
     /// The settings of Meetings. Only the person at this device changes them.
     pub meetings: crate::meetings::Settings,
+    /// Only for a return to a version that offered a choice of speech models.
+    #[serde(skip)]
+    legacy_speech_model: Option<String>,
     /// The model that each job of Meetings used last while it follows the suggestion of the app (`Engines::follow`). The app
     /// keeps it, and no setting of the person changes it.
     pub meeting_models: Vec<crate::meetings::settings::Followed>,
@@ -339,6 +342,7 @@ impl Default for Preferences {
             mirror_auto_close: MirrorAutoClose::Never,
             proxy: ProxySettings::default(),
             meetings: crate::meetings::Settings::default(),
+            legacy_speech_model: None,
             meeting_models: Vec::new(),
             meetings_lock_settled: false,
             meetings_lock_unread: false,
@@ -448,19 +452,18 @@ fn read_tolerant(data: &[u8]) -> Result<Preferences, serde_json::Error> {
     let serde_json::Value::Object(mut saved) = serde_json::from_slice(data)? else {
         return Ok(Preferences::default());
     };
+    // Older builds reject extra fields inside Meetings. Only the preview stored the model there.
+    let mut meetings = saved.get_mut("meetings").and_then(serde_json::Value::as_object_mut);
+    let preview = meetings.as_mut().and_then(|fields| fields.remove("transcriptionEngine"));
     // Meetings had its own switch to hide its windows from a capture. `hide_while_sharing` covers them now, so who hid
     // only the meetings keeps them hidden. This build never writes the old field: a later Off of the one switch stays.
-    let hid_meetings = saved
-        .get_mut("meetings")
-        .and_then(serde_json::Value::as_object_mut)
+    let hid_meetings = meetings
         .and_then(|meetings| meetings.remove("hideOnCapture"))
         .is_some_and(|value| value == true);
     if hid_meetings {
         saved.insert("hideWhileSharing".into(), true.into());
     }
-    // Older builds reject extra fields inside Meetings. Keep the engine at the root on disk.
-    // The preview already wrote it inside Meetings, which Settings still accepts directly.
-    let engine = saved.remove("meetingTranscriptionEngine").and_then(|value| serde_json::from_value(value).ok());
+    let legacy_speech_model = saved.remove("meetingTranscriptionEngine").or(preview).and_then(|value| serde_json::from_value(value).ok());
     // The same for what to do when a plan has little left.
     let limit = saved.remove("meetingPlanLimit").and_then(|value| serde_json::from_value(value).ok());
     // And the name that the person gave for their own voice.
@@ -525,10 +528,7 @@ fn read_tolerant(data: &[u8]) -> Result<Preferences, serde_json::Error> {
     if let Some(on) = zdr {
         preferences.meetings.openrouter_zdr = on;
     }
-    // A copy of another system may name a model that this one does not offer.
-    if let Some(engine) = engine.filter(|engine| crate::platform::SPEECH_MODELS.contains(engine)) {
-        preferences.meetings.transcription_engine = engine;
-    }
+    preferences.legacy_speech_model = legacy_speech_model;
     if let Some(limit) = limit {
         preferences.meetings.plan_limit = limit;
     }
@@ -578,8 +578,9 @@ pub fn save(path: &Path, preferences: &Preferences) -> Result<(), &'static str> 
 
     remember_language(preferences.language);
     let mut saved = serde_json::to_value(preferences).map_err(crate::journal::because("saveFailed"))?;
-    let engine = saved["meetings"].as_object_mut().and_then(|fields| fields.remove("transcriptionEngine")).ok_or_else(crate::journal::missing("saveFailed"))?;
-    saved["meetingTranscriptionEngine"] = engine;
+    if let Some(model) = &preferences.legacy_speech_model {
+        saved["meetingTranscriptionEngine"] = serde_json::Value::String(model.clone());
+    }
     let limit = saved["meetings"].as_object_mut().and_then(|fields| fields.remove("planLimit")).ok_or_else(crate::journal::missing("saveFailed"))?;
     saved["meetingPlanLimit"] = limit;
     let owner = saved["meetings"].as_object_mut().and_then(|fields| fields.remove("ownerName")).ok_or_else(crate::journal::missing("saveFailed"))?;
@@ -1017,20 +1018,19 @@ mod tests {
 
     #[test]
     fn the_preview_engine_survives_without_breaking_the_previous_meetings_reader() {
-        use crate::meetings::settings::TranscriptionEngine;
         let directory = crate::remote::testing::scratch("preferences-meeting-engine");
         let path = directory.join("preferences.json");
-        // The model of this system that is not the one it starts with.
-        let chosen: TranscriptionEngine = crate::platform::SPEECH_MODELS[1];
-        fs::write(&path, serde_json::json!({ "meetings": { "transcriptionEngine": chosen, "sharedScreens": false, "proposeNames": false } }).to_string()).unwrap();
+        fs::write(&path, r#"{"meetings":{"transcriptionEngine":"whisper","sharedScreens":false,"proposeNames":false}}"#).unwrap();
         let preview = load(&path).unwrap();
-        assert_eq!(preview.meetings.transcription_engine, chosen);
         save(&path, &preview).unwrap();
         let disk: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk["meetingTranscriptionEngine"], "whisper");
         assert!(disk["meetings"].get("transcriptionEngine").is_none());
         let previous: Preferences = serde_json::from_value(disk).unwrap();
         assert!(!previous.meetings.shared_screens && !previous.meetings.propose_names);
-        assert_eq!(load(&path).unwrap().meetings, preview.meetings);
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.meetings, preview.meetings);
+        assert_eq!(restored.legacy_speech_model.as_deref(), Some("whisper"));
         fs::remove_dir_all(directory).unwrap();
     }
 

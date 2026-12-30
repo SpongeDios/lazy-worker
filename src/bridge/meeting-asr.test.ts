@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { speechModels } from "./meeting-asr.ts";
+import { migrateLanguages, spokenPairable } from "./meeting-asr.ts";
 
-test("Whisper never needs a second engine", () => {
-  for (const spokenLanguage of ["auto", "pair", "es", "en"] as const) {
-    assert.deepEqual(speechModels({ transcriptionEngine: "whisper", spokenLanguage }), ["transcription"]);
+test("TinyASR keeps pairs of Spanish, English, Portuguese and Italian", () => {
+  assert.deepEqual(spokenPairable, ["es", "en", "pt", "it"]);
+  for (const a of spokenPairable) for (const b of spokenPairable) {
+    const settings = { spokenLanguage: "pair" as const, spokenPair: [a, b] as [string, string] };
+    migrateLanguages(settings);
+    assert.deepEqual(settings, { spokenLanguage: "pair", spokenPair: [a, b] });
   }
 });
 
-test("Cohere needs the language detector only for automatic and paired languages", () => {
-  for (const spokenLanguage of ["es", "en"] as const) {
-    assert.deepEqual(speechModels({ transcriptionEngine: "cohereNano", spokenLanguage }), ["cohereNano"]);
-  }
-  for (const spokenLanguage of ["auto", "pair"] as const) {
-    assert.deepEqual(speechModels({ transcriptionEngine: "cohereNano", spokenLanguage }), ["cohereNano", "transcription"]);
+test("only an active unsupported pair moves to automatic Spanish and English", () => {
+  for (const spokenLanguage of ["es", "en", "pair", "auto"] as const) {
+    const settings = { spokenLanguage, spokenPair: ["es", "fr"] as [string, string] };
+    migrateLanguages(settings);
+    assert.deepEqual(settings, { spokenLanguage: spokenLanguage === "pair" ? "auto" : spokenLanguage, spokenPair: ["es", "en"] });
   }
 });

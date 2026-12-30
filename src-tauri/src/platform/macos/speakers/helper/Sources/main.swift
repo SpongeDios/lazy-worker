@@ -30,7 +30,16 @@ let modelFiles = [
     "PldaRho.mlmodelc/weights/weight.bin", "PldaRho.mlmodelc/analytics/coremldata.bin",
     "plda-parameters.json",
 ]
-/// The largest model file the helper copies: the embedding weights are about 13 MB.
+let overlapWeights = "Nemotron3Diarizer_c128_split_w8a8.mlmodelc/weights/weight.bin"
+let overlapFiles = [
+    "Nemotron3Diarizer_c128_split_w8a8.mlmodelc/analytics/coremldata.bin",
+    "Nemotron3Diarizer_c128_split_w8a8.mlmodelc/coremldata.bin",
+    "Nemotron3Diarizer_c128_split_w8a8.mlmodelc/model.mil",
+    overlapWeights,
+    "learnable_sil_emb.bin",
+    "pre_encode_proj_t.bin",
+]
+/// Keep the original copy limit except for the pinned 95 MiB quantized weights.
 let maxModelFile = 64 << 20
 /// The longest stream the helper keeps: four hours, 460 MB of 16-bit samples. Past it, `listen` fails and the app goes on
 /// without refreshes.
@@ -125,10 +134,10 @@ func sandboxed() -> Bool {
 
 /// CoreML loads a compiled model by its folder. The files are copied from their descriptors into the private temporary
 /// folder of the sandbox, loaded, and removed.
-func stageModels() throws -> URL {
-    let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("speakers-\(getpid())")
+func stageModels(_ files: [String], in folder: URL) throws {
     try? FileManager.default.removeItem(at: folder)
-    for (index, name) in modelFiles.enumerated() {
+    for (index, name) in files.enumerated() {
+        let limit = name == overlapWeights ? (96 << 20) : maxModelFile
         let target = folder.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let source = firstModelFD + Int32(index)
@@ -141,13 +150,12 @@ func stageModels() throws -> URL {
             if got == 0 { break }
             bytes.append(contentsOf: chunk[0..<got])
             offset += off_t(got)
-            if bytes.count > maxModelFile { throw POSIXError(.EFBIG) }
+            if bytes.count > limit { throw POSIXError(.EFBIG) }
         }
         guard FileManager.default.createFile(atPath: target.path, contents: Data(bytes), attributes: [.posixPermissions: 0o600]) else {
             throw POSIXError(.EIO)
         }
     }
-    return folder
 }
 
 /// The PLDA parameters as FluidAudio's own loader reads them: `tensors.psi.data_base64`, little endian `Float`.
@@ -220,11 +228,27 @@ func speakerIndex(_ id: String) -> Int? {
 }
 
 func run() async -> Int32 {
-    let manager = OfflineDiarizerManager(config: .default)
+    // Use the one-second step and retain short answers for the turn-level pass.
+    var config = OfflineDiarizerConfig.default
+    config.segmentation.stepRatio = 0.1
+    config.embedding.minSegmentDurationSeconds = VoiceTurns.minimum
+    let plda: PLDATransform
+    let overlap: Nemotron3Diarizer?
+    let manager = OfflineDiarizerManager(config: config)
     do {
-        let folder = try stageModels()
+        let extra = CommandLine.arguments.dropFirst().elementsEqual(["--nemotron"])
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("speakers-\(getpid())")
         defer { try? FileManager.default.removeItem(at: folder) }
-        manager.initialize(models: try loadModels(folder))
+        try stageModels(extra ? modelFiles + overlapFiles : modelFiles, in: folder)
+        let models = try loadModels(folder)
+        if extra, let preset = Nemotron3Config.preset(named: "c128-split-w8a8") {
+            let detector = try await Nemotron3Models.load(config: preset, directory: folder)
+            overlap = Nemotron3Diarizer(config: preset, models: detector)
+        } else {
+            overlap = nil
+        }
+        manager.initialize(models: models)
+        plda = PLDATransform(pldaRhoModel: models.pldaRhoModel, psi: models.pldaPsi)
     } catch {
         _ = failed("meetingsModelLoadFailed")
         return 1
@@ -249,13 +273,21 @@ func run() async -> Int32 {
                     guard answer(["answer": "turns", "turns": [[Int]]()]) else { return 1 }
                     continue
                 }
-                let result = try await manager.process(audioSource: stream, audioLoadingSeconds: 0)
-                voices = (result.speakerDatabase ?? [:]).compactMap { id, centroid in speakerIndex(id).map { ($0, centroid) } }
-                let turns: [[Int]] = result.segments.compactMap { segment in
-                    guard let speaker = speakerIndex(segment.speakerId), segment.endTimeSeconds >= segment.startTimeSeconds else { return nil }
-                    return [Int((segment.startTimeSeconds * 1000).rounded()), Int((segment.endTimeSeconds * 1000).rounded()), speaker]
+                var found = VoiceTurns()
+                do {
+                    let result = try await manager.process(audioSource: stream, audioLoadingSeconds: 0)
+                    found = VoiceTurns(result)
+                    try await found.refine(result, stream: stream, manager: manager, plda: plda)
+                } catch OfflineDiarizationError.noSpeechDetected {
+                    // Silence and uninterrupted overlap can both leave no clean embeddings.
                 }
-                guard answer(["answer": "turns", "turns": turns]) else { return 1 }
+                // Nemotron replays the complete stream. Run it once at the end,
+                // even when the last live refresh already saw the final samples.
+                if let overlap, request["live"] as? Bool != true {
+                    try await found.checkOverlap(stream: stream, detector: overlap, manager: manager)
+                }
+                voices = found.voices
+                guard answer(["answer": "turns", "turns": found.turns]) else { return 1 }
             } catch {
                 guard failed("meetingsSpeakersFailed") else { return 1 }
             }

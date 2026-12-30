@@ -297,7 +297,6 @@ impl Request {
             | Self::OrganizeMeetings { .. }
             | Self::ReorganizeMeetings { .. }
             | Self::GetMeetingOrganization
-            | Self::SetMeetingSpeechModel { .. }
             | Self::TestMeetingEngine { .. }
             | Self::StartMeetingPlanSignIn { .. }
             | Self::CancelMeetingPlanSignIn
@@ -652,7 +651,6 @@ impl Request {
             | Self::SetMeetingAutoOrganize { .. }
             | Self::OrganizeMeetings { .. }
             | Self::ReorganizeMeetings { .. }
-            | Self::SetMeetingSpeechModel { .. }
             | Self::TestMeetingEngine { .. }
             | Self::StartMeetingPlanSignIn { .. }
             | Self::CancelMeetingPlanSignIn
@@ -1025,7 +1023,6 @@ impl Request {
             | Self::OrganizeMeetings { .. }
             | Self::ReorganizeMeetings { .. }
             | Self::GetMeetingOrganization
-            | Self::SetMeetingSpeechModel { .. }
             | Self::TestMeetingEngine { .. }
             | Self::StartMeetingPlanSignIn { .. }
             | Self::CancelMeetingPlanSignIn

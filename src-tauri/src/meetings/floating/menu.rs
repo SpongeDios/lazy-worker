@@ -1,6 +1,6 @@
 //! The ⋯ menu of the floating panel, in a window of its own.
 //!
-//! The menu holds rich rows (the size, the glass slider, the text size, the speech model, live correction with its
+//! The menu holds rich rows (the size, the glass slider, the text size, live correction with its
 //! words), which a system menu cannot draw, and it must never change the shape of the panel: the pill is 46 points high.
 //! So it is a small borderless, transparent web view window, a child of the panel (`WebviewWindowBuilder::parent`, which
 //! on macOS is `addChildWindow`), dressed like the panel (`FloatingWindow::float`: a non-activating panel with the
@@ -15,7 +15,7 @@
 //!   the panel moves, changes shape, hides, is covered or closes. It fades out (`LEAVE`) before the window goes.
 
 use super::{apply_to, area, bare, destroy_window, panel, theme, Area, Dims, Size, FAILED, LABEL as PANEL, LEAVE_TIME, PREVIEW as PREVIEW_PANEL};
-use crate::{meetings::settings::TranscriptionEngine, platform::Look, Controller};
+use crate::{platform::Look, Controller};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -77,9 +77,6 @@ pub struct MenuState {
     pub size: Size,
     pub opacity: u8,
     pub text: TextSize,
-    /// The speech models on this device; the row shows with two or more.
-    pub engines: Vec<TranscriptionEngine>,
-    pub speech: Option<TranscriptionEngine>,
     pub live_format: bool,
     /// "Open in the app" and "Hide" (not in a demo).
     pub actions: bool,
@@ -92,7 +89,6 @@ pub enum MenuAction {
     Size { size: Size },
     Opacity { opacity: u8 },
     Text { text: TextSize },
-    Speech { engine: TranscriptionEngine },
     LiveFormat { on: bool },
     Open,
     Hide,
@@ -387,7 +383,7 @@ mod tests {
         assert_eq!(action, MenuAction::LiveFormat { on: true });
         assert!(serde_json::from_value::<MenuAction>(json!({ "kind": "run", "command": "x" })).is_err());
         let state: MenuState = serde_json::from_value(json!({
-            "size": "minimal", "opacity": 80, "text": "large", "engines": ["whisper", "cohereNano"], "speech": "whisper", "liveFormat": false, "actions": true
+            "size": "minimal", "opacity": 80, "text": "large", "liveFormat": false, "actions": true
         }))
         .unwrap();
         assert_eq!(state.text, TextSize::Large);

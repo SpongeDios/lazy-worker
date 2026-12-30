@@ -3,7 +3,6 @@
 //! is kept, a reading with too little speech is not kept, the vault stays open, and deleting removes it.
 
 use super::*;
-use crate::meetings::settings::TranscriptionEngine;
 use crate::platform::{fake, Heard, InputDevice, ModelFiles, Phrase, SpeechFiles, Voice};
 use std::path::PathBuf;
 
@@ -16,7 +15,7 @@ impl Drop for Folder {
 }
 
 fn null_files() -> Files {
-    Arc::new(|_, _| Ok(ModelFiles { speech: SpeechFiles::Whisper(crate::test_support::empty_file()), voice_segmentation: crate::test_support::empty_file(), voice_embedding: crate::test_support::empty_file(), voice_activity: crate::test_support::empty_file() }))
+    Arc::new(|| Ok(ModelFiles { separator: None, speech: SpeechFiles { pack: crate::test_support::empty_file(), vad: crate::test_support::empty_file(), lid: crate::test_support::empty_file() }, voice_segmentation: crate::test_support::empty_file(), voice_embedding: crate::test_support::empty_file(), voice_activity: crate::test_support::empty_file() }))
 }
 
 struct Fixture {
@@ -70,7 +69,7 @@ fn fixture_with(seconds: usize, speech_ms: u64, access: MicrophoneAccess, first:
 
 impl Fixture {
     fn open(&self, device: &str) {
-        self.enrollment.open(device.into(), Language::Es, TranscriptionEngine::Whisper).unwrap();
+        self.enrollment.open(device.into(), Language::Es).unwrap();
     }
 
     fn play(&self) {
@@ -131,7 +130,7 @@ fn trying_the_microphone_needs_no_vault_hears_the_words_and_never_measures_or_ke
     let f = fixture(10, 20_000, MicrophoneAccess::Allowed);
     // The vault is locked: a test reads and writes nothing of it, so it opens all the same.
     f.vault.lock();
-    f.enrollment.open_test("mic".into(), Language::Es, TranscriptionEngine::Whisper).unwrap();
+    f.enrollment.open_test("mic".into(), Language::Es).unwrap();
     f.until("ready");
     f.play();
     let progress = f.wait(|progress| progress.heard_count >= 1);
@@ -317,7 +316,7 @@ fn an_input_connects_until_it_gives_sound_and_one_that_gives_none_says_so() {
     let transcriber = Arc::new(fake::Transcriber::answering(|_, _, _| Heard { phrases: vec![], voices: vec![] }));
     let mut enrollment = Enrollment::new(audio.clone(), transcriber, vault, null_files(), Microphone::default());
     Arc::get_mut(&mut enrollment).unwrap().first_audio_wait = Duration::ZERO;
-    enrollment.open("iphone".into(), Language::Es, TranscriptionEngine::Whisper).unwrap();
+    enrollment.open("iphone".into(), Language::Es).unwrap();
     let bound = std::time::Instant::now() + crate::test_support::WAIT_BOUND;
     let mut seen = Vec::new();
     while std::time::Instant::now() < bound {
@@ -358,7 +357,7 @@ fn the_vault_stays_open_while_the_window_listens_and_the_input_stays_open_while_
 fn enrollment_and_recording_take_the_same_exclusive_microphone() {
     let f = fixture(2, 20_000, MicrophoneAccess::Allowed);
     let guard = f.enrollment.microphone.acquire().unwrap();
-    assert_eq!(f.enrollment.open("mic".into(), Language::Es, TranscriptionEngine::Whisper).unwrap_err(), crate::meetings::recorder::BUSY);
+    assert_eq!(f.enrollment.open("mic".into(), Language::Es).unwrap_err(), crate::meetings::recorder::BUSY);
     assert!(f.audio.commands.all().is_empty());
     drop(guard);
     f.open("mic");

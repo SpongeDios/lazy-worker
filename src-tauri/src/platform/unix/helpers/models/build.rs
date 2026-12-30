@@ -1,40 +1,49 @@
-//! What the linker needs on macOS; a helper for Linux needs nothing here.
-//! - ggml-metal asks `@available(macOS ...)` at run time. clang answers with `___isPlatformVersionAtLeast`, which lives in
-//!   the clang runtime library, and rustc does not link it by itself.
-//! - The App Sandbox refuses a program that has no `Info.plist`. A plain executable gets one in its `__TEXT,__info_plist`
-//!   section, and `codesign -i` gives it the identifier that the plist names (`poc/meetings/p4-helper`).
+//! Compile the pinned TinyASR library. On macOS the App Sandbox also requires an embedded Info.plist.
 use std::{env, fs, path::PathBuf, process::Command};
 
-fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
-        return;
+mod tinyasr;
+
+// Build the upstream crate unchanged, using only files checked against this revision.
+// The app's build stages them alongside the other pinned helper inputs.
+fn build_tinyasr() {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    println!("cargo:rerun-if-changed=tinyasr.rs");
+    println!("cargo:rerun-if-env-changed=SHERPA_ONNX_ARCHIVE_DIR");
+    let cache = PathBuf::from(env::var_os("SHERPA_ONNX_ARCHIVE_DIR").expect("Build the transcriber through the app to prepare TinyASR"));
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("build output"));
+    let source = out.join("tinyasr");
+    if source.exists() {
+        fs::remove_dir_all(&source).expect("Could not clean TinyASR build directory");
     }
-    let output = Command::new("xcrun").args(["clang", "--print-resource-dir"]).output().expect("xcrun");
-    let resource = String::from_utf8(output.stdout).expect("clang resource dir");
-    println!("cargo:rustc-link-search=native={}/lib/darwin", resource.trim());
-    println!("cargo:rustc-link-lib=static=clang_rt.osx");
-    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
-    let plist = manifest.join("Info.plist");
-    println!("cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}", plist.display());
-    println!("cargo:rerun-if-changed=Info.plist");
-    println!("cargo:rerun-if-changed=cohere-fds.patch");
-    println!("cargo:rerun-if-env-changed=LAZY_WORKER_COHERE_SOURCE");
-    let archive = env::var_os("LAZY_WORKER_COHERE_SOURCE").expect("Build the transcriber through the app to verify the Cohere source");
-    let source = PathBuf::from(env::var_os("OUT_DIR").expect("build output")).join("cohere");
-    let _ = fs::remove_dir_all(&source);
-    fs::create_dir_all(&source).expect("create the Cohere source directory");
-    let status = Command::new("tar").args(["-xf"]).arg(archive).args(["--strip-components", "1", "-C"]).arg(&source).status().expect("tar");
-    assert!(status.success(), "Could not extract the Cohere source");
-    let status = Command::new("patch").current_dir(&source).args(["-p1", "-i"]).arg(manifest.join("cohere-fds.patch")).status().expect("patch");
-    assert!(status.success(), "Could not add descriptor support to Cohere");
-    let status = Command::new("make")
-        .current_dir(&source)
-        .args(["libcohere_asr_metal.a", "CFLAGS=-O3 -Wall -Wextra"])
-        .status()
-        .expect("make");
-    assert!(status.success(), "Could not compile the Cohere Metal runtime");
-    println!("cargo:rustc-link-search=native={}", source.display());
-    println!("cargo:rustc-link-lib=static=cohere_asr_metal");
-    println!("cargo:rustc-link-lib=framework=Foundation");
-    println!("cargo:rustc-link-lib=framework=Metal");
+    fs::create_dir_all(source.join("src/lid")).expect("Could not create TinyASR build directory");
+    for &(name, _, size, hash) in tinyasr::FILES {
+        let path = cache.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let bytes = fs::read(&path).unwrap_or_else(|e| panic!("Cannot read {name}: {e}"));
+        assert_eq!(bytes.len() as u64, size, "{name} size");
+        let mut actual = String::with_capacity(64);
+        for byte in Sha256::digest(&bytes) {
+            write!(actual, "{byte:02x}").unwrap();
+        }
+        assert_eq!(actual, hash, "{name} SHA-256");
+        fs::write(out.join(name), bytes).expect("Could not stage TinyASR source");
+    }
+    let status = Command::new(env::var_os("RUSTC").expect("rustc"))
+        .args(["--crate-name=tinyasr", "--crate-type=rlib", "--edition=2024", "--cfg", "feature=\"std\"", "-O", "--target"])
+        .arg(env::var_os("TARGET").expect("target"))
+        .arg("--out-dir").arg(&source)
+        .arg(source.join("src/lib.rs"))
+        .status().expect("Could not run rustc for TinyASR");
+    assert!(status.success(), "Could not compile TinyASR");
+    println!("cargo:rustc-link-search=crate={}", source.display());
+}
+
+fn main() {
+    build_tinyasr();
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let plist = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir")).join("Info.plist");
+        println!("cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}", plist.display());
+        println!("cargo:rerun-if-changed=Info.plist");
+    }
 }

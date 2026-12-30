@@ -15,15 +15,9 @@
 //!
 //! Anything that goes wrong is an error, and the app drops the frame: a picture is never kept without this gate.
 
-use ort_sys::{
-    ONNXTensorElementDataType, OrtAllocatorType, OrtApi, OrtApiBase, OrtEnv, OrtGetApiBase, OrtLoggingLevel, OrtMemType, OrtMemoryInfo,
-    OrtSession, OrtSessionOptions, OrtStatusPtr, OrtValue,
-};
+use crate::onnx::Session;
 use meetings_wire::Face;
-use std::{
-    ffi::{c_char, c_void, CStr},
-    ptr,
-};
+use std::ffi::CStr;
 
 /// The side of the input of the model: the YuNet file of the Zoo has a fixed input of 640 by 640 (onnxruntime refuses another
 /// size, where OpenCV's own runtime reshapes). A picture is fitted into that square, and padded with zeros at the right and
@@ -158,169 +152,24 @@ pub fn top(mut all: Vec<Face>) -> Vec<Face> {
     kept
 }
 
-/// The loaded detector.
-pub struct Detector {
-    api: &'static OrtApi,
-    env: *mut OrtEnv,
-    session: *mut OrtSession,
-    memory: *mut OrtMemoryInfo,
-}
-
-// The detector is used by one thread: the helper's request loop.
-unsafe impl Send for Detector {}
-
-/// The first version of the C API that has everything used here (1.17). A newer runtime serves it as it is.
-const API_VERSION: u32 = 17;
-
-/// The text of a status, and the status released.
-unsafe fn check(api: &OrtApi, status: OrtStatusPtr) -> Result<(), String> {
-    if status.0.is_null() {
-        return Ok(());
+/// The faces in a picture of red, green, blue pixels, highest score first.
+pub fn detect(model: &mut Session, rgb: &[u8], width: usize, height: usize) -> Result<Vec<Face>, String> {
+    if width == 0 || height == 0 || rgb.len() != width * height * 3 {
+        return Err("picture".into());
     }
-    let text = CStr::from_ptr((api.GetErrorMessage)(status.0)).to_string_lossy().into_owned();
-    (api.ReleaseStatus)(status.0);
-    Err(text)
-}
-
-impl Detector {
-    /// Loads the model, whose bytes the caller read from its descriptor.
-    pub fn load(model: &[u8]) -> Result<Self, String> {
-        // SAFETY: calls into onnxruntime with pointers that live through each call; every status is checked.
-        unsafe {
-            let base: *const OrtApiBase = OrtGetApiBase();
-            if base.is_null() {
-                return Err("no api".into());
-            }
-            let api = ((*base).GetApi)(API_VERSION);
-            if api.is_null() {
-                return Err("api version".into());
-            }
-            let api: &'static OrtApi = &*api;
-            let mut env = ptr::null_mut();
-            check(api, (api.CreateEnv)(OrtLoggingLevel::ORT_LOGGING_LEVEL_ERROR, c"yunet".as_ptr(), &mut env))?;
-            let mut options: *mut OrtSessionOptions = ptr::null_mut();
-            if let Err(error) = check(api, (api.CreateSessionOptions)(&mut options)) {
-                (api.ReleaseEnv)(env);
-                return Err(error);
-            }
-            let mut session = ptr::null_mut();
-            let created = check(api, (api.SetIntraOpNumThreads)(options, 2))
-                .and_then(|()| check(api, (api.CreateSessionFromArray)(env, model.as_ptr().cast::<c_void>(), model.len(), options, &mut session)));
-            (api.ReleaseSessionOptions)(options);
-            if let Err(error) = created {
-                (api.ReleaseEnv)(env);
-                return Err(error);
-            }
-            let mut memory = ptr::null_mut();
-            if let Err(error) = check(api, (api.CreateCpuMemoryInfo)(OrtAllocatorType::OrtArenaAllocator, OrtMemType::OrtMemTypeDefault, &mut memory)) {
-                (api.ReleaseSession)(session);
-                (api.ReleaseEnv)(env);
-                return Err(error);
-            }
-            Ok(Self { api, env, session, memory })
-        }
-    }
-
-    /// The faces in a picture of `width` by `height` pixels of red, green, blue: the highest score first.
-    pub fn detect(&mut self, rgb: &[u8], width: usize, height: usize) -> Result<Vec<Face>, String> {
-        if width == 0 || height == 0 || rgb.len() != width * height * 3 {
-            return Err("picture".into());
-        }
-        let mut all = Vec::new();
-        for region in regions(width, height) {
-            all.extend(self.run(&mut blob(rgb, width, region))?.into_iter().map(|face| in_picture(face, region, width, height)));
-        }
-        Ok(top(all))
-    }
-
-    fn run(&mut self, blob: &mut [f32]) -> Result<Vec<Face>, String> {
-        let shape = [1i64, 3, SIDE as i64, SIDE as i64];
-        let api = self.api;
-        // SAFETY: the tensor borrows `blob`, which outlives the run; the outputs are read before they are released.
-        unsafe {
-            let mut input: *mut OrtValue = ptr::null_mut();
-            check(
-                api,
-                (api.CreateTensorWithDataAsOrtValue)(
-                    self.memory,
-                    blob.as_mut_ptr().cast::<c_void>(),
-                    blob.len() * 4,
-                    shape.as_ptr(),
-                    shape.len(),
-                    ONNXTensorElementDataType::ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                    &mut input,
-                ),
-            )?;
-            let names: [*const c_char; 9] = OUTPUTS.map(CStr::as_ptr);
-            let mut outputs: [*mut OrtValue; 9] = [ptr::null_mut(); 9];
-            let inputs = [input.cast_const()];
-            let input_names = [INPUT.as_ptr()];
-            let run = check(api, (api.Run)(self.session, ptr::null(), input_names.as_ptr(), inputs.as_ptr(), 1, names.as_ptr(), names.len(), outputs.as_mut_ptr()));
-            (api.ReleaseValue)(input);
-            let result = run.and_then(|()| self.read(&outputs));
-            for output in outputs {
-                if !output.is_null() {
-                    (api.ReleaseValue)(output);
-                }
-            }
-            result
-        }
-    }
-
-    /// Reads the values of each stride, and checks that each output holds what its grid needs.
-    unsafe fn read(&self, outputs: &[*mut OrtValue; 9]) -> Result<Vec<Face>, String> {
-        let mut all = Vec::new();
+    let outputs = std::array::from_fn::<_, 9, _>(|index| {
+        let across = SIDE / STRIDES[index % 3];
+        (OUTPUTS[index], [1, across * across, if index < 6 { 1 } else { 4 }])
+    });
+    let mut all = Vec::new();
+    for region in regions(width, height) {
+        let values = model.run(INPUT, &[1, 3, SIDE as i64, SIDE as i64], &mut blob(rgb, width, region), outputs)?;
         for (index, stride) in STRIDES.into_iter().enumerate() {
-            let cells = (SIDE / stride) * (SIDE / stride);
-            let read = |value: *mut OrtValue, length: usize| -> Result<&[f32], String> {
-                if value.is_null() {
-                    return Err("output".into());
-                }
-                self.expect_cells(value, length)?;
-                let mut data: *mut c_void = ptr::null_mut();
-                check(self.api, (self.api.GetTensorMutableData)(value, &mut data))?;
-                if data.is_null() {
-                    return Err("output".into());
-                }
-                Ok(std::slice::from_raw_parts(data.cast::<f32>(), length))
-            };
-            all.extend(candidates(stride, read(outputs[index], cells)?, read(outputs[3 + index], cells)?, read(outputs[6 + index], cells * 4)?));
-        }
-        Ok(all)
-    }
-
-    /// The tensor must hold `cells` values: the slice made from it reads no more than that.
-    unsafe fn expect_cells(&self, value: *mut OrtValue, cells: usize) -> Result<(), String> {
-        let mut info = ptr::null_mut();
-        check(self.api, (self.api.GetTensorTypeAndShape)(value, &mut info))?;
-        let mut count = 0usize;
-        let mut dims = [0i64; 4];
-        let result = check(self.api, (self.api.GetDimensionsCount)(info, &mut count)).and_then(|()| {
-            if count == 0 || count > dims.len() {
-                return Err("shape".to_owned());
-            }
-            check(self.api, (self.api.GetDimensions)(info, dims.as_mut_ptr(), count))
-        });
-        (self.api.ReleaseTensorTypeAndShapeInfo)(info);
-        result?;
-        let total: i64 = dims[..count].iter().product();
-        if total == cells as i64 {
-            Ok(())
-        } else {
-            Err("shape".into())
+            let found = candidates(stride, &values[index], &values[3 + index], &values[6 + index]);
+            all.extend(found.into_iter().map(|face| in_picture(face, region, width, height)));
         }
     }
-}
-
-impl Drop for Detector {
-    fn drop(&mut self) {
-        // SAFETY: each handle was made by `load` and is released once.
-        unsafe {
-            (self.api.ReleaseMemoryInfo)(self.memory);
-            (self.api.ReleaseSession)(self.session);
-            (self.api.ReleaseEnv)(self.env);
-        }
-    }
+    Ok(top(all))
 }
 
 #[cfg(test)]

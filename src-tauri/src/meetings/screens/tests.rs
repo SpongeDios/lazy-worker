@@ -12,6 +12,8 @@ use crate::{
 };
 use std::{collections::HashMap, path::PathBuf};
 
+pub(crate) mod presentation;
+
 /// What the engine says of each frame in a test: a frame that is not named is clearly shared content in `STAGE`.
 pub(crate) type Answers = HashMap<u64, super::Seen>;
 
@@ -91,7 +93,12 @@ fn prepared(
     let settings = Settings { shared_screens, propose_names, require_touch_id: false, slides: slides.clone(), ..Settings::default() };
     recorder.set_settings(Arc::new(move || settings.clone()));
     let naming = Naming::new(vault.clone());
-    let app = if matches!(script.first(), Some(Message::Event(ScreenEvent::Window(Layout::Teams)))) { "teams" } else { "zoom" };
+    let app = match script.first() {
+        Some(Message::Event(ScreenEvent::Window(Layout::Teams))) => "teams",
+        Some(Message::Event(ScreenEvent::Window(Layout::Meet))) => "safari",
+        Some(Message::Event(ScreenEvent::Window(Layout::Other))) => "demo",
+        _ => "zoom",
+    };
     let screen = Arc::new(fake::MeetingScreen::scripted(script));
     let screens = Screens::start(screen.clone(), recorder.clone(), vault.clone(), naming.clone());
     screens.set_analyze_every(Duration::ZERO);
@@ -115,7 +122,9 @@ fn prepared(
     let log = warnings.clone();
     screens.set_warning(Arc::new(move |code| log.lock().unwrap().push(code)));
     // The recording starts once the watcher has its settings, as in the app, where the settings are set at launch.
-    let program = detect::KNOWN.iter().find(|known| known.key == app).unwrap();
+    // An invented presentation has its own window. Never grant a meeting app with a chat permission to share it.
+    const DEMO: detect::KnownApp = detect::KnownApp { key: "demo", name: "Demo", apps: &["test.presentation"], browser: false, shares: true, names_calls: false };
+    let program = detect::KNOWN.iter().chain([&DEMO]).find(|known| known.key == app).unwrap();
     let meeting = recorder.start(Source::Apps(program.ids()), Some(program)).unwrap().id;
     Fixture { screens, recorder, vault, naming, screen, events, statuses, warnings, meeting, _folder: folder }
 }

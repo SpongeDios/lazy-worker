@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! meeting window --name read at turns--> sightings --+
-//! transcript (voice of each phrase) ----------------+--> votes (`vote`) --> a proposal for the person
+//! audio (speaker at each observation) --------------+--> votes (`vote`) --> a proposal for the person
 //! person: Sí / No / Otro nombre ---------------------> names, rejected names, merged voices (vault, `Voices`)
 //! voiceprints of earlier meetings -------------------> a name for a voice that sounds like a known one
 //! ```
@@ -17,7 +17,7 @@
 //! - The names go to the people of the meeting, to the lines that the summary engine reads, and to the owner of the
 //!   pending items. The text of a name is content: it reaches no log, title or notification.
 
-mod known;
+pub(super) mod known;
 pub mod vote;
 
 use super::{
@@ -75,14 +75,46 @@ enum Identity {
     Named { name: String, selected: Option<String>, unique: bool },
 }
 
+/// Window observations on distinct, single-speaker acoustic intervals.
+#[derive(Default)]
+pub(super) struct Witnesses {
+    pub candidates: BTreeMap<String, (String, Vec<Turn>)>,
+    pub sightings: Vec<Sighting>,
+}
+
+type Diarization<'a> = (&'a [crate::platform::Turn], &'a HashMap<u32, Option<String>>);
+
 #[derive(Default)]
 struct Live {
     sightings: Vec<Sighting>,
     /// The program whose window the sightings came from.
     program: String,
     turns: BTreeMap<u64, Turn>,
+    /// The speaker timeline, including voices the live transcript missed.
+    acoustic: Option<Vec<Turn>>,
+    /// A label that currently contains incompatible voices cannot identify anyone.
+    mixed: BTreeSet<String>,
+    /// Overlapping speech, including interruptions missing from the transcript.
+    overlap: Vec<std::ops::Range<u64>>,
+    /// Lines behind each window proposal, frozen when the person accepts it.
+    witnessed: BTreeMap<String, BTreeSet<u64>>,
+    /// Some (including an empty map) supersedes provisional transcript votes.
+    reviewed: Option<BTreeMap<String, vote::Tally>>,
     voices: Option<Voices>,
     known: Option<Vec<Voiceprint>>,
+}
+
+impl Live {
+    fn record(&mut self, segments: &[Segment]) {
+        for segment in segments {
+            let Segment { id, start_ms, end_ms, .. } = *segment;
+            if let Some(voice) = segment.speaker.as_deref().filter(|voice| *voice != YOU) {
+                self.turns.insert(id, Turn { id, start_ms, end_ms, voice: voice.to_owned() });
+            } else {
+                self.turns.remove(&id);
+            }
+        }
+    }
 }
 
 pub struct Naming {
@@ -218,29 +250,14 @@ impl Naming {
     pub fn heard(&self, event: &transcribe::Event) {
         match event {
             transcribe::Event::Segments { meeting, segments } => {
-                self.live(meeting, |live| {
-                    for segment in segments {
-                        match segment.speaker.as_deref() {
-                            Some(voice) if voice != YOU => {
-                                live.turns.insert(segment.id, Turn { start_ms: segment.start_ms, end_ms: segment.end_ms, voice: voice.to_owned() });
-                            }
-                            _ => {
-                                live.turns.remove(&segment.id);
-                            }
-                        }
-                    }
-                });
+                self.live(meeting, |live| live.record(segments));
                 self.refresh(meeting);
             }
             // The end-of-meeting pass gave every line again: the voices count on the new lines.
             transcribe::Event::Replaced { meeting, segments } => {
                 self.live(meeting, |live| {
                     live.turns.clear();
-                    for segment in segments {
-                        if let Some(voice) = segment.speaker.as_deref().filter(|voice| *voice != YOU) {
-                            live.turns.insert(segment.id, Turn { start_ms: segment.start_ms, end_ms: segment.end_ms, voice: voice.to_owned() });
-                        }
-                    }
+                    live.record(segments);
                 });
             }
             transcribe::Event::State { meeting, state: "done" | "incomplete" } => self.finish(meeting),
@@ -257,16 +274,35 @@ impl Naming {
                 return None;
             }
             let voices = live.voices.as_mut()?;
-            let turns: Vec<Turn> = live.turns.values().map(|turn| Turn { voice: voices.resolve(&turn.voice).to_owned(), ..turn.clone() }).collect();
             let mut proposals: BTreeMap<String, Proposal> = BTreeMap::new();
-            for (voice, tally) in vote::tally(&live.sightings, &turns) {
-                if voices.confirmed(&voice) {
+            live.witnessed.retain(|voice, _| voices.confirmed(voice));
+            let votes = live.reviewed.clone().unwrap_or_else(|| {
+                let turns: Vec<Turn> = live.turns.values().map(|turn| Turn { voice: voices.resolve(&turn.voice).to_owned(), ..turn.clone() }).collect();
+                let sightings = live.sightings.iter().filter(|s| vote::clear(s.at_ms, &live.overlap));
+                let mut visible = vote::tally(sightings.clone(), &turns);
+                let Some(acoustic) = &live.acoustic else { return visible };
+                // The vote follows the original speaker clock. Only the list
+                // of lines a person can confirm belongs to the current view.
+                let mut counted = vote::tally(sightings, acoustic);
+                for (voice, tally) in &mut counted {
+                    tally.lines = visible.remove(voice).map(|v| v.lines).unwrap_or_default();
+                }
+                counted
+            });
+            for (voice, mut tally) in votes {
+                if voices.confirmed(&voice) || live.mixed.contains(&voice) {
                     continue;
                 }
+                // A manual edit can veto an attachment. Decoder timings can
+                // neither originate nor reverse an acoustic decision.
+                if live.reviewed.is_some() && tally.lines.values().flatten()
+                    .any(|id| live.turns.get(id).is_none_or(|turn| turn.voice != voice)) { continue }
                 let rejected: BTreeSet<String> = voices.rejected.get(&voice).into_iter().flatten().cloned().collect();
                 // A name that the voice took by its sound is a guess too: the window only adds the name it disagrees with.
                 let guess = voices.names.get(&voice);
                 if let Some(proposal) = vote::propose(&tally, &rejected).filter(|proposal| guess.is_none_or(|name| !vote::same(&proposal.name, name))) {
+                    let Some(lines) = tally.lines.remove(&vote::key(&proposal.name)) else { continue };
+                    live.witnessed.insert(voice.clone(), lines);
                     proposals.insert(voice, Proposal { program: live.program.clone(), ..proposal });
                 }
             }
@@ -280,12 +316,75 @@ impl Naming {
         }
     }
 
+    /// A frame from the window can support a voice only through the original
+    /// audio. Several sightings of one utterance are one witness.
+    pub(super) fn witnesses(&self, meeting: &str, turns: &[Turn]) -> Witnesses {
+        self.live(meeting, |live| {
+            if live.sightings.len() < vote::NEED as usize {
+                return Witnesses::default();
+            }
+            // Never lend a tile on a brief or unmeasured response to a nearby
+            // longer speaker, even when the two are inside the timing margin.
+            let sightings: Vec<_> = live.sightings.iter().filter(|s| vote::clear(s.at_ms, &live.overlap)
+                && turns.iter().any(|t| t.start_ms <= s.at_ms && s.at_ms < t.end_ms)).cloned().collect();
+            let votes = vote::tally(&sightings, turns);
+            let mut result = BTreeMap::new();
+            for (voice, tally) in &votes {
+                if tally.names.len() != 1 { continue }
+                let Some(proposal) = vote::propose(tally, &BTreeSet::new()) else { continue };
+                let key = vote::key(&proposal.name);
+                let ids = &tally.lines[&key];
+                if ids.len() < vote::NEED as usize || votes.iter().any(|(other, tally)| other != voice && tally.names.contains_key(&key)) {
+                    continue;
+                }
+                let turns = turns.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
+                result.insert(voice.clone(), (proposal.name, turns));
+            }
+            Witnesses { candidates: result, sightings }
+        })
+    }
+
+    pub(super) fn reviewed(&self, meeting: &str, votes: BTreeMap<String, vote::Tally>, prints: &[(String, Vec<f32>, u64)]) {
+        self.live(meeting, |live| {
+            for (id, _, _) in prints { live.mixed.remove(id); }
+            for id in votes.keys() { live.mixed.remove(id); }
+            live.reviewed = Some(votes);
+        });
+    }
+
     /// The live clusterer uses only ids. Include old aliases so an explicit merge survives fresh audio.
     pub fn confirmed(&self, meeting: &str) -> std::collections::HashSet<String> {
         self.live(meeting, |live| {
             let Some(voices) = &live.voices else { return Default::default() };
             voices.names.keys().chain(voices.merged.keys()).filter(|voice| voices.confirmed(voice)).cloned().collect()
         })
+    }
+
+    pub fn witnessed(&self, meeting: &str) -> BTreeMap<String, BTreeSet<u64>> {
+        self.live(meeting, |live| live.witnessed.clone())
+    }
+
+    /// Two speakers can overlap even when the transcriber only heard one line. Recount the
+    /// window votes on a fresh separation, even if it didn't move any lines.
+    pub(super) fn acoustics(&self, meeting: &str, voices: BTreeSet<String>, changed: &[Segment], refresh: Option<Diarization<'_>>) {
+        if self.live(meeting, |live| {
+            if let Some((turns, labels)) = refresh {
+                live.overlap = vote::overlap(turns);
+                live.acoustic = Some(turns.iter().enumerate().map(|(id, t)| Turn {
+                    id: id as u64, start_ms: t.start_ms, end_ms: t.end_ms,
+                    voice: labels.get(&t.speaker).and_then(Clone::clone).unwrap_or_default(),
+                }).collect());
+            } else if live.mixed == voices {
+                return false;
+            }
+            // Clear the hold only together with the new labels. A sighting in between
+            // must never vote on the earlier, mixed transcript.
+            live.record(changed);
+            live.mixed = voices;
+            changed.is_empty()
+        }) {
+            self.refresh(meeting);
+        }
     }
 
     /// The voice that a new phrase belongs to: a voice that was merged into another speaks as that one.
@@ -305,7 +404,7 @@ impl Naming {
             let voices = live.voices.as_mut()?;
             let (open, sounds): (Vec<&String>, Vec<Vec<f32>>) = heard
                 .iter()
-                .filter(|(voice, _, speech_ms)| *speech_ms >= KNOWN_AFTER_MS && !voices.merged.contains_key(voice) && !voices.confirmed(voice))
+                .filter(|(voice, _, speech_ms)| *speech_ms >= KNOWN_AFTER_MS && !live.mixed.contains(voice) && !voices.merged.contains_key(voice) && !voices.confirmed(voice))
                 .filter_map(|(voice, embedding, _)| Some((voice, normalized(embedding)?)))
                 .unzip();
             let samples: Vec<Vec<Vec<f32>>> = people.iter().map(|print| heard_as(print)).collect();
@@ -437,12 +536,17 @@ impl Naming {
                         }
                         voices.names.insert(target.clone(), name);
                     }
+                    if voices.proposals.get(&target).is_none_or(|p| voices.names.get(&target) != Some(&p.name)) {
+                        live.witnessed.remove(&target);
+                    }
                     voices.known.remove(&target);
                     voices.proposals.remove(&target);
                     target
                 }
             };
             if voice != target {
+                live.witnessed.remove(&voice);
+                live.witnessed.remove(&target);
                 voices.merged.insert(voice.clone(), target.clone());
                 for to in voices.merged.values_mut().filter(|to| **to == voice) {
                     *to = target.clone();
@@ -510,7 +614,13 @@ impl Naming {
         let person = person.filter(|_| matches.next().is_none());
         let unclear = person.is_none() && known.iter().any(|print| name.is_some_and(|name| print.name.as_deref().is_some_and(|known| same_person(known, name))));
         let from_here = |sample: &VoiceSample| sample.meeting == meeting && prints.iter().any(|print| print.id == sample.voice);
-        for other in known.iter().filter(|print| Some(&print.id) != person.map(|person| &person.id) && print.samples.iter().any(from_here)) {
+        let fresh: Vec<VoiceSample> = prints
+            .iter()
+            .filter(|print| print.speech_ms >= KNOWN_AFTER_MS)
+            .filter_map(|print| Some(VoiceSample { meeting: meeting.to_owned(), voice: print.id.clone(), embedding: normalized(&print.embedding)? }))
+            .collect();
+        // A later split or a mixed voice can invalidate even the sample of the same person.
+        for other in known.iter().filter(|print| (fresh.is_empty() || Some(&print.id) != person.map(|person| &person.id)) && print.samples.iter().any(from_here)) {
             let left: Vec<VoiceSample> = other.samples.iter().filter(|sample| !from_here(sample)).cloned().collect();
             if left.is_empty() {
                 self.vault.delete_known_voice(&other.id)?;
@@ -518,11 +628,6 @@ impl Naming {
                 self.vault.put_voiceprint(None, &with_samples(other.clone(), left))?;
             }
         }
-        let fresh: Vec<VoiceSample> = prints
-            .iter()
-            .filter(|print| print.speech_ms >= KNOWN_AFTER_MS)
-            .filter_map(|print| Some(VoiceSample { meeting: meeting.to_owned(), voice: print.id.clone(), embedding: normalized(&print.embedding)? }))
-            .collect();
         // A rename or deletion while recording must not get undone by final learning.
         let gone = assigned.is_some() && person.is_none();
         if let Some(name) = name.filter(|_| !fresh.is_empty() && !gone && !unclear) {

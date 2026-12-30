@@ -6,9 +6,6 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { FloatingSize, Level, LiveSegment, LiveRecording, LiveScreen, NoPictures, LiveVoices, LiveState, PictureEvent, SummaryEvent, TranscriptEvent, VoicesEvent, WindowState } from "./meeting-live";
-import type { MeetingsState } from "../bridge/desktop-types";
-import { readySpeech } from "../bridge/meeting-asr";
-import { SPEECH_MODELS, type SpeechEngine } from "./speech-model";
 import type { MenuAction, MenuBridge } from "./float-menu";
 import { sampleFormatted, sampleVoices, samplePartial, sampleSegments, sampleSummary } from "../bridge/meeting-sample";
 
@@ -58,10 +55,6 @@ export type Bridge = {
   setWindow(change: { size?: FloatingSize }): Promise<WindowState>;
   /** Corrects the text while the meeting runs, or only when it ends. */
   setLiveFormat(on: boolean): Promise<void>;
-  /** Changes the speech model of the recording that runs; the audio goes on while the other one loads. */
-  setSpeechModel(engine: SpeechEngine): Promise<void>;
-  /** The speech models that are on this device. */
-  speechModels(): Promise<SpeechEngine[]>;
   /** "Yes" to the name that waits for a voice, or "No" (it is not proposed again). */
   answerName(meeting: string, voice: string, name: string | null): Promise<LiveVoices>;
   /** Tells the app that the page has painted, so the window shows. */
@@ -120,18 +113,11 @@ function nativeBridge(): Bridge {
     setOpacity: opacity => call("setFloatingOpacity", { opacity }),
     setWindow: change => call("setMeetingWindow", change),
     setLiveFormat: on => call("setMeetingLiveFormat", { on }),
-    setSpeechModel: engine => call("setMeetingSpeechModel", { engine }),
-    speechModels: () => readySpeechModels(),
     answerName: (meeting, voice, name) => name === null ? call("rejectMeetingName", { meeting, voice }) : call("nameMeetingSpeaker", { meeting, voice, name }),
     ready: () => call("windowReady"),
     drag: () => getCurrentWindow().startDragging(),
     menu: menuBridge,
   };
-}
-
-/** The speech models that are downloaded: the menu offers only these. */
-async function readySpeechModels(): Promise<SpeechEngine[]> {
-  return readySpeech(await call<MeetingsState>("getMeetingsState"));
 }
 
 /** What the preview needs from the page that hosts it. */
@@ -161,7 +147,6 @@ function previewBridge(options: PreviewOptions): Bridge {
   const pass = query.get("pass");
   // `?speech=chunks`: provisional text over whole chunks, replaced by their final lines (see `meeting-sample.ts`).
   const chunked = query.get("speech") === "chunks";
-  let speech: SpeechEngine = "whisper";
   // `?paused` starts the sample paused.
   let paused: number | null = query.has("paused") ? Date.now() : null;
   let pausedBefore = 0;
@@ -203,7 +188,7 @@ function previewBridge(options: PreviewOptions): Bridge {
     return ended ? null : {
       id: meeting, seconds: Math.floor(seconds()), paused: paused !== null, warning: query.get("warning"), title: ownTitle, ...named, app: "teams",
       // `?pauses` plays a wait of six minutes after the second line.
-      pauses: query.has("pauses") ? [{ startMs: 6000, endMs: 366_000 }] : [], speechModel: SPEECH_MODELS[speech],
+      pauses: query.has("pauses") ? [{ startMs: 6000, endMs: 366_000 }] : [],
       transcriptionInterrupted: interrupted, partial, firstLossMs: partial ? 0 : null,
     };
   };
@@ -370,8 +355,6 @@ function previewBridge(options: PreviewOptions): Bridge {
       return frame;
     },
     async setLiveFormat(on) { liveFormat = on; },
-    async setSpeechModel(engine) { speech = engine; },
-    async speechModels() { return ["whisper", "cohereNano"]; },
     async answerName(_meeting, voice, name) {
       const same = Object.keys(sampleNamed).find(other => other !== voice && sampleNamed[other] === name);
       if (same) sampleMerged[voice] = same;

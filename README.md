@@ -81,7 +81,7 @@ Lazy Worker brings all four into **one calm, native macOS workspace** — sharin
     <td width="50%" valign="top">
       <a href="#meetings"><img src="docs/images/screens/meetings.png" width="100%" alt="Meetings view showing an encrypted meeting summary, source citations, tasks, and side-by-side transcript with captured shared screens"></a>
       <h3>Meetings — Built-in local encrypted notes</h3>
-      <p>Optional on-device meeting companion: transcribes locally with Whisper or Cohere Nano (no audio kept once a meeting is processed), separates voices, captures shared slides, writes cited summaries, and encrypts everything, with Touch ID or your password to open it if you want.</p>
+      <p>Optional on-device meeting companion: transcribes locally with TinyASR (no audio kept once a meeting is processed), separates voices, captures shared slides, writes cited summaries, and encrypts everything, with Touch ID or your password to open it if you want.</p>
       <p><a href="#meetings">Details</a> · <a href="docs/user-guide.md#meetings">Watch Miga clip →</a></p>
     </td>
   </tr>
@@ -173,7 +173,7 @@ Two focused macOS power tools grouped under one view — each with its own timer
 An optional, private meeting notebook built right in — no bots joining your calls and no audio kept once a meeting is processed.
 
 - **No audio kept, no bot in the call:** captures the meeting app and microphone with WebRTC AEC3 echo cancellation, auto-detects Zoom, Meet, and Teams, and always asks before recording unless you opt in.
-- **Local speech &amp; speaker recognition:** runs Whisper or Cohere Nano locally, separates speakers, learns your voiceprint (**Your voice**), and lets you rename or merge voices across meetings. Change the speech model mid-recording; each line remembers which one wrote it.
+- **Local speech &amp; speaker recognition:** uses TinyASR on your device, separates speakers, learns your voiceprint (**Your voice**), and lets you rename or merge voices across meetings. On Mac, Meetings checks overlapping voices again after you stop recording.
 - **Live floating companion:** take notes or follow the live transcript and running summary in a transparent panel in three sizes (pill, standard, expanded) with one ⋯ menu, hidden during screen sharing.
 - **Cited summaries &amp; encrypted library:** topics, people chips, source circles, and **Tasks** under who does each one, with what is on you first, written by your ChatGPT/Copilot plan (with quota tracking), any OpenAI-compatible/BYOK provider, or your own Ollama or LM Studio — only text is sent, never images or audio. Meetings get a type, tags, and a folder by themselves (with Undo and **Reorganize**), search by meaning or words (`⌘K`), and show their tasks in Home.
 
@@ -188,7 +188,7 @@ An optional, private meeting notebook built right in — no bots joining your ca
 - Records a call in progress with one click, and asks for the audio source only when it sees no call or several. Notes-only mode works even without speech models.
 - Asks before recording when Zoom, Meet, or Teams opens the microphone (a notice that closes by itself counts as "Not now"), or records automatically if you choose. Only the person at the device starts a recording.
 - Previews the floating window with sample content before a call. Adjust transparency and text size, edit and highlight notes, or read the transcript and summary together. Pause, resume, and stop in all three sizes.
-- Transcribes locally with Whisper or Cohere Nano. Whisper downloads by itself; choose the other under Advanced mode. In automatic or two-language mode, Nano also uses Whisper.
+- Transcribes locally with TinyASR (38 MB). Automatic detects Spanish or English. In **Two languages**, choose any pair of English, Spanish, Italian and Portuguese.
 - Shows missing audio inline in the transcript, with a dismissible banner for long gaps, and lets you retry transcription during recording. **Record** says Preparing until the live view opens, and the spoken language stays locked while recording.
 - Lists **Participants** alongside the summary and transcript. Search saved voices, enter a name, choose **That’s me**, or confirm a merge when one person appears twice.
 - Captures shared screens cropped to their content area and only when they change. Never keeps faces, and never sends pictures to the AI engine.
@@ -235,7 +235,7 @@ One device controls and the other is controlled. This is how much of what two de
 | **A Windows device controls** | 7 of 10 | Not yet | 7 of 10 |
 | **An Ubuntu device controls** | 10 of 10 | 6 of 10 | 10 of 10 |
 
-**What is pending.** The Mac and Ubuntu have nothing pending: what Ubuntu does in part is a limit of its desktop. All of this can be done on Windows. The effort is an estimate, from what similar parts took on Ubuntu, and one part often brings several features.
+**What is pending.** All these features are pending on Windows. Ubuntu also lacks automatic separation of overlapping voices. Effort estimates are based on similar work on Ubuntu.
 
 | On Windows | Effort | What it takes |
 | --- | --- | --- |
@@ -244,6 +244,7 @@ One device controls and the other is controlled. This is how much of what two de
 | Glass window | Low | Windows 11 already gives this material to apps. |
 | Files of another device | Low | Set which names and folders of Windows are never shared. The Mailbox already sends files over the same connection. |
 | Record a call and notice that it started | Medium | Take the sound of one app and your microphone with the audio of Windows. The encrypted library comes with it. |
+| Automatic separation of overlapping voices | Medium | Run the separation models locally and check who said what when several people speak at once. |
 | Names and slides from the call window | Medium | Capture that window and read its text with what Windows offers. |
 | Offer its own apps to other devices | Medium | List the installed apps, and open and quit them when another device asks. |
 | Two Windows devices together | Medium | One of the two must accept the connection, with the SSH server that Windows offers. Tools, terminal, Mailbox, actions, internet and AI servers come with it. |

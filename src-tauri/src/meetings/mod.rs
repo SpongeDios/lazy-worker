@@ -102,9 +102,6 @@ pub struct Recording {
     pub title: Option<String>,
     /// The AI gave that title, and the person has not said yes to it yet.
     pub title_suggested: bool,
-    /// The speech model that writes the lines now (`TranscriptionEngine::id`), or the one it is changing to. Meetings::recording
-    /// adds it from the writer.
-    pub speech_model: Option<&'static str>,
 }
 
 /// What the Meetings view reads about this device: whether it supports meetings and why not, whether detection is
@@ -121,8 +118,6 @@ pub struct State {
     /// The question about a call that waits for the person.
     pub prompt: Option<recorder::Prompt>,
     pub models: model::Models,
-    /// The speech models that this system offers, the first as what a new device uses.
-    pub speech_models: &'static [settings::TranscriptionEngine],
     /// The plans that sign in inside the app, and the sign-in that waits for the person.
     pub plans: engine::plans::PlansState,
     /// Whether the vault exists, is locked, and has a recovery phrase.
@@ -186,20 +181,17 @@ impl Meetings {
         let recorder = Recorder::new(audio.clone(), vault.clone());
         let models = ModelStore::new(models);
         models.remove_retired();
-        let files = models.clone();
         let enrolling = models.clone();
         let voice = voice::Enrollment::new(
             audio.clone(), transcriber.clone(), vault.clone(),
-            Arc::new(move |engine, language| enrolling.open_for(engine, language)), recorder.microphone.clone()
+            Arc::new(move || enrolling.open()), recorder.microphone.clone()
         );
-        let transcription = transcribe::Transcription::new(transcriber, vault.clone(), Arc::new(move |settings| {
-            files.open_for(settings.transcription_engine, settings.language())
-        }));
+        let transcription = transcribe::Transcription::with_models(transcriber, vault.clone(), models.clone());
         let speaker_files = models.clone();
         transcription.set_speakers(speakers, Arc::new(move || speaker_files.open_speakers()));
         recorder.set_consumer(transcription.consumer());
         let check = transcription.clone();
-        recorder.set_preflight(Arc::new(move |settings| check.check_files(settings)));
+        recorder.set_preflight(Arc::new(move || check.check_files()));
         let naming = naming::Naming::new(vault.clone());
         transcription.set_naming(naming.clone());
         let screens = screens::Screens::start(screen.clone(), recorder.clone(), vault.clone(), naming.clone());
@@ -280,15 +272,12 @@ impl Meetings {
         self.transcription.set_audio(transcribe::audio::AudioStore::open(folder));
     }
 
-    /// Starts by itself the downloads that Meetings always needs: the speech model of the saved setting (Whisper
-    /// unless the person chose another in the advanced mode), the voice models and the search model. Called once at
-    /// launch; a download that the person stopped goes on at the next one, and a paused one stays paused.
-    pub fn prepare_required(&self, settings: &settings::Settings) {
+    /// Start the required downloads at launch. A paused download stays paused.
+    pub fn prepare_required(&self) {
         if !self.support.support().is_supported() {
             return;
         }
-        let speech = models::needed(settings.transcription_engine, settings.language());
-        for &kind in speech.iter().chain(&[model::ModelKind::Voices, model::ModelKind::Embedding]) {
+        for kind in [model::ModelKind::Transcription, model::ModelKind::Voices, model::ModelKind::Embedding] {
             if self.models.status(kind) == model::ModelStatus::Missing {
                 let _ = self.models.download(kind);
             }
@@ -335,17 +324,6 @@ impl Meetings {
         self.recorder.set_detecting(self.detecting.is_some());
     }
 
-    /// Changes the speech model of the recording that runs, when its files are on this device. The setting is not saved:
-    /// the next recording starts with the model of the settings.
-    pub fn switch_speech_model(&self, engine: settings::TranscriptionEngine) -> Result<(), &'static str> {
-        let recording = self.recorder.recording().ok_or("meetingNoRecording")?;
-        // Its own files: Cohere also reads one language without Whisper.
-        if self.models.status(models::needed(engine, platform::Language::Es)[0]) != model::ModelStatus::Ready {
-            return Err("meetingsModelsMissing");
-        }
-        self.transcription.switch(&recording.id, engine)
-    }
-
     /// Whether a restart would cut a meeting short: one records, or its end-of-meeting pass still holds its audio.
     pub fn in_progress(&self) -> bool {
         self.recorder.recording().is_some() || self.transcription.holds_audio()
@@ -369,14 +347,13 @@ impl Meetings {
             suggested_title: self.vault.suggested_title(&recording.id),
             title,
             title_suggested: title_suggested.unwrap_or(false),
-            speech_model: self.transcription.engine_of(&recording.id).map(settings::TranscriptionEngine::id),
             ..recording
         }
     }
 
     pub fn state(&self) -> State {
         let support = self.support.support();
-        State { supported: support.is_supported(), reason: support.reason(), detecting: self.detecting_since().is_some(), recording: self.recording(), held: self.held(), prompt: self.recorder.prompt(), models: self.models.state(), speech_models: platform::SPEECH_MODELS, plans: self.engines.plans().state(), vault: self.vault.state(), summary_instructions: summary::DEFAULT_INSTRUCTIONS, suggested: self.engines.suggested(), microphone: microphone(self.audio.microphone_access()), screen_recording: self.screen.screen_allowed() }
+        State { supported: support.is_supported(), reason: support.reason(), detecting: self.detecting_since().is_some(), recording: self.recording(), held: self.held(), prompt: self.recorder.prompt(), models: self.models.state(), plans: self.engines.plans().state(), vault: self.vault.state(), summary_instructions: summary::DEFAULT_INSTRUCTIONS, suggested: self.engines.suggested(), microphone: microphone(self.audio.microphone_access()), screen_recording: self.screen.screen_allowed() }
     }
 }
 
@@ -484,10 +461,6 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
         }
         SetMeetingLiveFormat { on } => save(controller, |current| current.live_format = on),
         SetMeetingAutoOrganize { on } => save(controller, |current| current.auto_organize = on),
-        SetMeetingSpeechModel { engine } => {
-            controller.lock().map_err(crate::journal::because("workerUnavailable"))?.meetings.switch_speech_model(engine)?;
-            Ok(Value::Null)
-        }
         // Capture and detection. The recorder works with no lock of the app held: starting waits for the vault.
         GetMeetingSources => json(recorder_of(controller)?.sources()),
         CreateMeetingNotes => json(recorder_of(controller)?.create_notes()?),
@@ -831,12 +804,12 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
                 Some(_) => return Err("badRequest"),
                 None => crate::platform::Language::Auto,
             };
-            let (voice, recorder, engine) = {
+            let (voice, recorder) = {
                 let tools = controller.lock().map_err(crate::journal::because("workerUnavailable"))?;
                 if !tools.meetings.state().supported {
                     return Err(UNSUPPORTED);
                 }
-                (tools.meetings.voice(), tools.meetings.recorder(), tools.activity.preferences().meetings.transcription_engine)
+                (tools.meetings.voice(), tools.meetings.recorder())
             };
             // One capture helper at a time: a recording keeps the microphone.
             if recorder.recording().is_some() {
@@ -846,12 +819,12 @@ pub fn run(request: Request, controller: &Controller, remote: bool) -> Result<Va
             // the view first (`UnlockMeetings`, explained before it asks), never from here in the middle of a reading.
             // "Try the microphone" keeps nothing, so it neither needs the vault nor touches it.
             if test {
-                voice.open_test(device, language, engine)?;
+                voice.open_test(device, language)?;
             } else {
                 if vault_of(controller)?.0.state().locked {
                     return Err(vault::LOCKED);
                 }
-                voice.open(device, language, engine)?;
+                voice.open(device, language)?;
             }
             Ok(Value::Null)
         }
@@ -1049,7 +1022,7 @@ fn passes_shut(request: &Request, running: Option<&str>) -> bool {
     match request {
         GetMeetingsState | OpenMeetingAudioSettings | GetMeetingSources | StartMeetingRecording { .. } | StopMeetingRecording | PauseMeetingRecording { .. }
         | ResumeMeetingRecording { .. } | AnswerMeetingPrompt { .. } | SaveMeetingsSettings { .. } | SetMeetingEngine { .. } | SetMeetingLiveFormat { .. }
-        | SetMeetingAutoOrganize { .. } | SetMeetingSpeechModel { .. } | TestMeetingEngine { .. } | StartMeetingPlanSignIn { .. } | CancelMeetingPlanSignIn
+        | SetMeetingAutoOrganize { .. } | TestMeetingEngine { .. } | StartMeetingPlanSignIn { .. } | CancelMeetingPlanSignIn
         | PollMeetingPlanSignIn | RefreshMeetingPlanUsage | SignOutMeetingPlan { .. } | ListMeetingModels { .. } | GetMeetingBalance { .. }
         | DownloadMeetingModel { .. } | PauseMeetingModel { .. } | CancelMeetingModel { .. } | DeleteMeetingModel { .. } | UnlockMeetings | LockMeetings
         // These two prove the person themselves, or hold the recovery phrase.

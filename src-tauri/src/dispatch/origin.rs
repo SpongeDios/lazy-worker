@@ -200,7 +200,6 @@ pub(super) fn floating_may(request: &Request) -> bool {
             | Request::StopMeetingRecording
             | Request::UpdateMeetingSummary { .. }
             | Request::SetMeetingLiveFormat { .. }
-            | Request::SetMeetingSpeechModel { .. }
             | Request::RegenerateMeetingSummary { .. }
             | Request::ListMeetingModels { .. }
             | Request::GetMeetingBalance { .. }

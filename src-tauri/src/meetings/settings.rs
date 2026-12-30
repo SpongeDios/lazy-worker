@@ -77,8 +77,8 @@ pub enum SpokenLanguage {
     Pair,
 }
 
-/// The languages that the user may pair, as Whisper codes.
-pub const PAIRABLE: [&str; 10] = ["es", "en", "pt", "fr", "de", "it", "ca", "nl", "pl", "ja"];
+/// The languages supported by the TinyASR pack.
+pub const PAIRABLE: [&str; 4] = ["es", "en", "pt", "it"];
 
 fn default_pair() -> [String; 2] {
     ["es".into(), "en".into()]
@@ -262,8 +262,6 @@ pub enum Retention {
     Days7,
 }
 
-pub use crate::platform::TranscriptionEngine;
-
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
@@ -285,9 +283,8 @@ pub struct Settings {
     pub summary_instructions: Option<String>,
     /// What people speak in the meetings, for the transcription.
     pub spoken_language: SpokenLanguage,
-    pub transcription_engine: TranscriptionEngine,
     /// The two languages of `SpokenLanguage::Pair`.
-    #[serde(deserialize_with = "pair_or_default")]
+    #[serde(deserialize_with = "read_pair")]
     pub spoken_pair: [String; 2],
     /// How the person's own name reads in an export ("Tu voz"). `None` writes "Tú" / "You". On disk it sits at the root of
     /// the preferences (`preferences::save`), so a version that does not know it still reads the rest.
@@ -359,7 +356,6 @@ impl Default for Settings {
             summary_language: SummaryLanguage::default(),
             summary_instructions: None,
             spoken_language: SpokenLanguage::default(),
-            transcription_engine: TranscriptionEngine::default(),
             spoken_pair: default_pair(),
             owner_name: None,
             format: Profile::default(),
@@ -502,13 +498,24 @@ impl Settings {
         if let Some(minutes) = self.live_summary_minutes.take() {
             self.live_summary_seconds = minutes.saturating_mul(60).min(LIVE_SUMMARY_MAX);
         }
+        // Earlier versions offered more languages. An unused pair never changes the active language.
+        if !self.known_pair() {
+            self.spoken_pair = default_pair();
+            if self.spoken_language == SpokenLanguage::Pair {
+                self.spoken_language = SpokenLanguage::Auto;
+            }
+        }
+    }
+
+    fn known_pair(&self) -> bool {
+        self.spoken_pair.iter().all(|code| PAIRABLE.contains(&code.as_str()))
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
         self.format.engine.validate()?;
         self.summary.engine.validate()?;
         self.slides.engine.validate()?;
-        if self.spoken_pair.iter().any(|code| !PAIRABLE.contains(&code.as_str())) {
+        if !self.known_pair() {
             return Err("saveFailed");
         }
         if self.live_summary_seconds != 0 && !(LIVE_SUMMARY_MIN..=LIVE_SUMMARY_MAX).contains(&self.live_summary_seconds) {
@@ -569,10 +576,9 @@ impl Engine {
     }
 }
 
-/// A saved pair that is not two known languages reads as the default.
-fn pair_or_default<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<[String; 2], D::Error> {
-    let pair = <[String; 2]>::deserialize(deserializer).unwrap_or_else(|_| default_pair());
-    Ok(if pair.iter().all(|code| PAIRABLE.contains(&code.as_str())) { pair } else { default_pair() })
+/// Only loading old preferences repairs a malformed pair. A settings request must pass validation.
+fn read_pair<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<[String; 2], D::Error> {
+    Ok(<[String; 2]>::deserialize(deserializer).unwrap_or_default())
 }
 
 fn word(text: &str) -> Result<(), &'static str> {
@@ -615,17 +621,26 @@ mod tests {
             output: Output::Device { device: "0123456789abcdef0123456789abcdef".into() },
             keep_transcripts: Retention::Days7,
             spoken_language: SpokenLanguage::Pair,
-            spoken_pair: ["pt".into(), "fr".into()],
+            spoken_pair: ["pt".into(), "it".into()],
             ..Settings::default()
         };
         let value = serde_json::to_value(&chosen).unwrap();
         assert_eq!(value["summary"], json!({"engine": {"kind": "provider", "server": "p-kimi", "model": "kimi-k2"}, "effort": "low"}));
         assert_eq!(value["keepTranscripts"], "days7");
         assert_eq!(value["spokenLanguage"], "pair");
-        assert_eq!(value["spokenPair"], json!(["pt", "fr"]));
+        assert_eq!(value["spokenPair"], json!(["pt", "it"]));
         assert_eq!(value["liveSummarySeconds"], 600);
         assert!(value.get("liveSummaryMinutes").is_none());
         assert_eq!(serde_json::from_value::<Settings>(value).unwrap(), chosen);
+        assert_eq!(chosen.validate(), Ok(()));
+        for pair in [json!(["pt", "fr"]), json!(["it"])] {
+            let mut old: Settings = serde_json::from_value(json!({"spokenLanguage": "pair", "spokenPair": pair})).unwrap();
+            assert_eq!(old.validate(), Err("saveFailed"));
+            old.migrate();
+            assert_eq!(old.spoken_language, SpokenLanguage::Auto);
+            assert_eq!(old.spoken_pair, default_pair());
+            assert_eq!(old.validate(), Ok(()));
+        }
     }
 
     #[test]

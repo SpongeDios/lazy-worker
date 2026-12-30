@@ -64,7 +64,7 @@ fn serve(output: &mut File, sandboxed: bool) -> Option<()> {
                 }
                 None => failed("meetingsSpeakersFull"),
             },
-            SpeakersRequest::Refresh => match worker.refresh() {
+            SpeakersRequest::Refresh { .. } => match worker.refresh() {
                 Ok(found) => {
                     voices.known = found.voices;
                     SpeakersAnswer::Turns { turns: found.turns }

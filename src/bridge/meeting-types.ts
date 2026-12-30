@@ -114,8 +114,6 @@ export type LiveRecording = {
   partial?: boolean;
   /** True until a failed engine is available again. A past loss remains partial. */
   transcriptionInterrupted?: boolean;
-  /** The speech model that writes the lines now, or the one it is changing to (`speech-model.ts`). */
-  speechModel?: string | null;
   firstLossMs?: number | null;
   /** Only the browser sample supplies this. The native app delivers the corresponding events. */
   sample?: { screens: boolean; names: boolean; resumeMs: number; voices: LiveVoices };

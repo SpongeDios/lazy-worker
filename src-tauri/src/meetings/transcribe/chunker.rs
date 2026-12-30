@@ -1,16 +1,10 @@
-//! Cuts the audio of one channel into chunks at its pauses. Whisper reads windows of up to 30 s, and a whole file makes it
-//! loop and keep one language (`poc/meetings/p1-models`), so a chunk ends where the speaker stops, never at a fixed
-//! length. Silence between chunks is dropped: nothing goes to the model that nobody said.
-//!
-//! The chunks of the final text merge speech up to 10–28 s, as every reference does for Whisper: WhisperX cuts at the
-//! quietest point and merges neighbours up to 30 s (Bain et al. 2023, Table 3: VAD-CM15/30 beat shorter inputs),
-//! faster-whisper's batched pipeline merges Silero segments into 30 s chunks, and whisper.cpp's VAD concatenates speech
-//! into 30 s windows. A chunk of one short utterance gives the model no context, and the language detection little audio.
+//! Cut each channel at pauses and merge speech into 10–28 s chunks. The helper
+//! accepts up to 30 s. TinyASR and language detection both need some context.
+//! A short answer can join the next utterance without delaying the preview.
 //! The words still show at once: the provisional reading (`open_phrase`) covers the open chunk while it grows.
 //!
 //! The voice activity is an energy gate on 10 ms hops: a hop is voiced when it is `ABOVE_FLOOR_DB` over the noise floor
-//! of the channel (which the gate follows by itself) and over `MIN_DB`. It needs no model, and Whisper's own
-//! no-speech check is the second line against noise.
+//! of the channel (which the gate follows by itself) and over `MIN_DB`. The helper's Silero detector checks the result.
 //!
 //! - Before `SOFT_MS` only a turn end (`PAUSE_MS` of quiet) ends the chunk; shorter pauses stay inside it. After `SOFT_MS`
 //!   the next pause of `SOFT_PAUSE_MS` does. `PAUSE_MS` is faster-whisper's default `min_silence_duration_ms` (2000), the
@@ -44,7 +38,7 @@ const SOFT_PAUSE_MS: usize = 300;
 const HARD_MS: usize = 28_000;
 const DIP_MS: usize = 300;
 const MIN_SPEECH_MS: usize = 250;
-/// The longest window of the end-of-meeting pass: WhisperX's `chunk_size` (30 s, the window of Whisper). The helper takes
+/// The longest window of the end-of-meeting pass: the 30 s wire limit. The helper takes
 /// up to `meetings_wire::MAX_SAMPLES`, which is the same.
 pub const MERGE_MS: usize = meetings_wire::MAX_CHUNK_SECONDS * 1000;
 
@@ -116,6 +110,31 @@ impl Chunker {
 fn level_db(hop: &[f32]) -> f32 {
     let energy = hop.iter().map(|sample| sample * sample).sum::<f32>() / hop.len() as f32;
     10.0 * energy.max(1e-12).log10()
+}
+
+/// A decoder boundary inside continuous sound is not evidence of a pause.
+pub(super) fn continuous(samples: &[f32]) -> bool {
+    samples.len() >= HOP && samples.chunks_exact(HOP).all(|hop| level_db(hop) > MIN_DB)
+}
+
+/// A single diarizer turn can contain a pause and a different person after
+/// it. Keep short replies here even when they could not open a chunk alone.
+pub(super) fn pauses(samples: &[f32]) -> Vec<u64> {
+    let mut last = None;
+    let mut cuts = Vec::new();
+    for (i, frame) in samples.chunks_exact(HOP).enumerate() {
+        if level_db(frame) <= MIN_DB {
+            continue;
+        }
+        let at = i * HOP / SAMPLES_PER_MS;
+        if let Some(end) = last {
+            if at - end >= SOFT_PAUSE_MS {
+                cuts.push(((end + at) / 2) as u64);
+            }
+        }
+        last = Some(at + HOP / SAMPLES_PER_MS);
+    }
+    cuts
 }
 
 impl Chunker {

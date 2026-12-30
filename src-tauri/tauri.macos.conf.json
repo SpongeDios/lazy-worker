@@ -1,8 +1,5 @@
 {
   "bundle": {
-    "resources": {
-      "src/platform/unix/helpers/models/LICENSE-cohere-asr.txt": "LICENSE-cohere-asr.txt"
-    },
     "externalBin": [
       "binaries/activity-helper",
       "binaries/meeting-capture-helper",

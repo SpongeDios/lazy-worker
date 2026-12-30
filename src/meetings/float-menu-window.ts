@@ -76,7 +76,7 @@ async function start(): Promise<void> {
   });
   // A hidden page hears no change of size on Linux, so the first size is told and not waited for.
   await fit();
-  // A row that shows or hides (the speech model) changes the height: the window follows.
+  // The window follows the menu when its height changes.
   new ResizeObserver(() => void fit().catch(() => undefined)).observe(menu.root);
 }
 

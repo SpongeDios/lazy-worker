@@ -220,7 +220,7 @@ pub struct Segment {
     /// false, so a stable release reads and writes the record as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tentative: bool,
-    /// The speech model that wrote the line (`TranscriptionEngine::id`), so a meeting that changed model shows where.
+    /// The speech model that wrote the line, including older transcribers for meetings already saved.
     /// Absent when unknown (a meeting from an earlier release), so a stable release reads and writes the record as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

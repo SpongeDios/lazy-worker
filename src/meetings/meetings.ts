@@ -1,12 +1,10 @@
 import "./meetings.css";
-import { desktop, defaults, type ActivityAccessibility, type DevicesOverview, type HubShareList, type MeetingEffort, type MeetingEngine, type MeetingModel, type MeetingModelKind, type MeetingPlan, type MeetingProfile, type MeetingRole, type MeetingsSettings, type MeetingsState, type ProviderServerState, type ProviderTemplate } from "../bridge/desktop";
+import { desktop, defaults, type ActivityAccessibility, type DevicesOverview, type HubShareList, type MeetingEffort, type MeetingEngine, type MeetingModel, type MeetingPlan, type MeetingProfile, type MeetingRole, type MeetingsSettings, type MeetingsState, type ProviderServerState, type ProviderTemplate } from "../bridge/desktop";
 import { anyIcon } from "../ui/cards";
-import { speechModels } from "../bridge/meeting-asr";
+import { spokenPairable } from "../bridge/meeting-asr";
 import { collapse, fill, h, icon, labels, setAttribute, setText } from "../ui/dom";
 import { messages, type Language, type Message } from "../i18n/messages";
 
-/** The languages that may be paired for a meeting (Whisper codes), as `PAIRABLE` in `meetings/settings.rs`. */
-const spokenPairable = ["es", "en", "pt", "fr", "de", "it", "ca", "nl", "pl", "ja"] as const;
 import { mountEnginePicker, OWN_SERVERS, planGlyph, rememberedModel } from "./meetings-engine";
 import { mountJobs } from "./meeting-jobs";
 import { mountMeetingPages } from "./meetings-pages";
@@ -98,25 +96,17 @@ export function mountMeetings(host: Host) {
   /** The vault waits for the person. One that does not exist yet reads as locked too, and holds nothing. */
   const locked = () => !!state && state.vault.exists && state.vault.locked;
 
-  /**
-   * Changes the settings. Choosing what needs a model starts its download at once (shared screens on, the summaries on
-   * this device, another transcription model): the choice is the person's yes, and the option cannot work without it.
-   * A choice that no longer uses a model pauses its download, and the part already here stays for later.
-   */
+  /** The shared screens switch starts the detector download or pauses it for later. */
   const change = (apply: (current: MeetingsSettings) => MeetingsSettings) => {
     host.update(current => {
       const next = apply(current);
-      const dropped: MeetingModelKind[] = current.sharedScreens && !next.sharedScreens ? ["screens"] : [];
-      for (const kind of dropped) {
-        if (state?.models[kind].status === "downloading") void desktop.pauseMeetingModel(kind).then(() => api.refresh()).catch(host.fail);
-      }
-      const added: MeetingModelKind[] = [
-        ...(!current.sharedScreens && next.sharedScreens ? ["screens" as const] : []),
-        ...speechModels(next).filter(kind => !speechModels(current).includes(kind)),
-      ];
-      for (const kind of added) {
-        const status = state?.models[kind].status;
-        if (status === "missing" || status === "paused") void desktop.downloadMeetingModel(kind).then(() => api.refresh()).catch(host.fail);
+      if (current.sharedScreens !== next.sharedScreens) {
+        const status = state?.models.screens.status;
+        if (next.sharedScreens && (status === "missing" || status === "paused")) {
+          void desktop.downloadMeetingModel("screens").then(() => api.refresh()).catch(host.fail);
+        } else if (!next.sharedScreens && status === "downloading") {
+          void desktop.pauseMeetingModel("screens").then(() => api.refresh()).catch(host.fail);
+        }
       }
       return next;
     });
@@ -257,7 +247,9 @@ export function mountMeetings(host: Host) {
       }));
       renders.push(() => {
         const names = pairNames();
-        [...control.options].forEach(option => { option.textContent = names.of(option.value) ?? option.value; });
+        for (const option of control.options) {
+          option.textContent = names.of(option.value) ?? option.value;
+        }
         if (control.value !== settings.spokenPair[at] && document.activeElement !== control) control.value = settings.spokenPair[at];
         control.disabled = !enabled || !!state?.recording;
       });
@@ -941,7 +933,6 @@ export function mountMeetings(host: Host) {
     servers: () => servers,
     usable,
     enabled: () => enabled,
-    canChooseSpeech: () => enabled && !state?.recording,
     change,
     useEngine(engine, from) {
       // A plan asks which of its models write, and with how much effort: they cost differently.
@@ -1150,7 +1141,7 @@ export function mountMeetings(host: Host) {
     exitProblem: () => exit.problem(),
     useHere: () => change(current => ({ ...current, output: { kind: "direct" } })),
     shown: () => enabled && supported === true && !host.remote,
-    chooseSummaries: from => jobs.pick("summary", from),
+    chooseSummaries: from => jobs.pick(from),
     closed: () => {
       for (const apply of renders) apply();
     },
@@ -1168,7 +1159,7 @@ export function mountMeetings(host: Host) {
     const words = h("span", { class: "visually-hidden" });
     entry.append(words);
     entry.addEventListener("click", () => {
-      if (attention()) window.setTimeout(() => jobs.pick("summary", entry), 0);
+      if (attention()) window.setTimeout(() => jobs.pick(entry), 0);
     });
     return words;
   });

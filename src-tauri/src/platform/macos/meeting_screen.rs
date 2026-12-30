@@ -280,6 +280,30 @@ fn reading(payload: &[u8]) -> Option<Look> {
     })
 }
 
+/// Run the helper's pure readers on in-memory windows and decode their replies through the real adapter.
+#[cfg(test)]
+pub(crate) fn voice_windows(folder: &std::path::Path, program: Option<&str>) -> std::collections::BTreeMap<String, Vec<Look>> {
+    std::fs::create_dir_all(folder).unwrap();
+    let binary = folder.join("voice-windows");
+    let arch = if std::env::consts::ARCH == "aarch64" { "arm64" } else { "x86_64" };
+    let built = crate::spawn::command("xcrun")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/native/capture"))
+        .args(["swiftc", "-parse-as-library", "-O", "-target", &format!("{arch}-apple-macosx14.2"), "-module-cache-path"])
+        .arg(folder.join("cache"))
+        .args(["Classify.swift", "Screen.swift", "tests/VoiceWindows.swift", "-o"])
+        .arg(&binary)
+        .status().unwrap();
+    assert!(built.success(), "build simulated meeting windows");
+    let frames = crate::spawn::command(binary).args(program).output().unwrap();
+    assert!(frames.status.success(), "read simulated meeting windows: {}", String::from_utf8_lossy(&frames.stderr));
+    let mut windows = std::collections::BTreeMap::<String, Vec<Look>>::new();
+    for line in frames.stdout.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+        let data: Value = serde_json::from_slice(line).unwrap();
+        windows.entry(data["layout"].as_str().unwrap().to_owned()).or_default().push(reading(line).expect("valid helper reply"));
+    }
+    windows
+}
+
 /// A small frame: the same shape as a picture, at most 512 pixels wide so that the app can hash it cheaply.
 fn thumb(payload: &[u8]) -> Option<Thumb> {
     let picture = picture(payload)?;

@@ -56,7 +56,6 @@ use std::sync::Arc;
 pub const IDENTIFIER: &str = env!("LAZY_WORKER_IDENTIFIER");
 
 pub const NAME: &str = "windows";
-pub const SPEECH_MODELS: &[super::TranscriptionEngine] = &[super::TranscriptionEngine::Whisper, super::TranscriptionEngine::CohereNano];
 pub const SPEAKER_ENGINE: super::SpeakerEngine = super::SpeakerEngine::FluidAudio;
 /// Secrets are files that the sign-in of the person already opens (DPAPI), also in a session without a desktop.
 pub const UNLOCK_LINE: Option<&str> = None;

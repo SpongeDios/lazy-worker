@@ -1,8 +1,6 @@
-//! The real helper, with the real models, on the public test clips of `poc/meetings/p1-models/audio` (synthetic voices of
-//! the system, so a person never speaks in the repository). It runs when the models are in the cache of the proofs of
-//! concept (`~/.cache/lazy-worker-poc/models`) and the clips are there (git ignores them, so a fresh clone has none), and
-//! skips itself, with a line on standard error, when they are not.
-//! Run it with `cargo test --manifest-path src-tauri/Cargo.toml real_tests -- --nocapture` to read the numbers.
+//! The real helper on public synthetic clips from `poc/meetings/p1-models/audio`. Missing clips or voice models
+//! skip the fixture. Missing TinyASR files use the app's pinned download in the lab cache.
+//! Run with `npm run test:models -- --nocapture` to read the numbers.
 
 use super::{
     tests::{meeting, Folder},
@@ -10,25 +8,47 @@ use super::{
 };
 use crate::{
     meetings::{
-        models::{Item, ModelStore, PARAKEET_DECODER, PARAKEET_ENCODER, PARAKEET_JOINER, PARAKEET_TOKENS, SPEECH, VOICE_ACTIVITY, VOICE_EMBEDDING, VOICE_SEGMENTATION},
+        model::ModelKind,
+        models::{items, Item, ModelStore, VOICE_ACTIVITY, VOICE_EMBEDDING, VOICE_SEGMENTATION},
         settings::SpokenLanguage,
     },
     platform::{fake, SAMPLE_RATE},
 };
 use std::{os::unix::fs::symlink, path::Path, path::PathBuf, time::Duration, time::Instant};
 
-pub(super) const CACHE: [(&Item, &str); 8] = [
-    (&SPEECH, "whisper-large-v3-turbo/ggml-large-v3-turbo.bin"),
-    (&PARAKEET_ENCODER, "parakeet/encoder.int8.onnx"),
-    (&PARAKEET_DECODER, "parakeet/decoder.int8.onnx"),
-    (&PARAKEET_JOINER, "parakeet/joiner.int8.onnx"),
-    (&PARAKEET_TOKENS, "parakeet/tokens.txt"),
+/// Public test data is pinned independently of the model files.
+pub(super) fn fixture(cache: &Path, name: &str) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    let lock: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../poc/meetings/p1-models/data.lock")).unwrap();
+    let pin = lock["built"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["file"] == name)
+        .expect("fixture in data.lock");
+    let data = fs::read(cache.join(name)).unwrap_or_else(|error| {
+        panic!(
+            "read pinned speech fixture {name} in {}: {error}",
+            cache.display()
+        )
+    });
+    assert_eq!(Some(data.len() as u64), pin["size"].as_u64(), "{name} size");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&data)),
+        pin["sha256"].as_str().unwrap(),
+        "{name} SHA-256"
+    );
+    data
+}
+
+const CACHE: [(&Item, &str); 3] = [
     (&VOICE_SEGMENTATION, "p8/sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
     (&VOICE_EMBEDDING, "embeddings/wespeaker_en_voxceleb_resnet34_LM.global-mean.onnx"),
     (&VOICE_ACTIVITY, "p8/silero_vad.onnx"),
 ];
 
-/// A models folder that links to the cached files, or none when one that this system starts with is missing.
 pub(super) fn models(folder: &Path) -> Option<Arc<ModelStore>> {
     if !audio().join("smoke-mix.wav").is_file() {
         eprintln!("skipped: the test clips are not in {}", audio().display());
@@ -37,27 +57,49 @@ pub(super) fn models(folder: &Path) -> Option<Arc<ModelStore>> {
     cached(folder)
 }
 
-/// The same with no need of the clips, for a test that brings its own audio. What the cache lacks comes from the app that is
-/// installed here, if it has the same file.
+pub(super) fn link_model(folder: &Path, item: &Item, from: PathBuf) {
+    let to = folder.join(item.file);
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    symlink(from.canonicalize().expect("cached model"), to).expect("link cached model");
+}
+
+pub(super) fn link_lab(folder: &Path, base: &Path, models: &[&Item]) {
+    ModelStore::new(base.to_owned()).prepare_lab(models).expect("verified lab model download");
+    for item in models {
+        link_model(folder, item, base.join(item.file));
+    }
+}
+
+/// Reuse the installed voice models and the app's verified TinyASR download for custom audio too.
 pub(crate) fn cached(folder: &Path) -> Option<Arc<ModelStore>> {
-    let cache = PathBuf::from(std::env::var_os("HOME")?).join(".cache/lazy-worker-poc/models");
-    let apps = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support");
-    for (item, cached) in CACHE {
-        let places = [cache.join(cached), apps.join("com.rendis.lazyworker.preview/models").join(item.file), apps.join("com.rendis.lazyworker/models").join(item.file)];
-        let Some(from) = places.iter().find(|from| from.metadata().is_ok_and(|meta| meta.len() == item.size)) else {
-            let other = match crate::platform::SPEECH_MODELS[0] {
-                TranscriptionEngine::Parakeet => item.file.starts_with(SPEECH.file),
-                _ => item.file.starts_with("speech/parakeet/"),
-            };
-            if other {
-                continue;
-            }
-            eprintln!("skipped: {} is not in the cache of the proofs of concept", places[0].display());
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let cache = home.join(".cache/lazy-worker-poc");
+    let apps = home.join("Library/Application Support");
+    let preferred = std::env::var_os("LW_SPEECH_MODELS").map(PathBuf::from);
+    let roots = ["com.rendis.lazyworker.dev", "com.rendis.lazyworker.preview", "com.rendis.lazyworker"]
+        .map(|app| apps.join(app).join("models"));
+    let find = |item: &Item| {
+        preferred.iter().chain(&roots).map(|base| base.join(item.file))
+            .find(|path| path.metadata().is_ok_and(|meta| meta.len() == item.size))
+    };
+    for (item, source) in CACHE {
+        let from = find(item).unwrap_or_else(|| cache.join("models").join(source));
+        if !from.metadata().is_ok_and(|meta| meta.len() == item.size) {
+            eprintln!("skipped: missing voice model {}", from.display());
             return None;
-        };
-        let to = folder.join(item.file);
-        std::fs::create_dir_all(to.parent()?).ok()?;
-        symlink(from, to).ok()?;
+        }
+        link_model(folder, item, from);
+    }
+    let mut missing = Vec::new();
+    for &item in items(ModelKind::Transcription) {
+        if let Some(from) = find(item) {
+            link_model(folder, item, from);
+        } else {
+            missing.push(item);
+        }
+    }
+    if !missing.is_empty() {
+        link_lab(folder, &cache.join("voice-tests/tinyasr"), &missing);
     }
     Some(ModelStore::new(folder.to_owned()))
 }
@@ -124,8 +166,7 @@ fn record_paced(store: &Arc<ModelStore>, language: SpokenLanguage, you: &[f32], 
     let system = crate::platform::fake::system();
     let vault = Arc::new(Vault::new(folder.0.join("meetings"), system.secrets, system.verification, system.session_activity));
     vault.unlock(false).unwrap();
-    let files = store.clone();
-    let transcription = Transcription::new(crate::platform::system().transcriber, vault.clone(), Arc::new(move |settings| files.open_for(settings.transcription_engine, settings.language())));
+    let transcription = Transcription::with_models(crate::platform::system().transcriber, vault.clone(), store.clone());
     transcription.set_settings(Arc::new(move || Settings { spoken_language: language, ..Settings::default() }));
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = events.clone();
@@ -173,12 +214,12 @@ fn text(segments: &[Segment]) -> String {
 fn the_real_helper_writes_down_a_mixed_clip_and_tells_two_voices_apart() {
     let folder = Folder(crate::test_support::temp_root().join(format!("lw-models-real-{}", std::process::id())));
     let Some(store) = models(&folder.0) else { return };
-    // The first open checks the hash of the 1.6 GB model through its descriptor.
+    // The first open checks the hashes through the model descriptors.
     let started = Instant::now();
     store.open().expect("the cached models pass the pinned hashes");
-    eprintln!("hash check of the three model files: {:.1} s", started.elapsed().as_secs_f64());
+    eprintln!("hash check of the model files: {:.1} s", started.elapsed().as_secs_f64());
 
-    // 1. The microphone: Spanish then English in one clip, with Whisper choosing for each chunk.
+    // 1. The microphone: Spanish then English in one clip, with TinyASR choosing for each chunk.
     let (mix, mix_text) = clip("smoke-mix");
     let played = record(&store, SpokenLanguage::Auto, &[silence(1.0), mix.clone(), silence(2.0)].concat(), &[]);
     let error = wer(&mix_text, &text(&played.segments));
@@ -243,7 +284,7 @@ fn the_real_helper_hears_no_words_in_noise_and_keeps_the_times_of_speech() {
     let (english, _) = clip("smoke-en");
     let speech = &english[..8 * SAMPLE_RATE as usize];
 
-    // 1. Noise alone, a chunk as long as the chunker makes it. A gate on energy sends this to Whisper.
+    // 1. Noise alone, a chunk as long as the chunker makes it. A gate on energy sends this to TinyASR.
     let started = Instant::now();
     let heard = session.hear(&noise(25.0, 0.08), language, true, "").unwrap();
     eprintln!(
@@ -338,17 +379,11 @@ fn the_real_helper_shows_provisional_text_within_a_few_seconds_and_stays_inside_
 /// injected timestamps. Throttle delivery in short bursts so a replay cannot flood capture.
 /// LW_MEETING_TEST_HOUR=1 extends the same call to an hour of audio, accelerated.
 pub(crate) fn record_video(script: Vec<crate::platform::meeting_screen::Message>, answers: crate::meetings::screens::tests::Answers, expected: crate::platform::meeting_screen::Picture) {
-    use crate::meetings::{screens::tests::{check_video, wait_for}, settings::{Retention, TranscriptionEngine}};
+    use crate::meetings::{screens::tests::{check_video, wait_for}, settings::Retention};
     use crate::platform::Route;
 
     let folder = Folder(crate::test_support::fresh_path("lw-video-call"));
     let store = models(&folder.0).expect("the local transcription models");
-    let engine = if std::env::var_os("LW_MEETING_TEST_COHERE").is_some() {
-        super::cohere_real_tests::add_models(&folder.0).expect("local Cohere models");
-        TranscriptionEngine::CohereNano
-    } else {
-        TranscriptionEngine::Whisper
-    };
     let minutes = if std::env::var("LW_MEETING_TEST_HOUR").as_deref() == Ok("1") { 60 } else { 1 };
     let ((es, es_text), (en, en_text)) = (clip("smoke-es"), clip("smoke-en"));
     let track = |start: usize, speech: &[f32]| {
@@ -367,9 +402,8 @@ pub(crate) fn record_video(script: Vec<crate::platform::meeting_screen::Message>
     let written_ms = Arc::new(AtomicU64::new(0));
     let progress = written_ms.clone();
     let f = check_video(script, answers, expected, audio.clone(), |recorder, vault| {
-        let files: Files = Arc::new(move |settings| store.open_for(settings.transcription_engine, settings.language()));
-        let transcription = Transcription::new(crate::platform::system().transcriber, vault, files);
-        transcription.set_settings(Arc::new(move || Settings { transcription_engine: engine, spoken_language: SpokenLanguage::Auto, ..Settings::default() }));
+        let transcription = Transcription::with_models(crate::platform::system().transcriber, vault, store);
+        transcription.set_settings(Arc::new(move || Settings { spoken_language: SpokenLanguage::Auto, ..Settings::default() }));
         transcription.set_events(Arc::new(move |event| {
             match event {
                 Event::State { state, .. } => {
@@ -412,7 +446,7 @@ pub(crate) fn record_video(script: Vec<crate::platform::meeting_screen::Message>
     assert_eq!(call.pictures.len(), 1);
     assert!(call.item.favorite && call.item.started_at > 0);
     assert!(!call.segments.is_empty());
-    eprintln!("video call: {engine:?}, {minutes} min, {} segments in {:?}", call.segments.len(), started.elapsed());
+    eprintln!("video call: TinyASR, {minutes} min, {} segments in {:?}", call.segments.len(), started.elapsed());
     // Bound edit distance to one minute, even for the long replay.
     for minute in 0..minutes as u64 {
         for (local, reference) in [(true, &es_text), (false, &en_text)] {

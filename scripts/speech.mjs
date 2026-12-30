@@ -5,10 +5,10 @@
 //
 //   npm run test:speech                         the synthetic Spanish call (say voices), every configuration
 //   npm run test:speech -- --dir <folder>       your own audio: name.wav + name.txt (or name.you.wav / name.others.wav)
-//   npm run test:speech -- --configs A,O,R+F    only these (A live final chunks now: 10-28 s, beam 5; O 1.0.0-beta.43
-//                                               chunks and greedy; R end-of-meeting pass; B longer chunks, C previous
-//                                               text, D beam 5, H greedy, K beam 3, E language per stretch, F names,
-//                                               G Cohere Nano, P Parakeet, W Whisper; "best" combines)
+//   npm run test:speech -- --configs A,O,R+F    only these (A app defaults; O old utterance
+//                                               cuts and greedy; R end-of-meeting pass; B longer chunks, C previous
+//                                               text, D beam 5, H greedy, K beam 3, E language per stretch, F names;
+//                                               "best" combines)
 //   npm run test:speech -- --names "Hugo Luis,Jimmy,Petra"
 //   npm run test:speech -- --lang es            one language instead of Spanish/English (default auto)
 //   npm run speech:synth                        only makes the synthetic call
@@ -22,6 +22,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { speak, wav } from "./speech-samples.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const cache = path.join(os.homedir(), ".cache/lazy-worker-poc/speech");
@@ -63,28 +64,6 @@ const CALLS = {
 };
 const NAMES = "Hugo Luis,Jimmy,Petra";
 
-/** The samples (16-bit mono, 16 kHz) of a wav that `say` wrote. */
-function readWav(file) {
-  const bytes = fs.readFileSync(file);
-  let at = 12;
-  while (at + 8 <= bytes.length) {
-    const id = bytes.toString("ascii", at, at + 4);
-    const size = bytes.readUInt32LE(at + 4);
-    if (id === "data") return new Int16Array(bytes.buffer.slice(bytes.byteOffset + at + 8, bytes.byteOffset + at + 8 + size));
-    at += 8 + size + (size % 2);
-  }
-  throw new Error(`no data in ${file}`);
-}
-
-function writeWav(file, samples) {
-  const header = Buffer.alloc(44);
-  header.write("RIFF", 0); header.writeUInt32LE(36 + samples.length * 2, 4); header.write("WAVEfmt ", 8);
-  header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(16000, 24); header.writeUInt32LE(32000, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
-  header.write("data", 36); header.writeUInt32LE(samples.length * 2, 40);
-  fs.writeFileSync(file, Buffer.concat([header, Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength)]));
-}
-
 function synth() {
   fs.mkdirSync(synthetic, { recursive: true });
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lw-say-"));
@@ -92,16 +71,14 @@ function synth() {
     const parts = [];
     script.forEach(([voice, text], at) => {
       const out = path.join(temp, `${name}-${at}.wav`);
-      const made = spawnSync("say", ["-v", voice, "-o", out, "--file-format=WAVE", "--data-format=LEI16@16000", text]);
-      if (made.status !== 0) throw new Error(`say failed for ${voice}: ${made.stderr}`);
-      parts.push(readWav(out));
+      parts.push(speak(voice, text, out));
       // A pause between turns of 0.8 to 1.6 s, as people leave in a call.
       parts.push(new Int16Array(Math.round((0.8 + ((at * 37) % 9) / 10) * 16000)));
     });
     const all = new Int16Array(parts.reduce((total, part) => total + part.length, 0) + 16000);
     let at = 16000;
     for (const part of parts) { all.set(part, at); at += part.length; }
-    writeWav(path.join(synthetic, `${name}.wav`), all);
+    fs.writeFileSync(path.join(synthetic, `${name}.wav`), wav(all));
     fs.writeFileSync(path.join(synthetic, `${name}.txt`), `${script.map(([, text]) => text).join("\n")}\n`);
     console.log(`synthetic call ${name} (voices of the system, not people): ${(all.length / 16000).toFixed(0)} s`);
   }

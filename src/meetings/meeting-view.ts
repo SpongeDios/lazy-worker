@@ -5,12 +5,9 @@ import {
   ago, appName, clock, followEnd, LiveModel, markedIds, meetingTitle, formatSwitch, progressDrawer, screenWords, speakerName, summaryDrawer, transcriptDrawer, type LiveRecording
 } from "./meeting-live";
 import { tabset } from "../ui/tabs";
-import { moreMenu, type MenuChoice } from "../ui/menus";
-import { engineOf, SPEECH_MODELS, speechModelName, type SpeechEngine } from "./speech-model";
 import { actionButton, iconButton, suggestionBar, suggestionMark, tip } from "../ui/ui";
 import { messages, type Language, type Message } from "../i18n/messages";
 import { desktop } from "../bridge/desktop";
-import { readySpeech } from "../bridge/meeting-asr";
 import { meetingParticipants } from "./meeting-participants";
 import { formatWords } from "./summary-words";
 import { mountVoicePopover, pictureCaption, pictureViewer, quotesOf } from "./meeting-voices";
@@ -96,25 +93,8 @@ export function mountLiveView(host: Host, bridge: Bridge = createBridge({
   });
   const windowTip = windowControl.root;
   windowTip.dataset.tipText = "liveShowWindow";
-  // The speech model: with two on this device it changes while recording, and the audio goes on while the other loads.
-  let speechReady: SpeechEngine[] = [];
-  const speechMenu = moreMenu({
-    icon: "audio-lines", label: t("liveSpeechModel"), fail: host.fail, refreshIcons: host.refreshIcons,
-    choices: () => speechReady.map((engine): MenuChoice => ({
-      glyph: engineOf(model.recording?.speechModel) === engine ? "check" : "audio-lines",
-      label: speechModelName(SPEECH_MODELS[engine]),
-      run: () => desktop.setMeetingSpeechModel(engine).then(() => poll()),
-    })),
-  });
-  track(() => speechMenu.setLabel(t("liveSpeechModel")));
-  setHidden(speechMenu.root, true);
-  /** Reads which speech models are on this device; the menu shows only when there are two to choose from. */
-  async function readSpeech(): Promise<void> {
-    speechReady = readySpeech(await desktop.getMeetingsState());
-    if (shown) setHidden(speechMenu.root, speechReady.length < 2);
-  }
   const capsule = h("div", { class: "meeting-live-controls" }, title, source,
-    h("span", { class: "live-actions" }, pauseButton, stop, speechMenu.root, windowTip));
+    h("span", { class: "live-actions" }, pauseButton, stop, windowTip));
 
   // With no AI, the name of the call window: the person accepts it or edits it. It never changes the title by itself.
   const suggestInput = h("input", { class: "voice-input live-suggest-input", type: "text", maxlength: "300", autocomplete: "off", spellcheck: "true", hidden: true, });
@@ -573,7 +553,6 @@ export function mountLiveView(host: Host, bridge: Bridge = createBridge({
     retryPending = false;
     model.load(state);
     readAt = Date.now();
-    void readSpeech().catch(() => {});
     notesMeeting = state.recording?.id;
     const draft = notesMeeting ? drafts.get(notesMeeting) : undefined;
     notesBase = draft?.base ?? state.notes;

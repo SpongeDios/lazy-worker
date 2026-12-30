@@ -262,7 +262,7 @@ fn the_preview_only_changes_its_own_window() {
 
 #[test]
 fn the_floating_menu_window_only_reads_its_state_and_hands_choices_to_its_panel() {
-    let state = json!({"size": "minimal", "opacity": 80, "text": "medium", "engines": [], "speech": null, "liveFormat": false, "actions": true});
+    let state = json!({"size": "minimal", "opacity": 80, "text": "medium", "liveFormat": false, "actions": true});
     let open = request(json!({"command": "openFloatingMenu", "args": {"anchor": {"x": 150, "y": 9, "width": 28, "height": 28}, "state": state}}));
     let update = request(json!({"command": "updateFloatingMenu", "args": {"state": state}}));
     let close = request(json!({"command": "closeFloatingMenu", "args": {"escape": true}}));

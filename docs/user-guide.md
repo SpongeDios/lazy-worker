@@ -52,7 +52,7 @@ Why it leaves something out, and what to do instead:
 - **Being controlled.** See [Control a Windows device from a Mac](#control-a-windows-device-from-a-mac). A Windows device cannot control another Windows device yet.
 - **Actions and Terminal.** They run in PowerShell there.
 - **Screen, files and app windows.** They use parts of macOS on both sides. To send a file to a Mac, use the **Mailbox**.
-- **Meetings.** Hearing the call, telling the voices apart and the speech models are built for the Mac.
+- **Meetings.** You can record and transcribe calls on Mac and Ubuntu.
 - **The lid.** Windows decides what closing the lid does: **Control Panel → Power Options → Choose what closing the lid does**.
 - **The SSH client.** Lazy Worker connects with the SSH client of Windows. Most devices have it. Where it is missing, **Connect a device** explains it and installs it from Windows Update, and Windows asks for an administrator.
 - **A shared screen.** The windows of Lazy Worker stay out of a recording or a shared screen, but your drawings and boards show in it.
@@ -83,7 +83,7 @@ The Ubuntu version is for Ubuntu 26.04 with its own desktop, and it is still bei
 - **Remote access.** **Turn on remote access** installs the SSH server of Ubuntu when it is missing, lets in only the devices that you pair, and asks for your password.
 - **Passwords and keys.** They are kept in the keyring of Ubuntu. With an account that signs in by itself, the keyring stays locked until you type its password, and Lazy Worker asks for it.
 - **A shared screen.** The desktop has no way to leave a window out of a capture, so the Quick launcher and the drawing bar show in it.
-- **Meetings** work without a graphics card. With one that supports Vulkan you can choose the most exact speech model.
+- **Meetings** can transcribe calls without a graphics card. The extra check for overlapping voices after recording is available on Mac.
 
 Shortcuts on Ubuntu: `Ctrl+K` searches in the panel, and the desktop asks once before it gives Lazy Worker the shortcut of the Quick launcher and the one that draws on the screen. **Settings** shows both.
 
@@ -279,14 +279,14 @@ It needs <!-- meetings-needs -->Ubuntu 26.04, or a Mac with Apple silicon and ma
 
 ### Set it up
 
-Meetings prepares itself. From the first launch Lazy Worker downloads what it needs to record (about 2 GB: the speech model, the voice models and the search model), in the background; **Home** and the **Meetings** view say how far it is. You can record as soon as it is done.
+On first launch, Lazy Worker downloads the speech, voice and search models in the background. **Home** and **Meetings** show the progress and tell you when you can record. TinyASR, the speech model, uses about 38 MB including language detection. The voice and search models download separately.
 
 The first time, Meetings opens **Meetings prepares itself**, with one bar for the downloads and the two things that wait for you. Every row has an **i** beside its name that says in full what it does:
 
 - **Write the summaries** starts unchosen, so nothing downloads for it. **Choose** opens one list: this device (it names its model; nothing leaves the device, summaries are simpler and slower, and it is the largest download), your ChatGPT or Copilot account (only the text is sent, never the audio; sign in from its row), or a provider with your own key, paid by what you use. A meeting recorded before you choose keeps its transcript and offers **Choose who writes it**.
 - **Keep the shared slides** is a switch, off at first, and says what it would take. On, Meetings keeps a picture of each new slide shared in Zoom, Teams or Meet, with the meeting, and never of the people (see [Shared screens and voice names](#shared-screens-and-voice-names)). Turning it on starts a small download (the face check), and **Choose** beside it opens **AI models** on **For the slides**, where you pick a model that reads images: from your ChatGPT or Copilot plan, from a provider (OpenRouter suggests Claude Haiku 5.5 and Claude Sonnet 5.5), or from your own Ollama or LM Studio with a vision model. Until one is chosen the row says so and no frame is taken.
 
-**Advanced mode** unfolds what came by itself, each with the model that does it, its size and its state: **Turn the voice into text** (where **Change** picks another speech model), **Tell who speaks** and **Find meetings by topic**.
+**Advanced mode** shows the size and status of the models for **Turn the voice into text**, **Tell who speaks** and **Find meetings by topic**. On Mac, **Tell who speaks** includes the models that check for overlapping voices.
 
 Each row shows its progress and pauses, resumes or cancels its download, and the foot does the same for all; **Prepare** starts again what you cancelled. The **···** of a row deletes a model that is here and says what stops working. The app checks every download against its published hash.
 
@@ -294,7 +294,7 @@ A strip under the title of Meetings says what is still missing, every time you o
 
 **Meetings settings** (the sliders in the header) has four tabs. **Voice** has the languages, your vocabulary, **Your voice**, **Your name in shared summaries**, and **Known voices**. **During the meeting** has how a recording starts and the floating window. **AI** has your accounts and providers, who does each job with its model and effort, **Correct the text during the meeting**, **Organize meetings automatically**, what a summary says and how often it updates, what happens when a plan runs low, how a cloud engine connects, and **Advanced mode** with the models on this device. **Live text**, **Summaries** and **Slides** each have a switch and a button that removes their model. With **Summaries** off, Meetings does not write titles, tags or folders either. **Privacy** has the protection of the store and what is kept.
 
-Both transcription engines run locally. Whisper is the default and uses your saved vocabulary. Cohere Nano, chosen from **Change** under **Advanced mode**, runs alone with **Spoken language** set to English or Spanish and ignores the vocabulary.
+TinyASR transcribes speech on this device. In **Meetings settings → Voice → Spoken language**, **Automatic (Spanish and English)** detects which of the two you speak. You can also select just English or Spanish. To include Italian or Portuguese, choose **Two languages** and select any two of English, Spanish, Italian and Portuguese. When you upgrade, Meetings verifies the new speech files before removing the old ones.
 
 Optional: allow **Screen Recording** to keep shared screens and to read speaker names, and **Accessibility** to [hide Lazy Worker](#hide-while-sharing), live meetings included, while another app records the screen.
 
@@ -313,7 +313,7 @@ To try the floating window, open **Meetings settings → During the meeting → 
 
 During a meeting, edit the title and take notes above the transcript and summary. You can leave and return through **Live**. The floating window leaves keyboard focus with your call until you click inside **Notes**. Write there, select text for bold or highlighting, or add a bulleted list. The main window and export keep this formatting as plain text with Markdown markers. Press Escape to return the keyboard to the call.
 
-Open the **⋯** menu to choose the size (minimal, standard or expanded), the text size, the opacity of the window, the speech model and **Fix the text as I record**. All three sizes keep Pause and Stop visible. Pause acts at once; Stop asks you to confirm in a small card beside the button (a question, **Stop** and a cross), and it cancels by itself if you leave it. In the standard and expanded sizes, switch between **Text** and **Notes** above the transcript. You can mark a line from the transcript, refresh the running summary, and confirm or dismiss a suggested name with ✓ or ✕. With both speech models on this device, **Transcription model** changes the one that transcribes without stopping the recording, and hovering a line shows which model wrote it. The text is corrected once, when the meeting ends. **Fix the text as I record** does it while you record, with more requests and more credit. **aa | Aa** in the bar marks which text you see: as it was heard, or corrected once there is some.
+Open the **⋯** menu to choose the size (minimal, standard or expanded), the text size, the opacity of the window and **Fix the text as I record**. All three sizes keep Pause and Stop visible. Pause acts at once; Stop asks you to confirm in a small card beside the button (a question, **Stop** and a cross), and it cancels by itself if you leave it. In the standard and expanded sizes, switch between **Text** and **Notes** above the transcript. You can mark a line from the transcript, refresh the running summary, and confirm or dismiss a suggested name with ✓ or ✕. The text is corrected once, when the meeting ends. **Fix the text as I record** does it while you record, with more requests and more credit. **aa | Aa** in the bar marks which text you see: as it was heard, or corrected once there is some.
 
 If transcription stops, **Retry** resumes it for new speech. The app keeps no audio to replay once the meeting is processed. The transcript marks the missing audio where it happened, and a banner for a long gap can be dismissed. Use **Stop** to end capture even if a save fails. **Recover notes** lets you retry or copy unsaved text before locking. After recording, choose **View my notes** or **Open meeting**. The page that follows keeps following the meeting for as long as it takes, at a slower pace after the first two minutes, until the summary is written; if it fails, it says so with **Try again**.
 
@@ -339,7 +339,9 @@ In the main window, use **Participants** during a meeting or in a saved one. The
 
 If one person appears twice, confirm their name on one voice first. On the other voice, select the confirmed name marked **Merge**. Review the names before confirming. This combines their lines in this meeting and cannot be undone. When voiceprints are available, the app learns from both samples on this device. In later meetings a voice takes a saved name only when it is clearly that person and no other, and the name still waits for you to confirm it; if you correct a name, the app forgets what it learned from that voice. When the call window shows another name than the voice, the list offers both.
 
-An unnamed voice appears as **Person 1**. With **Suggest voice names** on, Meetings can use the name highlighted in Teams, Meet or Zoom while someone speaks. Select the speaker in the transcript to review the suggestion and examples of what they said. Choose **Yes, it’s Ana** (with the name it suggests) to accept, **No** to dismiss, or search for another name.
+On Mac, after you stop recording, Meetings checks the call audio for voices that spoke at the same time. It can separate two voices and transcribe each one in any supported language. If it cannot tell who spoke, a passage can remain anonymous. If the review fails or loses too many words, Meetings reads the original mix again.
+
+An unnamed voice appears as **Person 1**. With **Suggest voice names** on, Meetings can use the name highlighted in Teams, Meet or Zoom while someone speaks. A suggested name leaves the audio tracks unchanged. Meetings can withhold the suggestion when voices overlap or the evidence disagrees. Select the speaker in the transcript to review the suggestion and examples of what they said. Choose **Yes, it’s Ana** (with the name it suggests) to accept, **No** to dismiss, or search for another name.
 
 To review saved names, open **Meetings settings → Voice → Known voices → Manage**. You can rename or delete a saved voice there. Voiceprints stay encrypted on this device.
 

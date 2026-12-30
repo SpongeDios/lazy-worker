@@ -4,6 +4,9 @@ use std::{
     process::Command,
 };
 
+#[path = "src/platform/unix/helpers/models/tinyasr.rs"]
+mod tinyasr;
+
 /// A text of the configuration of this build: the one of the file, or the one that `tauri build --config` gives instead.
 fn configured(pointer: &str) -> String {
     let of = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok()?.pointer(pointer)?.as_str().map(str::to_owned);
@@ -34,7 +37,7 @@ fn main() {
         "src/platform/unix/helpers/models/Cargo.toml",
         "src/platform/unix/helpers/models/Cargo.lock",
         "src/platform/unix/helpers/models/build.rs",
-        "src/platform/unix/helpers/models/cohere-fds.patch",
+        "src/platform/unix/helpers/models/tinyasr.rs",
         "src/platform/unix/helpers/models/Info.plist",
         "src/platform/unix/helpers/models/sandbox.entitlements",
         "src/platform/unix/helpers/llm/src",
@@ -238,7 +241,7 @@ fn reuse_macos_helpers(target: &str) -> bool {
 /// The macOS that the Meetings helpers need.
 const MEETINGS_MINIMUM: &str = "14.2";
 
-/// A helper of Meetings that runs models in a sandbox with no network: the model helper (Whisper and the voice models,
+/// A helper of Meetings that runs models in a sandbox with no network: the model helper (TinyASR and the voice models,
 /// `src/platform/unix/helpers/models`) and the local engine (Gemma through llama.cpp, `src/platform/unix/helpers/llm`).
 /// Each builds with its own cargo run, because it carries its own copy of ggml and needs macOS 14.2. The sandbox
 /// entitlement and the identifier are set with `codesign`, as `poc/meetings/p4-helper` did, so a test or `cargo run` finds
@@ -288,14 +291,6 @@ const SHERPA_LINUX_ARM64: Archive = Archive {
     sha256: "11f9860fd4dc18af397a493ee9bcb88d18c6ba1b235fb3041ec1a3ef6522364b",
 };
 
-// MIT-licensed Metal implementation of Cohere Transcribe 2, linked only into the sandboxed transcriber.
-const COHERE_SOURCE: Archive = Archive {
-    name: "cohere-asr-41d2e04e.tar.gz",
-    url: "https://codeload.github.com/antirez/cohere-asr.c/tar.gz/41d2e04e75ed663a369b477e06eda7d29012f14f",
-    size: 61_937,
-    sha256: "69ee2dd0fe341459e20a01d03bb74ab28a7bfaa254bb1ada031359a4b948ca88",
-};
-
 /// The voices of Meetings on Linux, and the crate it runs them with (Apache-2.0), as crates.io publishes it.
 const SPEAKRS_HELPER: &str = "src/platform/linux/speakers/helper";
 const SPEAKRS: Archive = Archive {
@@ -335,8 +330,8 @@ fn sha256(path: &Path) -> Option<String> {
 fn verified_archive(folder: &str, archive: &Archive) -> PathBuf {
     let matches = |path: &Path| fs::metadata(path).is_ok_and(|meta| meta.len() == archive.size) && sha256(path).as_deref() == Some(archive.sha256);
     let dir = Path::new(folder).join("target/pinned-archives");
-    fs::create_dir_all(&dir).expect("Could not create the archive folder");
     let path = dir.join(archive.name);
+    fs::create_dir_all(path.parent().unwrap()).expect("Could not create the archive folder");
     if !matches(&path) {
         let part = path.with_extension("part");
         let _ = fs::remove_file(&part);
@@ -358,6 +353,10 @@ fn verified_archive(folder: &str, archive: &Archive) -> PathBuf {
 
 /// Remove a copy that sherpa-onnx may have unpacked from an earlier, unchecked download.
 fn pinned_sherpa(folder: &str, archive: &Archive) -> PathBuf {
+    // Fetch only the library sources. The upstream repository also contains every language pack.
+    for &(name, url, size, sha256) in tinyasr::FILES {
+        verified_archive(folder, &Archive { name, url, size, sha256 });
+    }
     let path = verified_archive(folder, archive);
     let unpacked = Path::new(folder).join("target/sherpa-onnx-prebuilt");
     let marker = unpacked.join(".pinned-sha256");
@@ -513,10 +512,8 @@ fn sandboxed_helper(spec: &Helper, target: &str, binaries: &Path, apple_silicon:
         // from the helper's own folder. The deployment target of rustc and of the C and C++ builds (`cc`) is set here, so the
         // helper is built for macOS 14.2 whatever the files above it say.
         cargo.env("MACOSX_DEPLOYMENT_TARGET", MEETINGS_MINIMUM);
-        cargo.env_remove("LAZY_WORKER_COHERE_SOURCE");
         if let Some(archive) = spec.archive {
             cargo.env("SHERPA_ONNX_ARCHIVE_DIR", pinned_sherpa(folder, archive));
-            cargo.env("LAZY_WORKER_COHERE_SOURCE", verified_archive(folder, &COHERE_SOURCE));
         }
         assert!(cargo.status().expect("Could not run cargo").success(), "Could not build a Meetings helper");
         fs::copy(format!("{folder}/target/release/{}", spec.program), &helper).expect("Could not copy a Meetings helper");

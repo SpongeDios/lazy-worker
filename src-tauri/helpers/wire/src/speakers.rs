@@ -36,6 +36,15 @@ pub const MODEL_FILES: [&str; 21] = [
     "PldaRho.mlmodelc/analytics/coremldata.bin",
     "plda-parameters.json",
 ];
+/// Only in overlap mode, after MODEL_FILES. The order matches the staged Core ML folder.
+pub const NEMOTRON_FILES: [&str; 6] = [
+    "Nemotron3Diarizer_c128_split_w8a8.mlmodelc/analytics/coremldata.bin",
+    "Nemotron3Diarizer_c128_split_w8a8.mlmodelc/coremldata.bin",
+    "Nemotron3Diarizer_c128_split_w8a8.mlmodelc/model.mil",
+    "Nemotron3Diarizer_c128_split_w8a8.mlmodelc/weights/weight.bin",
+    "learnable_sil_emb.bin",
+    "pre_encode_proj_t.bin",
+];
 /// The files of the models of speakrs, by the names it opens them with, in the order of their descriptors.
 pub const SPEAKRS_FILES: [&str; 9] = [
     "segmentation-3.0.safetensors",
@@ -60,8 +69,11 @@ pub const MAX_SPANS: usize = 512;
 pub enum SpeakersRequest {
     /// The next audio of the stream, 16 kHz mono (the samples follow the JSON). The answer is `Kept`.
     Listen,
-    /// Diarizes everything heard so far. The answer is `Turns`.
-    Refresh,
+    /// Diarizes everything heard so far. A live refresh can skip final-only models.
+    Refresh {
+        #[serde(default)]
+        live: bool,
+    },
     /// The speaker of each stretch `[start_ms, end_ms]` of the stream, among those of the last refresh. The answer is
     /// `Speakers`.
     Who { spans: Vec<[u64; 2]> },
@@ -112,7 +124,7 @@ pub fn read_speakers_request(payload: &[u8]) -> io::Result<(SpeakersRequest, Vec
     let (request, samples) = split_request(payload)?;
     let ok = match &request {
         SpeakersRequest::Who { spans } => spans.len() <= MAX_SPANS && spans.iter().all(|[start, end]| start < end),
-        SpeakersRequest::Listen | SpeakersRequest::Refresh | SpeakersRequest::Quit => true,
+        SpeakersRequest::Listen | SpeakersRequest::Refresh { .. } | SpeakersRequest::Quit => true,
     };
     if ok && samples.iter().all(|sample| sample.is_finite()) { Ok((request, samples)) } else { Err(bad("request")) }
 }

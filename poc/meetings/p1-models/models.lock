@@ -2,6 +2,27 @@
   "root": "~/.cache/lazy-worker-poc/models",
   "files": [
     {
+      "candidate": "tinyasr",
+      "file": "tinyasr/en-es-it-pt.tzf.gz",
+      "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/en-es-it-pt.tzf.gz",
+      "sha256": "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+      "size": 32201841
+    },
+    {
+      "candidate": "tinyasr",
+      "file": "tinyasr/silero_vad.onnx.gz",
+      "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/silero_vad.onnx.gz",
+      "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+      "size": 1936861
+    },
+    {
+      "candidate": "tinyasr",
+      "file": "tinyasr/tinylid.bin.gz",
+      "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/tinylid.bin.gz",
+      "sha256": "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876",
+      "size": 3877996
+    },
+    {
       "candidate": "whisper-large-v3",
       "file": "whisper-large-v3/ggml-large-v3.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3.bin",

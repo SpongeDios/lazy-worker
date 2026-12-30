@@ -128,9 +128,16 @@ struct Pending {
     samples: usize,
 }
 
+/// Only a missing or failed helper lets the transcriber's voices stand on their own.
+pub enum Answer {
+    Pending,
+    Unavailable,
+    Matches(u64, Vec<Option<Match>>),
+}
+
 enum Command {
     /// The nearest speakers of stretches of the meeting, with the diarization they come from.
-    Who(Vec<(u64, u64)>, Sender<Option<(u64, Vec<Option<Match>>)>>),
+    Who(Vec<(u64, u64)>, Sender<Answer>),
     /// The final diarization, then the thread ends.
     End(Sender<Option<Vec<Turn>>>),
 }
@@ -183,12 +190,17 @@ impl Diarist {
         self.shared.soon.store(true, Ordering::Release);
     }
 
-    /// The nearest speaker of each stretch, by the diarization of `generation`. None when the helper is busy, gone, or has
-    /// no diarization yet.
-    pub fn who(&self, spans: &[(u64, u64)]) -> Option<(u64, Vec<Option<Match>>)> {
+    /// A busy helper can still separate the voices. A disconnected helper cannot.
+    pub fn who(&self, spans: &[(u64, u64)]) -> Answer {
         let (reply, answer) = channel();
-        self.commands.send(Command::Who(spans.to_vec(), reply)).ok()?;
-        answer.recv_timeout(WHO_WAIT).ok().flatten()
+        if self.commands.send(Command::Who(spans.to_vec(), reply)).is_err() {
+            return Answer::Unavailable;
+        }
+        match answer.recv_timeout(WHO_WAIT) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => Answer::Pending,
+            Err(RecvTimeoutError::Disconnected) => Answer::Unavailable,
+        }
     }
 
     /// The final diarization of all of the meeting, in its times. It waits for it. None when the helper is gone.
@@ -251,9 +263,9 @@ fn work(speakers: &Arc<dyn Speakers>, files: &SpeakerFiles, shared: &Shared, com
             Some(Command::Who(spans, reply)) => {
                 let answer = (generation > 0).then(|| {
                     let spans: Vec<(u64, u64)> = spans.iter().map(|&(start, end)| (clock.to_stream(start), clock.to_stream(end))).collect();
-                    session.who(&spans).ok().map(|speakers| (generation, speakers))
+                    session.who(&spans).ok().map(|speakers| Answer::Matches(generation, speakers))
                 });
-                let _ = reply.send(answer.flatten());
+                let _ = reply.send(answer.flatten().unwrap_or(Answer::Pending));
             }
             Some(Command::End(reply)) => {
                 let _ = reply.send(session.diarize().ok().map(|turns| in_meeting(&clock, turns)));
@@ -267,7 +279,7 @@ fn work(speakers: &Arc<dyn Speakers>, files: &SpeakerFiles, shared: &Shared, com
         }
         if clock.heard_ms() >= due {
             let started = Instant::now();
-            let Ok(turns) = session.diarize() else { break };
+            let Ok(turns) = session.refresh() else { break };
             generation += 1;
             *shared.latest.lock().unwrap() = Some(Refresh { generation, turns: in_meeting(&clock, turns) });
             let took = started.elapsed().as_millis() as u64;
@@ -287,7 +299,7 @@ fn answer_none(commands: &Receiver<Command>) {
     while let Ok(command) = commands.recv() {
         match command {
             Command::Who(_, reply) => {
-                let _ = reply.send(None);
+                let _ = reply.send(Answer::Unavailable);
             }
             Command::End(reply) => {
                 let _ = reply.send(None);

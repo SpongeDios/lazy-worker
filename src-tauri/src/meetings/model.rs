@@ -258,8 +258,6 @@ pub struct ModelState {
 #[serde(rename_all = "camelCase")]
 pub struct Models {
     pub transcription: ModelState,
-    pub cohere_nano: ModelState,
-    pub parakeet: ModelState,
     pub voices: ModelState,
     /// EmbeddingGemma: the meaning side of search.
     pub embedding: ModelState,
@@ -271,12 +269,8 @@ pub struct Models {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelKind {
-    /// Whisper large-v3-turbo: the transcription, always on this device.
+    /// TinyASR and language detection for the local English, Spanish, Italian and Portuguese pack.
     Transcription,
-    /// Cohere Transcribe 2.0 Nano: optional transcription on this device.
-    CohereNano,
-    /// Parakeet TDT 0.6B v3: the transcription of a device without a graphics card.
-    Parakeet,
     /// The voice models: who speaks (segmentation and embedding) and when someone speaks (activity).
     Voices,
     /// EmbeddingGemma 300M: finds meetings by meaning.

@@ -17,7 +17,7 @@
 //!   has somewhere to go. The voiceprint goes encrypted into the vault (`Vault::put_owner_voice`), never to the disk in
 //!   plain and never off the device. Nothing else of the reading is kept: no audio, no text, no log with content.
 
-use super::{recorder::Microphone, settings::TranscriptionEngine, vault::Vault};
+use super::{recorder::Microphone, vault::Vault};
 use crate::platform::{Channel, Code, Command, Event, InputDevice, Language, Listening, MeetingAudio, Message, MicrophoneAccess, Source, Transcriber, Voice, SAMPLE_RATE};
 use serde::Serialize;
 use std::{
@@ -26,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Files = Arc<dyn Fn(TranscriptionEngine, Language) -> Result<crate::platform::ModelFiles, Code> + Send + Sync>;
+type Files = Arc<dyn Fn() -> Result<crate::platform::ModelFiles, Code> + Send + Sync>;
 
 /// The most audio a reading keeps, in seconds: the latest, and the most the model helper takes in one request (30 s).
 pub const SECONDS: usize = 30;
@@ -161,17 +161,17 @@ impl Enrollment {
     /// Opens the microphone of the window on `device`, or changes the input of one that is open, and listens for the
     /// words of `language` (the language of the text). The input is the person's choice, never the system's default. The
     /// caller has checked that no recording runs and that the vault is open.
-    pub fn open(self: &Arc<Self>, device: String, language: Language, engine: TranscriptionEngine) -> Result<(), Code> {
-        self.start(device, language, engine, false)
+    pub fn open(self: &Arc<Self>, device: String, language: Language) -> Result<(), Code> {
+        self.start(device, language, false)
     }
 
     /// The same window for "Try the microphone": nothing is measured or kept, and the vault is not held, so it also works
     /// while the vault is locked (it reads and writes nothing of it).
-    pub fn open_test(self: &Arc<Self>, device: String, language: Language, engine: TranscriptionEngine) -> Result<(), Code> {
-        self.start(device, language, engine, true)
+    pub fn open_test(self: &Arc<Self>, device: String, language: Language) -> Result<(), Code> {
+        self.start(device, language, true)
     }
 
-    fn start(self: &Arc<Self>, device: String, language: Language, engine: TranscriptionEngine, test: bool) -> Result<(), Code> {
+    fn start(self: &Arc<Self>, device: String, language: Language, test: bool) -> Result<(), Code> {
         let device = Some(device);
         let mut control = self.control.lock().unwrap();
         control.beat = Some(Instant::now());
@@ -195,7 +195,7 @@ impl Enrollment {
         thread::Builder::new()
             .name("meeting-enroll".into())
             .spawn(move || {
-                let result = this.run(engine, language, test);
+                let result = this.run(test);
                 drop(guard);
                 let mut progress = this.progress.lock().unwrap();
                 *progress = match result {
@@ -237,7 +237,7 @@ impl Enrollment {
         self.progress.lock().unwrap().state
     }
 
-    fn run(&self, engine: TranscriptionEngine, language: Language, test: bool) -> Result<(), Code> {
+    fn run(&self, test: bool) -> Result<(), Code> {
         // The permission belongs to this program, which starts the capture helper: the system asks from here.
         if self.audio.microphone_access() == MicrophoneAccess::NotAsked {
             self.audio.request_microphone();
@@ -263,7 +263,7 @@ impl Enrollment {
         // The model loads beside the microphone, so it is ready by the first words. Each job borrows the one session
         // and gives it back, so the model loads once for the whole window.
         std::thread::scope(|scope| {
-            let mut loading = Some(scope.spawn(|| self.transcriber.open((self.files)(engine, language)?)));
+            let mut loading = Some(scope.spawn(|| self.transcriber.open((self.files)()?)));
             let mut model: Option<Box<dyn Listening>> = None;
             let mut job: Option<Job<'_>> = None;
             loop {

@@ -126,7 +126,11 @@ fn fixture(answer: impl Fn(&[f32], Language, bool) -> Heard + Send + Sync + 'sta
 }
 
 fn null_files() -> Files {
-    Arc::new(|_| Ok(ModelFiles { speech: SpeechFiles::Whisper(crate::test_support::empty_file()), voice_segmentation: crate::test_support::empty_file(), voice_embedding: crate::test_support::empty_file(), voice_activity: crate::test_support::empty_file() }))
+    Arc::new(|| {
+        let empty = crate::test_support::empty_file;
+        let speech = SpeechFiles { pack: empty(), vad: empty(), lid: empty() };
+        Ok(ModelFiles { speech, separator: None, voice_segmentation: empty(), voice_embedding: empty(), voice_activity: empty() })
+    })
 }
 
 pub(super) fn meeting(vault: &Vault) -> String {
@@ -202,18 +206,18 @@ fn a_recording_becomes_segments_in_the_vault_and_events_for_the_live_view() {
 #[test]
 fn the_language_of_the_setting_reaches_the_model() {
     let f = fixture(|_, _, _| Heard::default(), null_files());
-    f.transcription.set_settings(Arc::new(|| Settings { spoken_language: super::super::settings::SpokenLanguage::Pair, spoken_pair: ["pt".into(), "fr".into()], ..Settings::default() }));
+    f.transcription.set_settings(Arc::new(|| Settings { spoken_language: super::super::settings::SpokenLanguage::Pair, spoken_pair: ["pt".into(), "it".into()], ..Settings::default() }));
     let id = meeting(&f.vault);
     let sink = (f.transcription.consumer())(&id, Arc::default()).unwrap();
     talk(&sink, Speaker::You, 0, 1.0, 1.5);
     sink.send(Signal::Ended { at_ms: 3000 }).unwrap();
     wait_done(&f);
-    assert_eq!(f.transcriber.heard.lock().unwrap().iter().map(|(_, language, _)| *language).collect::<Vec<_>>(), vec![Language::Pair(*b"pt", *b"fr")]);
+    assert_eq!(f.transcriber.heard.lock().unwrap().iter().map(|(_, language, _)| *language).collect::<Vec<_>>(), vec![Language::Pair(*b"pt", *b"it")]);
 }
 
 #[test]
 fn models_that_are_not_there_tell_the_person_and_the_recording_goes_on() {
-    let f = fixture(|_, _, _| Heard::default(), Arc::new(|_| Err("meetingsModelsMissing")));
+    let f = fixture(|_, _, _| Heard::default(), Arc::new(|| Err("meetingsModelsMissing")));
     let id = meeting(&f.vault);
     let sink = (f.transcription.consumer())(&id, Arc::default()).unwrap();
     // More chunks than the queue holds: the reader never blocks, and the writer drains what comes.
@@ -522,16 +526,30 @@ fn the_diarization_of_the_meeting_tells_apart_voices_that_one_chunk_cannot() {
     assert!(prints.iter().any(|p| p.id == label(0)) && prints.iter().any(|p| p.id == label(1)));
 }
 
+fn listen_for_names(f: &Fixture) -> Arc<Naming> {
+    let naming = Naming::new(f.vault.clone());
+    f.transcription.set_naming(naming.clone());
+    let (heard, log) = (naming.clone(), f.events.clone());
+    f.transcription.set_events(Arc::new(move |event| {
+        heard.heard(&event);
+        log.lock().unwrap().push(event);
+    }));
+    naming
+}
+
 /// A device without the speaker models keeps the voices of the transcriber, as before.
 #[test]
 fn without_the_speaker_models_the_voices_of_the_transcriber_decide() {
     let f = fixture(|_, _, _| Heard { phrases: vec![phrase(0, 1500, "una frase de la reunión", Some(0))], voices: vec![voice(0, 2)] }, null_files());
     f.transcription.set_speakers(Arc::new(fake::Speakers::default()), Arc::new(|| Err("meetingsModelsMissing")));
     let id = meeting(&f.vault);
+    let naming = listen_for_names(&f);
     let sink = (f.transcription.consumer())(&id, Arc::default()).unwrap();
     for k in 0..4u64 {
+        naming.sighted(&id, k * 5500 + 700, "Rosa", "teams");
         talk(&sink, Speaker::Others, k * 5500, 3.0, 2.5);
     }
+    wait_until("missing models must not delay a proposal until stop", || !f.vault.voices(&id).unwrap().proposals.is_empty());
     sink.send(Signal::Ended { at_ms: 4 * 5500 }).unwrap();
     until(|| f.events.lock().unwrap().iter().any(|event| matches!(event, Event::State { state: "done", .. })));
     let labels: std::collections::BTreeSet<String> = f.vault.read(&id).unwrap().segments.iter().filter_map(|s| s.speaker.clone()).collect();
@@ -601,12 +619,12 @@ fn a_retry_resumes_the_same_writer_for_new_speech_and_preserves_the_lost_range()
     let gate = Mutex::new(gate);
     let f = fixture(
         |_, _, _| Heard { phrases: vec![phrase(0, 900, "Only after retry.", None)], voices: vec![] },
-        Arc::new(move |settings| {
+        Arc::new(move || {
             if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
                 return Err("meetingsModelLoadFailed");
             }
             gate.lock().unwrap().recv_timeout(crate::test_support::WAIT_BOUND).unwrap();
-            null_files()(settings)
+            null_files()()
         }),
     );
     let id = meeting(&f.vault);
@@ -655,7 +673,7 @@ fn final_diarization_preserves_named_phrases_and_explicit_moves_across_merges_an
         let start_ms = at as u64 * 1000;
         Draft {
             start_ms, end_ms: start_ms + 1000, live: Some(voice.clone()), speaker: Some(voice),
-            observation: None, text: format!("Phrase {at}"), others: true, print: None, tentative: false, model: None,
+            observation: None, text: format!("Phrase {at}"), others: true, print: None, tentative: false,
         }
     }).collect();
     let mut lines = ledger.number(drafts);
@@ -708,7 +726,7 @@ fn say(f: &Fixture, id: &str, ledger: &mut Ledger, voices: &[String]) {
         let start_ms = (from + at as u64) * 1000;
         Draft {
             start_ms, end_ms: start_ms + 1000, live: Some(voice.clone()), speaker: Some(voice.clone()),
-            observation: None, text: format!("Line {start_ms}"), others: true, print: None, tentative: false, model: None,
+            observation: None, text: format!("Line {start_ms}"), others: true, print: None, tentative: false,
         }
     }).collect();
     for line in ledger.number(drafts) {
@@ -725,6 +743,247 @@ fn diarized(generation: u64, speakers: &[u32]) -> Refresh {
 
 fn who_speaks(f: &Fixture, id: &str) -> Vec<String> {
     f.vault.read(id).unwrap().segments.into_iter().map(|line| line.speaker.unwrap()).collect()
+}
+
+/// Two brief replies are already on screen when the name is proposed. The first pass may have grouped them together.
+/// A later, perfect diarization isolates what the app does with the name from the acoustic model's mistakes.
+#[derive(Debug, Serialize)]
+pub(super) struct Replies {
+    pub proposed_lines: usize,
+    pub confirmed: bool,
+    pub final_voices: usize,
+    pub host_named: bool,
+    pub other_lines_named: usize,
+    pub saved_samples: usize,
+    pub mixed_sample: bool,
+}
+
+pub(super) fn short_replies(initial: [u32; 3], confirm: bool, host: &str, observe: impl FnOnce(&Naming, &str)) -> Replies {
+    let f = fixture(|_, _, _| Heard::default(), null_files());
+    let id = meeting(&f.vault);
+    let naming = Naming::new(f.vault.clone());
+    f.transcription.set_naming(naming.clone());
+    let heard = naming.clone();
+    let events: Events = Arc::new(move |event| heard.heard(&event));
+    let warn: Warn = Arc::new(|code| panic!("saving a reply: {code}"));
+    let mut ledger = Ledger::default();
+    let heard = Heard {
+        phrases: vec![
+            phrase(0, 9000, "Which of the two boats should we take across the lake today?", Some(0)),
+            phrase(9000, 10000, "The blue one.", Some(1)),
+            phrase(10000, 11000, "Agreed.", Some(2)),
+        ],
+        voices: [9000, 1000, 1000].into_iter().enumerate().map(|(i, speech_ms)| Voice { speech_ms, ..voice(i as u32, i) }).collect(),
+    };
+    let mut lines = ledger.segments(Speaker::Others, &chunk(0, 11), heard);
+    lines.extend(ledger.flush());
+    f.transcription.keep(&id, &mut ledger, lines, &events, &warn);
+    let mut first = [initial[0]; 11];
+    first[9..].copy_from_slice(&initial[1..]);
+    f.transcription.apply(&id, &mut ledger, &diarized(1, &first), &events, false);
+    observe(&naming, &id);
+    let before = f.vault.read(&id).unwrap();
+    let main = before.segments[0].speaker.as_ref().unwrap();
+    let proposal = before.voices.proposals.get(main);
+    assert!(before.voices.names.is_empty());
+    let proposed_lines = before.segments.iter().filter(|line| proposal.is_some() && line.speaker.as_ref() == Some(main)).count();
+    if let Some(proposal) = proposal.filter(|_| confirm) {
+        naming.name(&id, main, &proposal.name).unwrap();
+        assert!(naming.confirmed(&id).contains(main));
+    }
+    f.transcription.apply(&id, &mut ledger, &diarized(2, &[2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 1]), &events, true);
+    events(Event::State { meeting: id.clone(), state: "done" });
+    let voices = f.vault.voices(&id).unwrap();
+    let lines = who_speaks(&f, &id);
+    assert_eq!(lines.len(), 3);
+    let visible = |voice: &str| {
+        let voice = voices.resolve(voice);
+        voices.names.get(voice).or_else(|| voices.proposals.get(voice).map(|p| &p.name)).is_some_and(|name| name == host)
+    };
+    let saved = f.vault.voiceprints(None).unwrap();
+    assert!(confirm || saved.is_empty(), "a suggestion must never enroll a voice");
+    Replies {
+        proposed_lines,
+        confirmed: voices.confirmed(&lines[0]),
+        final_voices: lines.iter().map(|id| voices.resolve(id)).collect::<HashSet<_>>().len(),
+        host_named: visible(&lines[0]),
+        other_lines_named: lines[1..].iter().filter(|id| visible(id)).count(),
+        saved_samples: saved.iter().map(|print| print.samples.len()).sum(),
+        // The three synthetic speaker vectors are orthogonal. Only the first belongs to the named person.
+        mixed_sample: saved.iter().flat_map(|print| &print.samples).any(|sample| sample.embedding[1..].iter().any(|x| *x != 0.0)),
+    }
+}
+
+#[test]
+fn a_pending_suggestion_follows_its_speaker_when_three_already_mixed_lines_split() {
+    let check = short_replies([0; 3], false, "Rosa", |naming, id| {
+        for at in [500, 4500, 8500] {
+            naming.sighted(id, at, "Rosa", "zoom");
+        }
+    });
+    assert!(check.host_named && !check.confirmed);
+    assert_eq!(check.final_voices, 3);
+    assert_eq!(check.other_lines_named, 0);
+    assert_eq!(check.saved_samples, 0);
+    assert!(!check.mixed_sample);
+}
+
+#[test]
+fn cross_talk_between_two_distinct_voices_cannot_hide_their_disagreement() {
+    let overlap = unit(&[1., 1.]).unwrap();
+    let (a, b): (&[f32], &[f32]) = (&[1., 0.], &[0., 1.]);
+    for prints in [[&overlap[..], a, b], [a, b, &overlap], [b, &overlap, a]] {
+        let sounds = prints.into_iter().map(|sound| (0, sound)).chain([(1, a), (1, a)]);
+        assert_eq!(mixed_voices(sounds), HashSet::from([0]));
+    }
+}
+
+#[test]
+fn similar_sounding_people_in_ordered_turns_still_need_a_positive_voice_match() {
+    let host: &[f32] = &[1., 0.];
+    let guest: &[f32] = &[0.6, 0.8];
+    let host_again: &[f32] = &[0.96, 0.28];
+    // Neither speaker must prove they are a stranger to avoid sharing a name.
+    assert_eq!(mixed_voices([(0, host), (0, guest), (1, host), (1, host_again)].into_iter()), HashSet::from([0]));
+}
+
+#[test]
+fn a_stop_cannot_offer_a_window_name_before_the_first_separation() {
+    // Same text, clock and three tile sightings. Only the helper's answer changes.
+    for clean in [false, true] {
+        let f = fixture(|_, _, _| Heard {
+            phrases: vec![phrase(0, 10_000, "Which boat shall we take today?", Some(0))],
+            voices: vec![Voice { speech_ms: 10_000, ..voice(0, 0) }],
+        }, null_files());
+        let speakers = Arc::new(fake::Speakers::answering(move |end_ms| {
+            if clean { vec![Turn { start_ms: 0, end_ms, speaker: 0 }] } else { Vec::new() }
+        }));
+        let refreshed = speakers.refreshed.clone();
+        f.transcription.set_speakers(speakers, Arc::new(|| Ok(crate::platform::SpeakerModels { files: Vec::new() })));
+        let id = meeting(&f.vault);
+        let naming = listen_for_names(&f);
+        // Accept even a transient proposal, just as a click during the final drain would.
+        let listener = Arc::downgrade(&naming);
+        let offers = Arc::new(Mutex::new(Vec::new()));
+        let seen = offers.clone();
+        naming.set_events(Arc::new(move |crate::meetings::naming::Event::Voices { meeting, voices }| {
+            if let Some((voice, proposal)) = voices.proposals.first_key_value() {
+                seen.lock().unwrap().push(!refreshed.lock().unwrap().is_empty());
+                listener.upgrade().unwrap().name(&meeting, voice, &proposal.name).unwrap();
+            }
+        }));
+        let sink = (f.transcription.consumer())(&id, Arc::default()).unwrap();
+        for at in [1000, 5000, 9000] {
+            naming.sighted(&id, at, "Rosa", "teams");
+        }
+        talk(&sink, Speaker::Others, 0, 10.0, 0.0);
+        sink.send(Signal::Ended { at_ms: 10_000 }).unwrap();
+        wait_done(&f);
+        let read = f.vault.read(&id).unwrap();
+        assert_eq!(read.segments.len(), 1);
+        assert_eq!(*offers.lock().unwrap(), vec![true; usize::from(clean)]);
+        assert!(read.voices.proposals.is_empty());
+        assert_eq!(read.voices.names.len(), usize::from(clean));
+        assert_eq!(f.vault.voiceprints(None).unwrap().len(), usize::from(clean));
+        if !clean {
+            assert!(f.vault.voiceprints(Some(&id)).unwrap().iter().all(|p| p.speech_ms == 0 && p.embedding.is_empty()));
+        }
+    }
+}
+
+#[test]
+fn no_clean_speech_holds_back_window_names_and_prints_until_a_speaker_returns() {
+    let f = fixture(|_, _, _| Heard::default(), null_files());
+    let naming = Naming::new(f.vault.clone());
+    let (id, mut ledger, ids) = spoken(&f, &naming, &[0; 9]);
+    for line in ledger.written.values_mut() {
+        let (start, end) = line.others.unwrap();
+        line.print = Some(Measurement { source: (start, 0), sound: voice(0, 0).embedding, ms: end - start });
+    }
+    let heard = naming.clone();
+    let events: Events = Arc::new(move |event| heard.heard(&event));
+    let original = f.vault.read(&id).unwrap().segments;
+    events(Event::Segments { meeting: id.clone(), segments: original.clone() });
+    for at in [500, 4500, 8500] {
+        naming.sighted(&id, at, "Rosa", "teams");
+    }
+    assert!(f.vault.voices(&id).unwrap().proposals.contains_key(&ids[0]));
+    f.transcription.apply(&id, &mut ledger, &diarized(1, &[]), &events, false);
+    assert_eq!(f.vault.read(&id).unwrap().segments, original);
+    assert!(f.vault.voices(&id).unwrap().proposals.is_empty());
+    let prints = f.vault.voiceprints(Some(&id)).unwrap();
+    assert!(prints.iter().all(|p| p.speech_ms == 0 && p.embedding.is_empty()));
+
+    f.transcription.apply(&id, &mut ledger, &diarized(2, &[0; 9]), &events, true);
+    let voices = f.vault.voices(&id).unwrap();
+    assert_eq!(voices.proposals[&ids[0]].name, "Rosa");
+    assert_eq!(f.vault.voiceprints(Some(&id)).unwrap()[0].speech_ms, 9000);
+}
+
+#[test]
+fn a_mixed_voice_waits_for_a_split_before_offering_a_name() {
+    let check = short_replies([0; 3], true, "Rosa", |naming, id| {
+        for at in [500, 4500, 8500] {
+            naming.sighted(id, at, "Rosa", "zoom");
+        }
+    });
+    assert_eq!(check.proposed_lines, 0);
+    assert!(!check.confirmed && check.host_named);
+    assert_eq!((check.final_voices, check.other_lines_named, check.saved_samples), (3, 0, 0));
+}
+
+#[test]
+fn an_accepted_window_name_stays_with_the_sighted_lines_even_when_somebody_else_spoke_longer() {
+    let f = fixture(|_, _, _| Heard::default(), null_files());
+    let naming = Naming::new(f.vault.clone());
+    let (id, mut ledger, ids) = spoken(&f, &naming, &[0; 10]);
+    naming.heard(&Event::Segments { meeting: id.clone(), segments: f.vault.read(&id).unwrap().segments });
+    for at in [500, 4500, 8500] {
+        naming.sighted(&id, at, "Rosa", "teams");
+    }
+    let proposal = f.vault.voices(&id).unwrap().proposals[&ids[0]].clone();
+    naming.name(&id, &ids[0], &proposal.name).unwrap();
+    let events = f.transcription.events.lock().unwrap().clone();
+    f.transcription.apply(&id, &mut ledger, &diarized(1, &[2, 0, 0, 0, 2, 0, 0, 0, 2, 1]), &events, true);
+    let now = who_speaks(&f, &id);
+    assert_eq!(now.iter().collect::<HashSet<_>>().len(), 3);
+    for (i, voice) in now.iter().enumerate() {
+        assert_eq!(voice == &ids[0], matches!(i, 0 | 4 | 8));
+    }
+}
+
+#[test]
+fn a_late_reply_under_an_accepted_suggestion_cannot_teach_the_wrong_voice() {
+    let f = fixture(|_, _, _| Heard::default(), null_files());
+    let naming = Naming::new(f.vault.clone());
+    let (id, mut ledger, ids) = spoken(&f, &naming, &[0; 9]);
+    for line in ledger.written.values_mut() {
+        let (start, end) = line.others.unwrap();
+        line.print = Some(Measurement { source: (start, 0), sound: voice(0, 0).embedding, ms: end - start });
+    }
+    let heard = naming.clone();
+    let events: Events = Arc::new(move |event| heard.heard(&event));
+    events(Event::Segments { meeting: id.clone(), segments: f.vault.read(&id).unwrap().segments });
+    f.transcription.apply(&id, &mut ledger, &diarized(1, &[0; 9]), &events, false);
+    for at in [500, 4500, 8500] {
+        naming.sighted(&id, at, "Rosa", "teams");
+    }
+    let proposal = f.vault.voices(&id).unwrap().proposals[&ids[0]].clone();
+    naming.name(&id, &ids[0], &proposal.name).unwrap();
+    assert_eq!(f.vault.voiceprints(None).unwrap().len(), 1);
+    ledger.confirm(naming.confirmed(&id));
+    say(&f, &id, &mut ledger, &ids);
+    ledger.written.get_mut(&10).unwrap().print = Some(Measurement { source: (9000, 1), sound: voice(1, 1).embedding, ms: 1000 });
+    f.transcription.apply(&id, &mut ledger, &diarized(2, &[0; 10]), &events, true);
+    events(Event::State { meeting: id.clone(), state: "done" });
+
+    let lines = who_speaks(&f, &id);
+    assert_ne!(lines[9], ids[0]);
+    assert!(f.vault.voices(&id).unwrap().confirmed(&ids[0]));
+    // Only three witnessed seconds remain, too few to enroll the host again.
+    assert!(f.vault.voiceprints(None).unwrap().is_empty());
+    Naming::new(f.vault.clone()).name(&id, &lines[9], "Luis").unwrap();
+    assert!(f.vault.voiceprints(None).unwrap().is_empty());
 }
 
 #[test]
@@ -931,19 +1190,6 @@ fn provisional_voice_is_diarized(b_until: u64) {
     assert!(done.iter().filter(|s| s.start_ms < 41_000).all(|s| s.speaker.as_deref() == done[0].speaker.as_deref()), "{done:?}");
 }
 
-/// Files for either speech model, chosen from the settings of the recording, as the app's `open_for` does.
-fn both_models() -> Files {
-    Arc::new(|settings| {
-        let none = || crate::test_support::empty_file();
-        let speech = match settings.transcription_engine {
-            TranscriptionEngine::Whisper => SpeechFiles::Whisper(none()),
-            TranscriptionEngine::Parakeet => SpeechFiles::Parakeet { encoder: none(), decoder: none(), joiner: none(), tokens: none() },
-            TranscriptionEngine::CohereNano => SpeechFiles::CohereNano { weights: none(), tokenizer: none(), alignment: none(), whisper: None },
-        };
-        Ok(ModelFiles { speech, voice_segmentation: none(), voice_embedding: none(), voice_activity: none() })
-    })
-}
-
 fn wait_until(what: &str, ready: impl Fn() -> bool) {
     let started = std::time::Instant::now();
     while !ready() {
@@ -953,54 +1199,46 @@ fn wait_until(what: &str, ready: impl Fn() -> bool) {
 }
 
 #[test]
-fn the_speech_model_changes_mid_recording_and_no_audio_is_lost_or_heard_twice() {
+fn tinyasr_reloads_after_hold_and_no_audio_is_lost_or_heard_twice() {
     let counter = Arc::new(AtomicUsize::new(0));
     let turn = counter.clone();
     let f = fixture(
         move |_, _, _| Heard { phrases: vec![phrase(0, 900, &format!("Frase número {} del grupo", turn.fetch_add(1, Ordering::SeqCst) + 1), None)], voices: vec![] },
-        both_models(),
+        null_files(),
     );
-    f.transcription.set_settings(Arc::new(|| Settings { transcription_engine: TranscriptionEngine::Whisper, ..Settings::default() }));
     let id = meeting(&f.vault);
     let sink = (f.transcription.consumer())(&id, Arc::default()).unwrap();
-    // The first phrase is written by Whisper.
     talk(&sink, Speaker::You, 0, 1.5, 2.5);
     wait_until("the first chunk was not heard", || f.transcriber.heard_by.lock().unwrap().len() == 1);
-    assert_eq!(f.transcription.engine_of(&id), Some(TranscriptionEngine::Whisper));
-    // The model changes, and loading takes a while. Audio keeps coming meanwhile.
+    // Reopening the helper takes time. Audio keeps coming meanwhile.
     *f.transcriber.open_delay.lock().unwrap() = Duration::from_millis(600);
-    f.transcription.switch(&id, TranscriptionEngine::CohereNano).unwrap();
-    assert_eq!(f.transcription.engine_of(&id), Some(TranscriptionEngine::CohereNano));
-    thread::sleep(Duration::from_millis(100));
+    sink.send(Signal::Paused { at_ms: 4000 }).unwrap();
+    sink.send(Signal::Held).unwrap();
+    sink.send(Signal::Resumed { at_ms: 4000 }).unwrap();
     for round in 1..=3u64 {
         talk(&sink, Speaker::You, round * 4000, 1.5, 2.5);
     }
     sink.send(Signal::Ended { at_ms: 20_000 }).unwrap();
     wait_done(&f);
 
-    // Two sessions, Whisper first. Every chunk was heard once: the first by Whisper, the three that came while the new
-    // model loaded, all of them, by Cohere Nano, in order.
-    assert_eq!(*f.transcriber.opened.lock().unwrap(), vec!["whisper", "cohere"]);
+    assert_eq!(*f.transcriber.opened.lock().unwrap(), vec!["tinyasr"; 2]);
     let by = f.transcriber.heard_by.lock().unwrap().clone();
-    assert_eq!(by.iter().map(|(model, _)| *model).collect::<Vec<_>>(), vec!["whisper", "cohere", "cohere", "cohere"]);
+    assert_eq!(by.iter().map(|(model, _)| *model).collect::<Vec<_>>(), vec!["tinyasr"; 4]);
     let read = f.vault.read(&id).unwrap();
     assert_eq!(read.segments.iter().map(|s| s.id).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
     // Each chunk was written once and in order (the quick readings of a phrase in progress also count, so the numbers may skip).
     let numbers: Vec<usize> = read.segments.iter().map(|s| s.text.split_whitespace().nth(2).unwrap().parse().unwrap()).collect();
     assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]), "{numbers:?}");
-    assert_eq!(read.segments.iter().map(|s| s.model.as_deref().unwrap()).collect::<Vec<_>>(), vec!["whisper-large-v3-turbo", "cohere-nano", "cohere-nano", "cohere-nano"]);
+    assert_eq!(read.segments.iter().map(|s| s.model.as_deref().unwrap()).collect::<Vec<_>>(), vec![TRANSCRIPTION_MODEL; 4]);
     assert!(read.losses.is_empty(), "{:?}", read.losses);
     assert!(f.warnings.lock().unwrap().is_empty());
     let states: Vec<&str> = f.events.lock().unwrap().iter().filter_map(|e| if let Event::State { state, .. } = e { Some(*state) } else { None }).collect();
     assert_eq!(states, vec!["loading", "ready", "loading", "ready", "done"]);
-    // The recording is over: nothing keeps its model.
-    assert_eq!(f.transcription.engine_of(&id), None);
-    assert_eq!(f.transcription.switch(&id, TranscriptionEngine::Whisper), Err("meetingNoRecording"));
 }
 
 #[test]
 fn a_meeting_on_hold_lets_its_model_go_and_loads_it_again_when_it_goes_on() {
-    let f = fixture(|_, _, _| Heard { phrases: vec![phrase(0, 900, "Una frase del grupo", None)], voices: vec![] }, both_models());
+    let f = fixture(|_, _, _| Heard { phrases: vec![phrase(0, 900, "Una frase del grupo", None)], voices: vec![] }, null_files());
     let id = meeting(&f.vault);
     let sink = (f.transcription.consumer())(&id, Arc::default()).unwrap();
     talk(&sink, Speaker::You, 0, 1.5, 0.0);
@@ -1029,32 +1267,27 @@ fn a_meeting_on_hold_lets_its_model_go_and_loads_it_again_when_it_goes_on() {
 }
 
 #[test]
-fn a_model_that_cannot_load_leaves_the_recording_with_the_one_it_had() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let opened = calls.clone();
-    let none = || crate::test_support::empty_file();
-    let files: Files = Arc::new(move |settings| {
-        if settings.transcription_engine == TranscriptionEngine::CohereNano {
-            opened.fetch_add(1, Ordering::SeqCst);
+fn a_missing_pack_does_not_disrupt_a_session_that_already_loaded_it() {
+    let calls = AtomicUsize::new(0);
+    let files: Files = Arc::new(move || {
+        if calls.fetch_add(1, Ordering::SeqCst) > 0 {
             return Err("meetingsModelsMissing");
         }
-        Ok(ModelFiles { speech: SpeechFiles::Whisper(none()), voice_segmentation: none(), voice_embedding: none(), voice_activity: none() })
+        null_files()()
     });
     let f = fixture(|_, _, _| Heard { phrases: vec![phrase(0, 900, "Una frase del grupo", None)], voices: vec![] }, files);
-    f.transcription.set_settings(Arc::new(|| Settings { transcription_engine: TranscriptionEngine::Whisper, ..Settings::default() }));
     let id = meeting(&f.vault);
     let sink = (f.transcription.consumer())(&id, Arc::default()).unwrap();
     talk(&sink, Speaker::You, 0, 1.5, 2.5);
     wait_until("the first chunk was not heard", || f.transcriber.heard_by.lock().unwrap().len() == 1);
-    f.transcription.switch(&id, TranscriptionEngine::CohereNano).unwrap();
-    wait_until("the change was not tried", || calls.load(Ordering::SeqCst) == 1);
-    wait_until("the old model did not come back", || f.transcriber.opened.lock().unwrap().len() == 2);
+    assert_eq!(f.transcription.check_files(), Err("meetingsModelsMissing"));
     talk(&sink, Speaker::You, 5000, 1.5, 2.5);
     sink.send(Signal::Ended { at_ms: 9000 }).unwrap();
     wait_done(&f);
-    assert_eq!(*f.warnings.lock().unwrap(), vec!["meetingsModelsMissing"]);
-    assert!(f.transcriber.heard_by.lock().unwrap().iter().all(|(model, _)| *model == "whisper"));
-    assert!(f.vault.read(&id).unwrap().segments.iter().all(|s| s.model.as_deref() == Some("whisper-large-v3-turbo")));
+    assert!(f.warnings.lock().unwrap().is_empty());
+    let read = f.vault.read(&id).unwrap();
+    assert_eq!(read.segments.len(), 2);
+    assert!(read.segments.iter().all(|s| s.model.as_deref() == Some(TRANSCRIPTION_MODEL)));
 }
 
 #[test]
@@ -1132,7 +1365,7 @@ fn the_end_pass_replaces_the_live_text_keeps_the_ids_and_deletes_the_audio() {
     assert_eq!(replaced.len(), 4);
     drop(events);
     assert_eq!(states(&f).iter().rev().take(2).copied().collect::<Vec<_>>(), vec!["done", "improving"]);
-    // The pass reads with its own pacing, from beam 5.
+    // The pass reads with its own pacing, from the full beam.
     assert!(f.transcriber.tuned.lock().unwrap().iter().all(|tuning| tuning.beam == Tuning::FINAL.beam));
     assert!(!store.holds(&id));
     assert_eq!(store.files(), 0, "no audio is left once the meeting is processed");
@@ -1192,7 +1425,7 @@ fn the_beam_steps_down_only_on_sustained_slowness_after_a_warm_up_and_never_up_a
     for rtf in [16_000, 4_000, 16_000, 4_000] {
         assert!(!pacing.heard(20_000, rtf));
     }
-    assert_eq!(pacing.beam, 5);
+    assert_eq!(pacing.beam, Tuning::FINAL.beam);
     // Sustained: 5, then 3 (after a warm-up chunk and three slow ones at the new width), then greedy, and no lower.
     let mut steps = Vec::new();
     for _ in 0..40 {
@@ -1206,13 +1439,13 @@ fn the_beam_steps_down_only_on_sustained_slowness_after_a_warm_up_and_never_up_a
         pacing.heard(20_000, 2_000);
     }
     assert_eq!(pacing.beam, 1);
-    // The end pass paces itself from beam 5, and keeps it while it reads faster than real time.
+    // The end pass paces itself from the full beam, and keeps it while it reads faster than real time.
     let mut pass = Pacing::pass();
     assert_eq!(pass.tuning(), Tuning::FINAL);
     for _ in 0..10 {
         assert!(!pass.heard(30_000, 24_000));
     }
-    assert_eq!(pass.beam, 5);
+    assert_eq!(pass.beam, Tuning::FINAL.beam);
 }
 
 /// Live and pass answers as `live_and_pass`, and every window of the end pass (longer than a live chunk) waits while `hold`
@@ -1356,15 +1589,25 @@ fn the_end_pass_never_keeps_the_vault_from_locking_and_a_lock_stops_it_with_its_
 }
 
 #[test]
-fn a_segment_is_silence_only_when_the_model_says_no_speech_and_is_unsure_of_its_words() {
-    use meetings_wire::no_speech;
-    // OpenAI's transcribe.py and whisper.cpp: no_speech_prob > 0.6 AND avg_logprob < -1.
-    assert!(no_speech(0.9, -1.5));
-    // Sure of its words: speech, however likely silence looked (a quiet "sí").
-    assert!(!no_speech(0.9, -0.4));
-    // Unsure of its words but not silence: speech (the fallback already tried hotter decodes).
-    assert!(!no_speech(0.3, -1.5));
-    // The bounds are strict, as in the references.
-    assert!(!no_speech(0.6, -1.5));
-    assert!(!no_speech(0.9, -1.0));
+fn silence_does_not_reach_the_decoder_but_a_quiet_answer_does() {
+    let mut chunks = Chunker::default();
+    assert!(chunks.push(0, &[0.0; 16_000]).is_empty());
+    assert!(chunks.flush().is_none());
+    assert!(chunks.push(1000, &[0.01; 8_000]).is_empty());
+    assert!(chunks.flush().is_some());
+}
+
+#[test]
+fn a_decoder_split_does_not_lengthen_a_measurement_or_teach_it_to_two_channels() {
+    let mut ledger = Ledger::default();
+    let sample = Voice { speech_ms: 2_300, ..voice(0, 0) };
+    let phrases = vec![phrase(0, 6000, "first three words", Some(0)), phrase(6000, 9000, "second three words", Some(0))];
+    let lines = ledger.segments(Speaker::Others, &chunk(0, 10), Heard { phrases, voices: vec![sample] });
+    assert_eq!(lines.len(), 2);
+    let id = lines[0].speaker.as_ref().unwrap();
+    assert_eq!(ledger.prints()[id].1, 2300);
+    ledger.written.get_mut(&lines[1].id).unwrap().label = Some("v99".into());
+    assert!(ledger.prints().is_empty());
+    ledger.diarized = true;
+    assert!(ledger.sounding().iter().all(|(_, sound, ms)| *ms == 0 && sound.is_empty()));
 }

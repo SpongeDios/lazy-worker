@@ -1,9 +1,5 @@
-//! The end-of-meeting pass (layer three of the transcript): when the recording ends, the whole meeting is read again the
-//! way WhisperX reads a file (Bain et al. 2023): each channel cut at its pauses and merged into windows of up to 30 s
-//! (`chunker::Merger`), beam search of 5 with the temperature fallback, no previous text (WhisperX and faster-whisper
-//! batched force `condition_on_previous_text` off; the live text keeps it off too), the glossary as the initial prompt and
-//! the language of each window from `language::Guard`, as live. Offline reading beats live reading (whisper_streaming,
-//! Macháček et al. 2023, Table 3: 7.9 against 8.0–8.5 WER in English).
+//! The end-of-meeting pass reads each channel with TinyASR. The microphone and the fallback
+//! mix use `chunker::Merger`. Separated tracks retain the source clock and the same glossary.
 //!
 //! This file holds what is pure: how the lines that the pass heard take the place of the live lines (`realign`).
 //!
@@ -80,7 +76,7 @@ struct Line {
 }
 
 /// The new transcript from what the pass heard (see the module). None keeps the live text.
-pub fn realign(live: &[Live], heard: Vec<Heard>, model: Option<&str>) -> Option<Transcript> {
+pub fn realign(live: &[Live], heard: Vec<Heard>, separated: bool) -> Option<Transcript> {
     let heard_words: usize = heard.iter().map(|line| words(&line.text).len()).sum();
     let live_words: usize = live.iter().map(|line| line.words).sum();
     if heard_words == 0 || heard_words * 2 < live_words {
@@ -88,6 +84,18 @@ pub fn realign(live: &[Live], heard: Vec<Heard>, model: Option<&str>) -> Option<
     }
     let mut heard = heard;
     heard.sort_by_key(|line| (line.start_ms, line.channel));
+    // A live correction cannot safely decide which of two separated tracks
+    // the person meant. Preserve the live edit if there is no unique match.
+    if separated {
+        for old in live.iter().filter(|old| old.channel == 1 && old.settled) {
+            let mut matches = heard.iter().filter(|line| line.channel == 1 && !line.text.trim().is_empty()
+                && overlap((old.start_ms, old.end_ms), (line.start_ms, line.end_ms)) > 0);
+            let line = matches.next()?;
+            if matches.next().is_some() || under(live, 1, (line.start_ms, line.end_ms))?.id != old.id {
+                return None;
+            }
+        }
+    }
     // The speaker of each line.
     let mut lines: Vec<Line> = heard
         .into_iter()
@@ -98,7 +106,8 @@ pub fn realign(live: &[Live], heard: Vec<Heard>, model: Option<&str>) -> Option<
             let speaker = match (line.channel, parent) {
                 (0, Some(parent)) => parent.speaker.clone(),
                 (0, None) => Some(YOU.to_owned()),
-                (_, Some(parent)) if parent.settled => parent.speaker.clone(),
+                (_, Some(parent)) if parent.settled && (!separated || overlap(span, (parent.start_ms, parent.end_ms)) > 0) => parent.speaker.clone(),
+                (_, _) if separated => line.diarized,
                 (_, parent) => line.diarized.or_else(|| parent.and_then(|parent| parent.speaker.clone())),
             };
             Line { channel: line.channel, start_ms: line.start_ms, end_ms: line.end_ms, speaker, text: line.text.trim().to_owned() }
@@ -129,7 +138,9 @@ pub fn realign(live: &[Live], heard: Vec<Heard>, model: Option<&str>) -> Option<
             }
             None => line,
         };
-        if words(&line.text).len() < SHORT_WORDS {
+        // Track utterances have individual voice measurements. Joining a
+        // brief answer to the next line would lend both the same name.
+        if !(separated && at == 1) && words(&line.text).len() < SHORT_WORDS {
             carry[at] = Some(line);
         } else {
             joined.push(line);
@@ -156,7 +167,7 @@ pub fn realign(live: &[Live], heard: Vec<Heard>, model: Option<&str>) -> Option<
         });
         used.insert(id);
         channels.push(line.channel);
-        segments.push(Segment { id, start_ms: line.start_ms, end_ms: line.end_ms, speaker: line.speaker, text: line.text, tentative: false, model: model.map(str::to_owned) });
+        segments.push(Segment { id, start_ms: line.start_ms, end_ms: line.end_ms, speaker: line.speaker, text: line.text, tentative: false, model: Some(crate::platform::TRANSCRIPTION_MODEL.to_owned()) });
     }
     // Where each live id that went is cited from now on.
     let new: Vec<Live> = segments.iter().zip(&channels).map(|(segment, channel)| Live { id: segment.id, start_ms: segment.start_ms, end_ms: segment.end_ms, channel: *channel, speaker: None, settled: false, words: 0 }).collect();
@@ -184,6 +195,19 @@ mod tests {
     }
 
     #[test]
+    fn a_correction_never_spreads_to_an_unrelated_track() {
+        let old = [live(1, 1, (0, 2_000), "v3", true)];
+        let a = heard(1, (0, 2_000), "the first speaker", Some("v1"));
+        let b = heard(1, (500, 1_500), "the other speaker", Some("v2"));
+        let distant = heard(1, (4_000, 6_000), "someone much later", None);
+        assert!(realign(&old, vec![a.clone(), b], true).is_none());
+        assert!(realign(&old, vec![distant.clone()], true).is_none());
+        let saved = realign(&old, vec![a, distant], true).unwrap();
+        assert_eq!(saved.segments[0].speaker.as_deref(), Some("v3"));
+        assert_eq!(saved.segments[1].speaker, None);
+    }
+
+    #[test]
     fn new_lines_keep_the_ids_names_and_moves_of_the_live_lines_under_them() {
         let old = [
             live(1, 1, (0, 4000), "v1", false),
@@ -198,12 +222,12 @@ mod tests {
             heard(0, (9600, 11_900), "perfecto lo anoto ahora mismo", None),
             heard(1, (12_600, 14_900), "reviso los precios mañana temprano", Some("v1")),
         ];
-        let done = realign(&old, pass, Some("whisper")).expect("a pass");
+        let done = realign(&old, pass, false).expect("a pass");
         let lines: Vec<(u64, &str)> = done.segments.iter().map(|segment| (segment.id, segment.speaker.as_deref().unwrap())).collect();
         // Ids are the live ones; the moved line keeps Laura; an unsettled line takes the final diarization.
         assert_eq!(lines, vec![(1, "v1"), (2, "v3"), (3, "you"), (4, "v1")]);
         assert!(done.moved.is_empty());
-        assert!(done.segments.iter().all(|segment| segment.model.as_deref() == Some("whisper") && !segment.tentative));
+        assert!(done.segments.iter().all(|segment| segment.model.as_deref() == Some(crate::platform::TRANSCRIPTION_MODEL) && !segment.tentative));
     }
 
     #[test]
@@ -211,7 +235,7 @@ mod tests {
         // Live: two short chunks of one turn. The pass hears the turn as one line.
         let old = [live(1, 1, (0, 3000), "v1", false), live(2, 1, (3200, 7000), "v1", false), live(3, 1, (20_000, 22_000), "v2", false)];
         let pass = vec![heard(1, (0, 7000), "buenos días a todos y gracias por venir hoy", Some("v1")), heard(1, (19_900, 22_000), "gracias a ti por la invitación", Some("v2")), heard(1, (30_000, 33_000), "una frase que el vivo perdió entera", Some("v2"))];
-        let done = realign(&old, pass, None).unwrap();
+        let done = realign(&old, pass, false).unwrap();
         assert_eq!(done.segments.iter().map(|segment| segment.id).collect::<Vec<_>>(), vec![2, 3, 4]);
         assert_eq!(done.moved, BTreeMap::from([(1, 2)]));
     }
@@ -226,7 +250,7 @@ mod tests {
             heard(0, (6000, 6400), "sí", None),
             heard(0, (6600, 8000), "me parece bien el precio", None),
         ];
-        let done = realign(&old, pass, None).unwrap();
+        let done = realign(&old, pass, false).unwrap();
         let texts: Vec<&str> = done.segments.iter().map(|segment| segment.text.as_str()).collect();
         assert_eq!(texts, vec!["el precio final es de diez euros", "sí me parece bien el precio"]);
         assert_eq!(done.segments[1].speaker.as_deref(), Some("you"));
@@ -235,9 +259,9 @@ mod tests {
     #[test]
     fn a_pass_that_lost_the_words_keeps_the_live_text() {
         let old: Vec<Live> = (1..=5).map(|id| live(id, 1, (id * 5000, id * 5000 + 4000), "v1", false)).collect();
-        assert!(realign(&old, vec![], None).is_none());
-        assert!(realign(&old, vec![heard(1, (5000, 9000), "solo esto", None)], None).is_none());
-        assert!(realign(&[], vec![heard(1, (0, 1000), "algo nuevo que decir", None)], None).is_some(), "a meeting with no live text takes the pass");
+        assert!(realign(&old, vec![], false).is_none());
+        assert!(realign(&old, vec![heard(1, (5000, 9000), "solo esto", None)], false).is_none());
+        assert!(realign(&[], vec![heard(1, (0, 1000), "algo nuevo que decir", None)], false).is_some(), "a meeting with no live text takes the pass");
     }
 
     #[test]
@@ -250,7 +274,7 @@ mod tests {
             heard(0, (1350, 3000), "y la segunda frase del invitado también", None),
             heard(1, (5000, 8000), "una frase de la reunión sin más", Some("v1")),
         ];
-        let done = realign(&old, pass, None).unwrap();
+        let done = realign(&old, pass, false).unwrap();
         let second = done.segments.iter().find(|segment| segment.text.contains("segunda")).unwrap();
         assert_eq!((second.id, second.speaker.as_deref()), (4, Some("v9")));
         // The microphone id that went points to the nearest microphone line, which is the guest's new one.

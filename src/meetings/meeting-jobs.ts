@@ -1,9 +1,8 @@
 import {
-  desktop, type SpeechEngine, type MeetingEngine, type MeetingModelKind, type MeetingPlan, type MeetingRole, type MeetingsModelState, type MeetingsSettings, type MeetingsState,
+  desktop, type MeetingEngine, type MeetingModelKind, type MeetingPlan, type MeetingRole, type MeetingsModelState, type MeetingsSettings, type MeetingsState,
   type ProviderServerState,
 } from "../bridge/desktop";
 import { formatBytes } from "../bridge/files";
-import { SPEECH_FILES, speechModels } from "../bridge/meeting-asr";
 import type { Message } from "../i18n/messages";
 import { anyIcon } from "../ui/cards";
 import { collapse, disclosure, fill, h, icon, labels, setText } from "../ui/dom";
@@ -32,8 +31,6 @@ type Host = {
   usable(server: ProviderServerState): boolean;
   /** Whether the controls take input: only the person at a device that supports Meetings sets it up. */
   enabled(): boolean;
-  /** Whether the speech model may change now: never while a meeting is recorded. */
-  canChooseSpeech(): boolean;
   change(apply: (current: MeetingsSettings) => MeetingsSettings): void;
   /** Uses an engine for the formatting and the summary. A server used for the first time asks its model in its window. */
   useEngine(engine: MeetingEngine | { kind: "provider"; server: string }, from: HTMLElement): void;
@@ -58,8 +55,7 @@ type Status = "idle" | "missing" | "downloading" | "paused" | "ready";
  * What Meetings does and with what: the one place where it is set. One table of jobs, each row saying who does it, what
  * it takes on this device and how far it is, with its choice, its download and its delete in the row. The same table is
  * the window that opens by itself the first time, from the status of the library and from every notice that something is
- * missing, and the first block of the settings. Who does a job is chosen in one list (`mountPicker`), the same for every
- * job, so a new provider or model is one more line of it and never a new screen.
+ * missing, and the first block of the settings. The summary picker also opens from the library.
  */
 export function mountJobs(host: Host) {
   // The page of the models takes the whole view: the table and its list close before it opens.
@@ -90,8 +86,8 @@ export function mountJobs(host: Host) {
       dialog.open(from);
       if (job) window.setTimeout(() => inWindow.show(job), 260);
     },
-    /** Opens the list of who does a job (the same list as the rows' Change), without the table behind it. */
-    pick: (which: "speech" | "summary", from: HTMLElement) => picker.open(which, from),
+    /** Opens the summary picker without the table behind it. */
+    pick: picker.open,
     /** Lights the row of a job in the settings. */
     show: (job: Job) => inSettings.show(job),
     isOpen: () => dialog.isOpen(),
@@ -108,7 +104,7 @@ export function mountJobs(host: Host) {
   };
 }
 
-function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) => void, layout: "full" | "advanced") {
+function table(host: Host, pick: (from: HTMLElement) => void, layout: "full" | "advanced") {
   const t = host.translate;
   const { bind, retranslate } = labels(t);
   const size = (bytes: number) => formatBytes(bytes, host.language());
@@ -117,7 +113,7 @@ function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) 
   const send = (kinds: MeetingModelKind[], act: (kind: MeetingModelKind) => Promise<void>) =>
     void Promise.all(kinds.map(act)).then(() => host.refresh()).catch(host.fail);
   // A name never breaks at its hyphen ("Qwen3-VL"): the non-breaking hyphen keeps it whole when the line wraps.
-  const names = (kinds: MeetingModelKind[]) => kinds.map(kind => (models()?.[kind].name ?? "").replace(/-/g, "\u2011")).join(" + ");
+  const names = (kinds: MeetingModelKind[]) => kinds.map(kind => (models()?.[kind]?.name ?? "").replace(/-/g, "\u2011")).join(" + ");
 
   type Spec = {
     id: Job; glyph: string; title: Message;
@@ -145,9 +141,9 @@ function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) 
     const bar = progressBar();
     const percentText = h("span", { class: "meetings-percent" });
     const progress = h("span", { class: "meetings-progress meetings-fade" }, bar.root, percentText);
-    const moving = () => spec.active().filter(kind => models()?.[kind].status === "downloading" || models()?.[kind].status === "paused");
-    const pause = iconButton({ icon: "pause", label: t("meetingsModelPause"), onClick: () => send(spec.active().filter(kind => models()?.[kind].status === "downloading"), desktop.pauseMeetingModel) });
-    const resume = iconButton({ icon: "play", label: t("meetingsModelResume"), onClick: () => send(spec.active().filter(kind => models()?.[kind].status === "paused"), desktop.downloadMeetingModel) });
+    const moving = () => spec.active().filter(kind => models()?.[kind]?.status === "downloading" || models()?.[kind]?.status === "paused");
+    const pause = iconButton({ icon: "pause", label: t("meetingsModelPause"), onClick: () => send(spec.active().filter(kind => models()?.[kind]?.status === "downloading"), desktop.pauseMeetingModel) });
+    const resume = iconButton({ icon: "play", label: t("meetingsModelResume"), onClick: () => send(spec.active().filter(kind => models()?.[kind]?.status === "paused"), desktop.downloadMeetingModel) });
     // Cancel stops the download and deletes what came: it asks first at its button.
     const askWords = h("span");
     const yesWords = h("span");
@@ -156,7 +152,7 @@ function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) 
       onYes: () => send(moving(), desktop.cancelMeetingModel),
     });
     const cancel = iconButton({ icon: "x", label: t("meetingsModelCancel"), onClick: () => {
-      const done = moving().reduce((sum, kind) => sum + (models()?.[kind].done ?? 0), 0);
+      const done = moving().reduce((sum, kind) => sum + (models()?.[kind]?.done ?? 0), 0);
       setText(askWords, fill(t("meetingsModelCancelAsk"), { size: size(done) }));
       setText(yesWords, t("meetingsModelCancelYes"));
       ask.open(cancel.button);
@@ -165,11 +161,10 @@ function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) 
     const run = h("span", { class: "meetings-job-run meetings-fade" }, h("span", { class: "meetings-stack" }, pause.root, resume.root), cancel.root);
 
     /** Delete of each model of this job that is here, with what stops working without it. */
-    // What offers no choice (the voices, the search model) is never deleted here: the app would download it again.
-    const deletes = (): MenuChoice[] => spec.all().filter(kind => models()?.[kind].status === "ready").map((kind, _, here) => {
-      const model = models()![kind];
-      const consequence = kind === "voices" || speechModels(settings()).includes(kind) ? "jobsDeleteRecording"
-        : spec.active().includes(kind) ? "jobsDeleteUsed" : "jobsDeleteUnused";
+    // What offers no choice (TinyASR, Voices, search) is never deleted here: the app would download it again.
+    const deletes = (): MenuChoice[] => spec.all().filter(kind => models()?.[kind]?.status === "ready").map((kind, _, here) => {
+      const model = models()![kind]!;
+      const consequence = spec.active().includes(kind) ? "jobsDeleteUsed" : "jobsDeleteUnused";
       return {
         // One model needs no name: the row already says whose it is. The size it frees is part of the question.
         glyph: "trash-2", label: here.length > 1 ? fill(t("jobsDelete"), { model: model.name }) : t("meetingsModelDelete"), danger: true,
@@ -194,7 +189,7 @@ function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) 
     function render(): void {
       const all = models();
       if (!all) return;
-      const active = spec.active().map(kind => all[kind]);
+      const active = spec.active().map(kind => all[kind]).filter(model => model !== undefined);
       const open = active.filter(model => model.status !== "ready");
       const status: Status = !active.length ? "idle" : !open.length ? "ready"
         : open.some(model => model.status === "downloading") ? "downloading" : open.some(model => model.status === "paused") ? "paused" : "missing";
@@ -220,7 +215,7 @@ function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) 
       setSlot(resume.root, status === "paused");
       // A question about a download that is gone has nothing left to ask.
       if (!runs) ask.close();
-      if (!spec.endAction) setSlot(moreSlot, host.enabled() && spec.all().some(kind => all[kind].status === "ready"));
+      if (!spec.endAction) setSlot(moreSlot, host.enabled() && spec.all().some(kind => all[kind]?.status === "ready"));
       for (const button of [pause.button, resume.button, cancel.button]) button.disabled = !host.enabled();
       pause.setLabel(t("meetingsModelPause"));
       resume.setLabel(t("meetingsModelResume"));
@@ -233,21 +228,11 @@ function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) 
 
   // --- The jobs ------------------------------------------------------------------------------------------------------
 
-  const choiceWords = () => h("span");
-  const speechWords = choiceWords();
-  const speechChange = actionButton({ icon: "list-checks", label: speechWords });
-  speechChange.addEventListener("click", () => pick("speech", speechChange));
   const speech = row({
     id: "speech", glyph: "audio-lines", title: "needSpeech", info: "jobsInfoSpeech",
-    all: () => (host.state()?.speechModels ?? []).map(engine => SPEECH_FILES[engine]),
-    active: () => speechModels(settings()),
-    line: () => fill(t("jobsOnDevice"), { model: names(speechModels(settings())) }),
+    all: () => [], active: () => ["transcription"],
+    line: () => fill(t("jobsOnDevice"), { model: names(["transcription"]) }),
     idle: () => ({ text: "" }),
-    control: speechChange,
-    draw: () => {
-      setText(speechWords, t("jobsChange"));
-      speechChange.disabled = !host.enabled() || !host.canChooseSpeech();
-    },
   });
 
   const voices = row({
@@ -288,7 +273,7 @@ function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) 
       const { engine } = settings()[role];
       // A plan whose sign-in ended asks for it again where the person is, without a list in between.
       if (problem() === "problemSignedOut" && engine.kind === "plan") host.signIn(choose, engine.plan);
-      else if (role === "summary" && !has()) pick("summary", choose);
+      else if (role === "summary" && !has()) pick(choose);
       else host.chooseRole(role, choose);
     } });
     const power = switchControl({ attributes: { "aria-label": t(spec.title) } });
@@ -375,7 +360,7 @@ function table(host: Host, pick: (job: "speech" | "summary", from: HTMLElement) 
   });
 
   // What the person decides shows at once; what needs no decision (the models that come by themselves) sits under the
-  // advanced mode, where it can be seen and where another speech model is chosen.
+  // advanced mode.
   const shown = layout === "full" ? [format, summary, slides] : [];
   const folded = [speech, voices, search, screensLocal];
   const rows = [...shown, ...folded];
@@ -485,13 +470,10 @@ type Option = {
 };
 
 /**
- * Who does a job: one list for every job, in groups by where the work happens (on this device, with an account the
- * person has, with their key), each option with what it takes and what it sends. A press chooses and the list closes
- * once the choice is saved; a sign-in or a new provider opens over it and comes back here.
+ * The summary picker closes once the choice is saved. A sign-in or a new provider opens over it and comes back here.
  */
 function mountPicker(host: Host) {
   const t = host.translate;
-  const size = (bytes: number) => formatBytes(bytes, host.language());
   const shell = document.getElementById("meetings-pick-window")!;
   const body = document.getElementById("meetings-pick-body")!;
   const title = document.getElementById("meetings-pick-title")!;
@@ -501,27 +483,11 @@ function mountPicker(host: Host) {
   const dialog = mountWindow(shell, document.getElementById("meetings-pick-close") ?? undefined);
   filter.addEventListener("input", () => render());
 
-  let job: "speech" | "summary" = "summary";
   /** What was chosen when the list opened: the list closes once that changes. */
   let before = "";
   let drawn = "";
   const settings = () => host.settings();
-  const models = () => host.state()?.models;
-  const choice = () => job === "speech" ? settings().transcriptionEngine ?? "whisper"
-    : JSON.stringify(settings().summary.engine) + summariesChosen(settings());
-
-  function speechOptions(): Option[] {
-    const all = models();
-    if (!all) return [];
-    const now = settings().transcriptionEngine ?? "whisper";
-    const notes: Record<SpeechEngine, Message> = { whisper: "jobsWhisperNote", parakeet: "jobsParakeetNote", cohereNano: "jobsNanoNote" };
-    const option = (engine: SpeechEngine): Option => ({
-      id: engine, group: "jobsGroupDevice", glyph: "audio-lines", name: all[SPEECH_FILES[engine]].name, note: t(notes[engine]),
-      tags: [{ text: size(all[SPEECH_FILES[engine]].bytes) }], chosen: now === engine,
-      pick: () => (now === engine ? dialog.close() : host.change(current => ({ ...current, transcriptionEngine: engine }))),
-    });
-    return (host.state()?.speechModels ?? []).map(option);
-  }
+  const choice = () => JSON.stringify(settings().summary.engine) + summariesChosen(settings());
 
   function summaryOptions(): Option[] {
     const state = host.state();
@@ -582,15 +548,15 @@ function mountPicker(host: Host) {
       before = choice();
       window.setTimeout(() => dialog.close(), 160);
     }
-    const every = job === "speech" ? speechOptions() : summaryOptions();
+    const every = summaryOptions();
     const typed = filter.value.trim().toLowerCase();
     const options = typed ? every.filter(option => option.name.toLowerCase().includes(typed)) : every;
-    setText(title, t(job === "speech" ? "jobsPickSpeech" : "jobsPickSummary"));
+    setText(title, t("jobsPickSummary"));
     filter.placeholder = t("jobsPickFilter");
     filter.setAttribute("aria-label", t("jobsPickFilter"));
     // A short list needs no search: it comes once a job has more options than fit in view.
     setHidden(filter, every.length <= 6);
-    const locked = !host.enabled() || (job === "speech" && !host.canChooseSpeech());
+    const locked = !host.enabled();
     const signature = JSON.stringify([options.map(option => [option.id, option.name, option.note, option.tags, option.chosen, option.end, option.endIcon]), locked, host.language()]);
     if (signature === drawn) return;
     drawn = signature;
@@ -618,8 +584,7 @@ function mountPicker(host: Host) {
   }
 
   return {
-    open(which: "speech" | "summary", from: HTMLElement): void {
-      job = which;
+    open(from: HTMLElement): void {
       filter.value = "";
       drawn = "";
       before = choice();
