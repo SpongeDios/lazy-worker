@@ -117,7 +117,7 @@ impl Signal {
     /// channel can share a hop. Count it once at the louder gain that reached the decoder.
     pub fn observe(&mut self, id: u32, start_ms: u64, samples: &[f32]) {
         assert!(start_ms.is_multiple_of(10) && samples.len().is_multiple_of(HOP));
-        for (i, part) in samples.chunks_exact(HOP).enumerate() {
+        for (i, part) in samples.as_chunks::<HOP>().0.iter().enumerate() {
             let Some(window) = self.0.get_mut(&(start_ms + i as u64 * 10)) else { continue };
             let power = dot(part, part);
             assert!(power.is_finite());

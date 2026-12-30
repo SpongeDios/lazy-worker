@@ -137,7 +137,7 @@ fn dominance(tracks: &[Vec<f32>; 2], frames: &[Frame], id: u32) -> f64 {
     let mut total = 0.;
     let mut solo = [0.; 2];
     for (ch, track) in tracks.iter().enumerate() {
-        for (x, frame) in track.chunks_exact(FRAME).zip(frames) {
+        for (x, frame) in track.as_chunks::<FRAME>().0.iter().zip(frames) {
             let energy: f64 = x.iter().map(|&v| f64::from(v * v)).sum();
             total += energy;
             if frame.clean(id) { solo[ch] += energy }
@@ -345,7 +345,7 @@ struct Clip {
 // Preserve silence at the edges, but mute other speakers in short internal gaps.
 fn render(id: Option<u32>, span: Range<usize>, frames: &[Frame], audio: &[Vec<f32>; 2]) -> Option<Vec<f32>> {
     let mut clip = vec![0.; span.len() * FRAME];
-    for (i, samples) in span.zip(clip.chunks_exact_mut(FRAME)) {
+    for (i, samples) in span.zip(clip.as_chunks_mut::<FRAME>().0) {
         let frame = &frames[i];
         let channel = if frame.active.is_empty() { Some(0) } else { frame.source(id) };
         if let Some(ch) = channel {

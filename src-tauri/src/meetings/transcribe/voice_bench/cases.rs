@@ -256,7 +256,7 @@ fn opus(samples: &[f32]) -> Vec<f32> {
     ffmpeg(&compressed, &["-ar", "16000", "-f", "s16le"], &raw);
     let data = std::fs::read(raw).unwrap();
     assert_eq!(data.len(), 2 * samples.len(), "Opus changed the reference clock");
-    data.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.).collect()
+    data.as_chunks::<2>().0.iter().map(|&pair| i16::from_le_bytes(pair) as f32 / 32768.).collect()
 }
 
 /// Existing LW_VOICES_DIR input: one public WAV and a word TSV per meeting. Do not print filenames, labels or words.

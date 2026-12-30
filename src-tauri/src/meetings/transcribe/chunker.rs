@@ -114,7 +114,7 @@ fn level_db(hop: &[f32]) -> f32 {
 
 /// A decoder boundary inside continuous sound is not evidence of a pause.
 pub(super) fn continuous(samples: &[f32]) -> bool {
-    samples.len() >= HOP && samples.chunks_exact(HOP).all(|hop| level_db(hop) > MIN_DB)
+    samples.len() >= HOP && samples.as_chunks::<HOP>().0.iter().all(|hop| level_db(hop) > MIN_DB)
 }
 
 /// A single diarizer turn can contain a pause and a different person after
@@ -122,7 +122,7 @@ pub(super) fn continuous(samples: &[f32]) -> bool {
 pub(super) fn pauses(samples: &[f32]) -> Vec<u64> {
     let mut last = None;
     let mut cuts = Vec::new();
-    for (i, frame) in samples.chunks_exact(HOP).enumerate() {
+    for (i, frame) in samples.as_chunks::<HOP>().0.iter().enumerate() {
         if level_db(frame) <= MIN_DB {
             continue;
         }

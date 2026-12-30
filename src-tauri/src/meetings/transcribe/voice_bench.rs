@@ -159,7 +159,7 @@ impl Routing {
         self.digest.update(channel.to_le_bytes());
         self.digest.update(start_ms.to_le_bytes());
         self.digest.update((clip.len() as u64).to_le_bytes());
-        for (i, frame) in clip.chunks_exact(SAMPLE_RATE as usize / 100).enumerate() {
+        for (i, frame) in clip.as_chunks::<{ SAMPLE_RATE as usize / 100 }>().0.iter().enumerate() {
             if frame.iter().all(|&x| x == 0.) { continue }
             let Some(speaker) = owner else { self.undecided_ms += 10; continue };
             let start_ms = start_ms + i as u64 * 10;
