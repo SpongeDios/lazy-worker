@@ -30,6 +30,7 @@ pub struct Sighting {
 /// A phrase of one voice. Only the voices of the meeting count, never the person at this device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Turn {
+    pub id: u64,
     pub start_ms: u64,
     pub end_ms: u64,
     pub voice: String,
@@ -75,40 +76,67 @@ pub fn same(a: &str, b: &str) -> bool {
 pub struct Tally {
     pub total: u32,
     pub names: BTreeMap<String, (u32, String)>,
+    /// Transcript lines that actually supported each name, including votes within the time margin.
+    pub lines: BTreeMap<String, BTreeSet<u64>>,
 }
 
-/// The voice that talked at `at_ms`: the one whose phrase holds the moment, else the one whose phrase is within the
-/// slack. A moment between two voices belongs to neither.
-fn voice_at<'a>(turns: &'a [Turn], at_ms: u64) -> Option<&'a str> {
-    let first = turns.partition_point(|turn| turn.start_ms + 60_000 < at_ms);
-    let near: Vec<&Turn> = turns[first..].iter().take_while(|turn| turn.start_ms <= at_ms + SLACK_MS).filter(|turn| turn.end_ms + SLACK_MS >= at_ms).collect();
-    let inside: BTreeSet<&str> = near.iter().filter(|turn| turn.start_ms <= at_ms && at_ms <= turn.end_ms).map(|turn| turn.voice.as_str()).collect();
-    let pick = |set: BTreeSet<&'a str>| (set.len() == 1).then(|| set.into_iter().next().unwrap());
-    match inside.len() {
-        0 => pick(near.iter().map(|turn| turn.voice.as_str()).collect()),
-        _ => pick(inside),
+/// Half-open intervals with at least two simultaneous turns. Ends sort before starts
+/// at a shared boundary, so consecutive speakers alone never count as overlap.
+pub fn overlap(turns: &[crate::platform::Turn]) -> Vec<std::ops::Range<u64>> {
+    let mut edges: Vec<_> = turns.iter().filter(|t| t.start_ms < t.end_ms).flat_map(|t| [(t.start_ms, 1), (t.end_ms, -1)]).collect();
+    edges.sort_unstable();
+    let (mut count, mut start) = (0, 0);
+    let mut spans = Vec::new();
+    for (at, change) in edges {
+        count += change;
+        match (count, change) {
+            (2, 1) => start = at,
+            (1, -1) => spans.push(start..at),
+            _ => {}
+        }
     }
+    spans
+}
+
+/// Keep the time uncertainty of the tile on both sides, including overlaps
+/// that the text decoder did not transcribe.
+pub fn clear(at_ms: u64, overlap: &[std::ops::Range<u64>]) -> bool {
+    let i = overlap.partition_point(|span| span.end <= at_ms.saturating_sub(SLACK_MS));
+    overlap.get(i).is_none_or(|span| span.start > at_ms.saturating_add(SLACK_MS))
+}
+
+/// A single line at the sighting, otherwise the nearest line within the slack.
+/// Overlapping lines can be different people even when the diarizer gave both the same label.
+fn turn_at(turns: &[Turn], at_ms: u64) -> Option<&Turn> {
+    let first = turns.partition_point(|turn| turn.start_ms + 60_000 < at_ms);
+    let mut near = turns[first..].iter().take_while(|turn| turn.start_ms <= at_ms + SLACK_MS).filter(|turn| turn.end_ms + SLACK_MS >= at_ms);
+    let mut inside = near.clone().filter(|turn| turn.start_ms <= at_ms && at_ms < turn.end_ms);
+    if let Some(turn) = inside.next() {
+        return inside.next().is_none().then_some(turn);
+    }
+    let closest = near.clone().min_by_key(|turn| turn.start_ms.saturating_sub(at_ms).max(at_ms.saturating_sub(turn.end_ms)))?;
+    near.all(|turn| turn.voice == closest.voice).then_some(closest)
 }
 
 /// The votes of every voice. `turns` need not be sorted. A cut label votes with the one whole name that it starts (in the
 /// same voice); with none or with several it keeps its own key, and a cut name is never proposed alone.
-pub fn tally(sightings: &[Sighting], turns: &[Turn]) -> BTreeMap<String, Tally> {
+pub fn tally<'a>(sightings: impl IntoIterator<Item = &'a Sighting>, turns: &[Turn]) -> BTreeMap<String, Tally> {
     let mut ordered = turns.to_vec();
     ordered.sort_by_key(|turn| (turn.start_ms, turn.end_ms));
-    let mut heard: BTreeMap<String, Vec<(&str, String)>> = BTreeMap::new();
+    let mut heard: BTreeMap<String, Vec<(&str, String, u64)>> = BTreeMap::new();
     for sighting in sightings {
-        let Some(voice) = voice_at(&ordered, sighting.at_ms) else { continue };
+        let Some(turn) = turn_at(&ordered, sighting.at_ms) else { continue };
         let name = sighting.name.trim();
         let key = key(name);
         if !key.is_empty() {
-            heard.entry(voice.to_owned()).or_default().push((name, key));
+            heard.entry(turn.voice.clone()).or_default().push((name, key, turn.id));
         }
     }
     let mut all: BTreeMap<String, Tally> = BTreeMap::new();
     for (voice, list) in heard {
-        let wholes: BTreeSet<&str> = list.iter().filter(|(name, _)| !is_cut(name)).map(|(_, key)| key.as_str()).collect();
+        let wholes: BTreeSet<&str> = list.iter().filter(|(name, ..)| !is_cut(name)).map(|(_, key, _)| key.as_str()).collect();
         let tally = all.entry(voice).or_default();
-        for (name, key) in &list {
+        for (name, key, id) in &list {
             let cut = is_cut(name);
             let mut starts = wholes.iter().filter(|whole| cut && whole.starts_with(key.as_str()));
             let key = match (starts.next(), starts.next()) {
@@ -116,6 +144,7 @@ pub fn tally(sightings: &[Sighting], turns: &[Turn]) -> BTreeMap<String, Tally> 
                 _ => key.clone(),
             };
             tally.total += 1;
+            tally.lines.entry(key.clone()).or_default().insert(*id);
             let entry = tally.names.entry(key).or_insert((0, String::new()));
             entry.0 += 1;
             // The longest form that the tile did not cut is the name to show.
@@ -142,11 +171,21 @@ mod tests {
     use serde_json::Value;
 
     fn turn(start_ms: u64, end_ms: u64, voice: &str) -> Turn {
-        Turn { start_ms, end_ms, voice: voice.into() }
+        Turn { id: start_ms, start_ms, end_ms, voice: voice.into() }
     }
 
     fn sighting(at_ms: u64, name: &str) -> Sighting {
         Sighting { at_ms, name: name.into() }
+    }
+
+    #[test]
+    fn only_lines_that_vote_for_a_name_identify_it_even_under_one_label() {
+        let turns = [turn(0, 2000, "v1"), turn(1200, 2500, "v1"), turn(4000, 5500, "v1")];
+        let seen = [sighting(1500, "Ana"), sighting(2600, "Ana"), sighting(4100, "Ana M…"), sighting(4500, "Ana Mora")];
+        let votes = &tally(&seen, &turns)["v1"];
+        assert_eq!(votes.total, 3);
+        assert_eq!(votes.lines["ana"], BTreeSet::from([1200]));
+        assert_eq!(votes.lines["ana mora"], BTreeSet::from([4000]));
     }
 
     #[test]

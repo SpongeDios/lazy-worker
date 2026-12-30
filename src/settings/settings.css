@@ -43,6 +43,8 @@ label.settings-title { cursor: pointer; }
 /* The words under a title start where its text starts, after the icon. */
 .settings-text > :not(.settings-title) { margin-inline-start: 28px; }
 .settings-row > .segments { width: 330px; max-width: 52%; }
+.notification-sound-row > .segments { width: 240px; }
+.notification-sound-row .switch { margin-inline-start: 4px; }
 /* A group that sizes its options to their words (`data-fit`) takes the width its words need, and the text beside it gives way. */
 .settings-row > .segments[data-fit] { width: auto; max-width: none; }
 /* A slider of Settings: its words at both ends, a thin track filled up to the thumb in the accent, a round thumb. */
@@ -266,5 +268,6 @@ label.settings-title { cursor: pointer; }
   .settings-column .settings-row:has(> .segments) { flex-wrap: wrap; row-gap: var(--space-s); }
   .settings-column .settings-row:has(> .segments) .settings-text { flex-basis: 100%; }
   .settings-column .settings-row > .segments { width: 100%; max-width: 100%; }
+  .settings-column .notification-sound-row > .segments { flex: 1; min-width: 0; }
   .settings-column .settings-update-action { max-width: 58%; }
 }

@@ -47,9 +47,13 @@ pub trait Speakers: Send + Sync {
 pub trait Diarizing: Send {
     /// The next audio of the stream.
     fn listen(&mut self, samples: &[f32]) -> Result<(), Code>;
-    /// Who spoke when in everything heard so far. It takes about a second for each minute of the stream.
+    /// An interim reading while recording. The final pass may use additional models.
+    fn refresh(&mut self) -> Result<Vec<Turn>, Code> {
+        self.diarize()
+    }
+    /// The complete reading, even if no new samples arrived after the last refresh.
     fn diarize(&mut self) -> Result<Vec<Turn>, Code>;
-    /// The nearest speaker of each stretch `(start_ms, end_ms)`, among those of the last `diarize`, with the score; none
+    /// The nearest speaker of each stretch `(start_ms, end_ms)`, among those of the last reading, with the score; none
     /// when there is no diarization yet or the stretch is too short to measure. It never decides that nobody matches.
     fn who(&mut self, spans: &[(u64, u64)]) -> Result<Vec<Option<Match>>, Code>;
 }

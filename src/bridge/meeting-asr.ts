@@ -1,16 +1,11 @@
-import type { MeetingModelKind, MeetingsSettings, MeetingsState, SpeechEngine } from "./desktop-types";
+import type { MeetingsSettings } from "./desktop-types";
 
-/** The files of each speech model. */
-export const SPEECH_FILES: Record<SpeechEngine, MeetingModelKind> = { whisper: "transcription", parakeet: "parakeet", cohereNano: "cohereNano" };
+/** Language codes from PAIRABLE in meetings/settings.rs. */
+export const spokenPairable = ["es", "en", "pt", "it"];
 
-/** The same files as `needed` in `meetings/models.rs`. Whisper guards the allowed languages of Cohere when there is more than one. */
-export function speechModels(settings: Pick<MeetingsSettings, "transcriptionEngine" | "spokenLanguage">): MeetingModelKind[] {
-  const own = SPEECH_FILES[settings.transcriptionEngine ?? "whisper"];
-  const alone = settings.transcriptionEngine !== "cohereNano" || settings.spokenLanguage === "es" || settings.spokenLanguage === "en";
-  return alone ? [own] : [own, "transcription"];
-}
-
-/** The speech models that this system offers and whose files are on this device. */
-export function readySpeech(state: Pick<MeetingsState, "models" | "speechModels">): SpeechEngine[] {
-  return state.speechModels.filter(engine => state.models[SPEECH_FILES[engine]].status === "ready");
+/** Migrate the browser sample like the native settings. An unused pair never changes the active language. */
+export function migrateLanguages(settings: Pick<MeetingsSettings, "spokenLanguage" | "spokenPair">): void {
+  if (settings.spokenPair.every(code => spokenPairable.includes(code))) return;
+  settings.spokenPair = ["es", "en"];
+  if (settings.spokenLanguage === "pair") settings.spokenLanguage = "auto";
 }

@@ -6,7 +6,7 @@ use crate::platform::{
     Code,
 };
 use super::helper_link::{Link, Program, Protocol, LOAD_FAILED};
-use meetings_wire::{encode_request, read_answer, write_frame, Answer, Face, Request, COHERE_MODE, COHERE_WHISPER_MODE, PARAKEET_MODE, REQUEST};
+use meetings_wire::{encode_request, read_answer, write_frame, Answer, Face, Request, MODEL_FILES, REQUEST, SEPARATOR_MODE, TINY_MODE};
 use std::{fs::File, sync::Arc, time::Duration};
 
 pub const FAILED: Code = "meetingsTranscribeFailed";
@@ -21,28 +21,23 @@ pub fn adapter() -> Arc<dyn Transcriber> {
 
 const PROGRAM: Program = Program { name: "meetings-models", built: option_env!("MEETINGS_MODELS_HELPER") };
 
-fn start(mode: Option<&str>, files: &[&File]) -> Result<Link<Answer>, Code> {
+fn start(mode: &str, files: &[&File]) -> Result<Link<Answer>, Code> {
     let protocol = Protocol {
         parse: |payload| read_answer(payload).ok(),
         ready: |answer| if let Answer::Ready { sandboxed } = answer { Some(*sandboxed) } else { None },
         quit: quit(),
     };
-    Link::open(&PROGRAM, mode, files, LOAD_WAIT, protocol)
+    Link::open(&PROGRAM, Some(mode), files, LOAD_WAIT, protocol)
 }
 
 struct Helper;
 
 impl Transcriber for Helper {
     fn open(&self, files: ModelFiles) -> Result<Box<dyn Listening>, Code> {
-        let voices = [&files.voice_segmentation, &files.voice_embedding, &files.voice_activity];
-        // The speech model comes first, then the voices, then whatever else the speech model reads.
-        let (mode, first, rest) = match &files.speech {
-            SpeechFiles::Whisper(weights) => (None, weights, vec![]),
-            SpeechFiles::Parakeet { encoder, decoder, joiner, tokens } => (Some(PARAKEET_MODE), encoder, vec![decoder, joiner, tokens]),
-            SpeechFiles::CohereNano { weights, tokenizer, alignment, whisper: None } => (Some(COHERE_MODE), weights, vec![tokenizer, alignment]),
-            SpeechFiles::CohereNano { weights, tokenizer, alignment, whisper: Some(whisper) } => (Some(COHERE_WHISPER_MODE), weights, vec![tokenizer, alignment, whisper]),
-        };
-        let link = start(mode, &std::iter::once(first).chain(voices).chain(rest).collect::<Vec<_>>())?;
+        let SpeechFiles { pack, vad, lid } = &files.speech;
+        let models: [&File; MODEL_FILES] = [pack, &files.voice_segmentation, &files.voice_embedding, &files.voice_activity, vad, lid];
+        let mode = if files.separator.is_some() { SEPARATOR_MODE } else { TINY_MODE };
+        let link = start(mode, &models.into_iter().chain(&files.separator).collect::<Vec<_>>())?;
         Ok(Box::new(Session { link, tuning: Tuning::FINAL }))
     }
 }
@@ -64,11 +59,11 @@ fn quit() -> Vec<u8> {
 impl Listening for Session {
     fn hear(&mut self, samples: &[f32], language: Language, voices: bool, prompt: &str) -> Result<Heard, Code> {
         // A helper that does not answer in time is killed by the link, and the caller opens a new session.
-        self.ask_heard(&Request::Transcribe { language, voices, prompt: prompt.to_owned(), tuning: self.tuning }, samples, HEAR_WAIT)
+        self.ask_heard(&Request::Transcribe { language, voices, prompt: prompt.to_owned(), tuning: self.tuning }, samples)
     }
 
     fn hear_now(&mut self, samples: &[f32], language: Language, prompt: &str) -> Result<String, Code> {
-        let heard = self.ask_heard(&Request::Provisional { language, prompt: prompt.to_owned() }, samples, HEAR_WAIT)?;
+        let heard = self.ask_heard(&Request::Provisional { language, prompt: prompt.to_owned() }, samples)?;
         Ok(heard.phrases.iter().map(|phrase| phrase.text.as_str()).collect::<Vec<_>>().join(" "))
     }
 
@@ -77,19 +72,39 @@ impl Listening for Session {
     }
 
     fn enroll(&mut self, samples: &[f32]) -> Result<Voice, Code> {
-        self.ask_heard(&Request::Enroll, samples, HEAR_WAIT)?.voices.into_iter().next().ok_or(FAILED)
+        self.ask_heard(&Request::Enroll, samples)?.voices.into_iter().next().ok_or(FAILED)
+    }
+
+    fn separate(&mut self, samples: &[f32]) -> Result<[Vec<f32>; 2], Code> {
+        match self.ask(&Request::Separate, samples)? {
+            Answer::Separated(tracks) if tracks[0].len() == samples.len() => Ok(tracks),
+            _ => Err(FAILED),
+        }
+    }
+
+    fn embedding(&mut self, samples: &[f32]) -> Result<Vec<f32>, Code> {
+        match self.ask(&Request::Embedding, samples)? {
+            Answer::Embedding { vector } => Ok(vector),
+            _ => Err(FAILED),
+        }
     }
 }
 
 impl Session {
-    fn ask_heard(&mut self, request: &Request, samples: &[f32], wait: Duration) -> Result<Heard, Code> {
+    fn ask_heard(&mut self, request: &Request, samples: &[f32]) -> Result<Heard, Code> {
+        match self.ask(request, samples)? {
+            Answer::Heard(heard) => Ok(heard),
+            _ => Err(FAILED),
+        }
+    }
+
+    fn ask(&mut self, request: &Request, samples: &[f32]) -> Result<Answer, Code> {
         let bytes = encode_request(request, samples).map_err(|_| FAILED)?;
         let mut frame = Vec::with_capacity(bytes.len() + 5);
         write_frame(&mut frame, REQUEST, &bytes).map_err(|_| FAILED)?;
-        match self.link.ask(frame, wait) {
-            Some(Answer::Heard(heard)) => Ok(heard),
+        match self.link.ask(frame, HEAR_WAIT) {
             Some(Answer::Failed { code }) => Err(if code == LOAD_FAILED { LOAD_FAILED } else { FAILED }),
-            _ => Err(FAILED),
+            answer => answer.ok_or(FAILED),
         }
     }
 }
@@ -105,7 +120,7 @@ const SCAN_WAIT: Duration = Duration::from_secs(30);
 
 /// Loads YuNet from its file.
 pub fn open_faces(model: &File) -> Result<Faces, Code> {
-    Ok(Faces { link: start(Some("faces"), &[model])? })
+    Ok(Faces { link: start("faces", &[model])? })
 }
 
 impl Faces {

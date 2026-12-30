@@ -72,6 +72,8 @@ mod unsupported;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use macos::voice_windows;
 #[cfg(target_os = "macos")]
 use macos as imp;
 #[cfg(target_os = "linux")]
@@ -142,8 +144,10 @@ pub fn process_exists(pid: i32) -> bool {
 /// Makes a link at `link` that points to `target`, for the tests of whatever must not follow one.
 #[cfg(test)]
 pub use imp::symlink;
-/// The speech models that this system offers. The first is what a new device uses.
-pub use imp::{SPEAKER_ENGINE, SPEECH_MODELS};
+pub use imp::SPEAKER_ENGINE;
+
+/// Track review needs the Core ML diarizer.
+pub const OVERLAP_REVIEW: bool = cfg!(target_os = "macos");
 /// The longest path `channel_path` accepts, for the tests of its callers.
 #[cfg(test)]
 pub use channel::CHANNEL_PATH_MAX;
@@ -196,7 +200,7 @@ pub use model_servers::{ModelServer, ModelServers, StartedServer, SERVER_NOT_INS
 #[allow(unused_imports)]
 pub use speakers::{Diarizing, Match, SpeakerEngine, SpeakerModels, Speakers, Turn};
 #[allow(unused_imports)]
-pub use transcriber::{Heard, Language, Listening, ModelFiles, Phrase, SpeechFiles, Transcriber, TranscriptionEngine, Tuning, Voice};
+pub use transcriber::{Heard, Language, Listening, ModelFiles, Phrase, SpeechFiles, Transcriber, TRANSCRIPTION_MODEL, Tuning, Voice};
 pub use user_session::UserSession;
 pub use verification::{UserVerification, VERIFY_DENIED, VERIFY_UNAVAILABLE};
 pub use whiteboard_host::{

@@ -490,11 +490,8 @@ fn main() {
                     system.processes.clone(),
                 ),
             };
-            let ready_to_record = {
-                let settings = tools.activity.preferences().meetings;
-                tools.meetings.models().can_record(settings.transcription_engine, settings.language())
-            };
-            tools.meetings.prepare_required(&tools.activity.preferences().meetings);
+            let ready_to_record = tools.meetings.models().can_record();
+            tools.meetings.prepare_required();
             // The audio of a recording waits there, sealed with a key in memory, until its meeting is processed.
             tools.meetings.keep_audio_in(directory.join("meeting-audio"));
             // After an update, the tools that were on return. Their clients are still open.
@@ -634,7 +631,7 @@ fn main() {
                 let watcher = app.handle().clone();
                 thread::spawn(move || loop {
                     let models = store.state();
-                    let running: Vec<_> = [&models.transcription, &models.cohere_nano, &models.voices, &models.embedding, &models.screens]
+                    let running: Vec<_> = [&models.transcription, &models.voices, &models.embedding, &models.screens]
                         .into_iter()
                         .filter(|model| matches!(model.status, meetings::model::ModelStatus::Downloading | meetings::model::ModelStatus::Paused))
                         .collect();
@@ -693,13 +690,11 @@ fn main() {
                 // can start, the bell says so; a model that a later version replaces downloads in silence.
                 let bell = app.handle().clone();
                 let store = tools.meetings.models();
-                let settings = Arc::downgrade(&controller);
                 tools.meetings.models().set_finished(Arc::new(move |_kind, ended, _remaining| {
                     let (kind, key, params, repeat) = match ended {
                         Ok(()) => {
                             inbox::end(&bell, "meetingsDownloadFailedNotice", |_| true);
-                            let Some(settings) = settings.upgrade().and_then(|tools| tools.lock().ok().map(|tools| tools.activity.preferences().meetings)) else { return };
-                            if !store.can_record(settings.transcription_engine, settings.language()) {
+                            if !store.can_record() {
                                 return;
                             }
                             (inbox::Kind::Info, READY_TO_RECORD, Default::default(), inbox::Repeat::First)

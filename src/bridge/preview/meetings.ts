@@ -3,7 +3,7 @@ import type { LiveRecording } from "../meeting-types";
 import {
   type MeetingEstimate, type MeetingOrganization, type MeetingOrganizeOp, type MeetingProposal, type MeetingReorganizeStep,
   type MeetingChange, type MeetingDocument, type MeetingFilter, type MeetingFolder, type MeetingLibrary, type MeetingModel, type MeetingBalance, type MeetingEffort,
-  type SpeechEngine, type MeetingModelKind, type MeetingPlan, type MeetingPlanFlow, type MeetingVoice, type MeetingVoices, type MeetingsModelState,
+  type MeetingModelKind, type MeetingPlan, type MeetingPlanFlow, type MeetingVoice, type MeetingVoices, type MeetingsModelState,
   type MeetingsPlans, type MeetingsSettings, type MeetingsState, type SearchAnswer, type VoiceInput, type VoiceReading,
   type MeetingEngine, type MeetingTrial,
 } from "../desktop-types";
@@ -11,14 +11,13 @@ import { organization, organize, reorganize } from "./organization";
 import { PreviewLibrary, sampleKnownVoices } from "../meeting-library-sample";
 import { previewMeetingReason, previewStatus } from "./awake";
 import { previewQuery } from "./base";
-import { previewGate } from "./gate";
+import { previewedSystem, previewGate } from "./gate";
 import { type Language, messages } from "../../i18n/messages";
 import { loadPreviewPreferences, savePreview } from "./preferences";
 import { recordNotification } from "./system";
 import type { MeetingSource } from "../meeting-types";
 import type { MeetingSpeakerTarget } from "../desktop";
 import { sampleSegments, sampleSummary, sampleVoices } from "../meeting-sample";
-import { speechModels } from "../meeting-asr";
 
 /** The sample device has not been asked for the microphone with `?first-use`, and has refused it with `?mic-denied`. */
 let previewMicrophone: MeetingsState["microphone"] = previewQuery.has("mic-denied") ? "denied" : previewQuery.has("first-use") ? "notAsked" : "allowed";
@@ -46,11 +45,13 @@ const previewModelsReady = previewQuery.get("meetings") === "models-ready";
 const previewModelsMissing = previewQuery.get("meetings") === "models-missing";
 /** What Meetings needs to record downloads by itself from the launch, as in the app. */
 const previewStart = previewModelsMissing ? Date.now() : undefined;
+const mac = previewedSystem().name === "macos";
 const previewModels: Record<MeetingModelKind, PreviewModel> = {
-  cohereNano: { name: "Cohere Transcribe 2.0 Nano", bytes: 915_603_715, seconds: previewModelsMissing ? 24 : 3, ready: previewModelsReady, moved: 0, running: undefined },
-  parakeet: { name: "Parakeet TDT 0.6B v3", bytes: 671_607_391, seconds: 3, ready: false, moved: 0, running: undefined },
-  transcription: { name: "Whisper large-v3 turbo", bytes: 1_624_555_275, seconds: previewModelsMissing ? 40 : 3, ready: !previewModelsMissing, moved: 0, running: previewStart },
-  voices: { name: "pyannote community-1 · WeSpeaker ResNet34 · Silero VAD", bytes: 55_732_265, seconds: previewModelsMissing ? 12 : 1, ready: !previewModelsMissing, moved: 0, running: previewStart },
+  transcription: { name: "TinyASR", bytes: 38_016_698, seconds: previewModelsMissing ? 24 : 2, ready: !previewModelsMissing, moved: 0, running: previewStart },
+  voices: {
+    name: mac ? "pyannote community-1 · WeSpeaker ResNet34 · Silero VAD · Conv-TasNet · Nemotron 3" : "pyannote · WeSpeaker ResNet34 · Silero VAD",
+    bytes: mac ? 177_995_409 : 66_825_643, seconds: previewModelsMissing ? 12 : 1, ready: !previewModelsMissing, moved: 0, running: previewStart,
+  },
   embedding: { name: "EmbeddingGemma 300M (Gemma 3)", bytes: 333_590_944, seconds: previewModelsMissing ? 20 : 2, ready: previewModelsReady, moved: 0, running: previewStart },
   screens: { name: "YuNet", bytes: 232_589, seconds: 1, ready: previewModelsReady, moved: 0, running: undefined },
 };
@@ -157,10 +158,6 @@ export async function reorganizeMeetings(step: MeetingReorganizeStep): Promise<M
   return reorganize(previewLibraryOpen(), step);
 }
 
-export async function setMeetingSpeechModel(_engine: SpeechEngine): Promise<void> {
-  previewGate("setMeetingSpeechModel");
-}
-
 /** `?held` plays a recording that waits while another call is recorded. */
 let previewWaiting = previewQuery.has("held");
 const previewHeld = (): LiveRecording[] => previewWaiting && previewRecording && !previewLocked
@@ -184,6 +181,12 @@ export async function joinMeetings(id: string, other: string): Promise<void> {
 export async function getMeetingsState(): Promise<MeetingsState> {
   const reason = previewMeetingReason();
   if (!previewKeyMissing && !loadPreviewPreferences().meetings.requireTouchId) previewLocked = false;
+  const models = {
+    transcription: previewModel("transcription"),
+    voices: previewModel("voices"),
+    embedding: previewModel("embedding"),
+    screens: previewModel("screens"),
+  };
   return {
     supported: reason === null, reason, detecting: previewStatus("meetings").mode !== "off",
     recording: previewRecording === undefined ? null : {
@@ -198,16 +201,7 @@ export async function getMeetingsState(): Promise<MeetingsState> {
     held: previewHeld(),
     vault: { exists: true, locked: previewLocked, recovery: previewRecovery, damaged: false, biometrics: true },
     summaryInstructions: "You are a careful minute-taker. You write the summary of a meeting from its transcript, for people who were not there.\n\nWhat to write:\n- overview: two or three sentences with what matters most: the result of the meeting, what was decided, what is still open. Leave it empty when the meeting is trivial.\n- topics: group what was said by subject, in the order of the meeting, two to six of them. In each topic give the result, the reasons, the decisions, the questions that stayed open and what is blocked.\n- tasks: what someone has to do. Name the owner and the due date only when the transcript says them, or when the owner is the person who commits to it; never guess them.\n\nHow to write:\n- Write the content, not who said it: not \"Ana said that the budget grew\", but \"The budget grew by 10%\". Never write that something \"was discussed\": write what was concluded.\n- Name a person only when it matters: who decided, who owns a task, who disagreed.\n- Never start two items in a row with the same words, and do not open most points with the same impersonal form (in Spanish, \"Se acordó\", \"Se discutió\"): state the fact itself.\n- Merge related remarks into one point, and related points into one topic: a topic with a single point belongs inside another topic. Leave out small talk and repeats.\n- Each point must make sense on its own, without the others.\n- Write in the third person, in short plain sentences.",
-    // The sample device has the transcription model, and the others only with `?meetings=models-ready`.
-    models: {
-      transcription: previewModel("transcription"),
-      cohereNano: previewModel("cohereNano"),
-      parakeet: previewModel("parakeet"),
-      voices: previewModel("voices"),
-      embedding: previewModel("embedding"),
-      screens: previewModel("screens"),
-    },
-    speechModels: ["whisper", "cohereNano"],
+    models,
     suggested: {
       format: { chatgpt: "gpt-6-luna", copilot: "gpt-5-mini" }, summary: { chatgpt: "gpt-6.2-sol", copilot: "claude-sonnet-5.6" }, slides: { chatgpt: "gpt-6.2-sol", copilot: "claude-haiku-5.5" },
       effort: { format: { chatgpt: "low", copilot: "low" }, summary: { chatgpt: "low", copilot: "medium" }, slides: { chatgpt: "low", copilot: "low" } },
@@ -258,13 +252,13 @@ export async function startMeetingRecording(source: string): Promise<void> {
   if (previewRecording) throw "meetingsBusy";
   const call = (await getMeetingSources()).find(entry => entry.key === source);
   if (sourceApp(source) && !call) throw "meetingSourceUnavailable";
-  if ([...speechModels(loadPreviewPreferences().meetings), "voices" as const].some(kind => previewModel(kind).status !== "ready")) {
+  const prefs = loadPreviewPreferences().meetings;
+  if (previewModel("transcription").status !== "ready" || previewModel("voices").status !== "ready") {
     throw "meetingsModelsMissing";
   }
   const meeting = makeMeeting(sourceApp(source));
   previewLibraryOpen().meetings.unshift(meeting);
   const interrupted = previewQuery.has("interrupted");
-  const prefs = loadPreviewPreferences().meetings;
   const names = !!call?.shares && prefs.proposeNames;
   meeting.voices = sampleVoices(previewQuery.has("names"), names);
   previewRecording = {

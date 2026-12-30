@@ -21,13 +21,14 @@ export const platforms: readonly { id: PlatformName; label: string; dials?: true
 export type Effort = "low" | "medium" | "high";
 export const efforts: Record<Effort, Message> = { low: "platformEffortLow", medium: "platformEffortMedium", high: "platformEffortHigh" };
 
-/** What is still to do, all of it on Windows today: each part, how much work it is and what it takes. The easiest goes first. */
+/** What is still to do: each part, how much work it is and what it takes. The easiest goes first. */
 export const missing = {
   handwriting: { effort: "low", name: "platformHandwritingRow", takes: "platformHandwritingTakes" },
   lid: { effort: "low", name: "platformLidRow", takes: "platformLidTakes" },
   glass: { effort: "low", name: "platformGlassRow", takes: "platformGlassTakes" },
   files: { effort: "low", name: "platformFilesRow", takes: "platformFilesTakes" },
   recording: { effort: "medium", name: "platformRecordingName", takes: "platformRecordingTakes" },
+  overlap: { effort: "medium", name: "platformOverlapRow", takes: "platformOverlapTakes" },
   callWindow: { effort: "medium", name: "platformCallWindowName", takes: "platformCallWindowTakes" },
   applications: { effort: "medium", name: "platformOfferAppsName", takes: "platformOfferAppsTakes" },
   link: { effort: "medium", name: "platformLinkName", takes: "platformLinkTakes" },
@@ -83,8 +84,9 @@ export const features: readonly Feature[] = [
   { topic: "meetings", name: "platformDetectRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "recording" },
   { topic: "meetings", name: "platformAutoRecordRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "recording" },
   { topic: "meetings", name: "platformCallsRow", macos: "yes", windows: "todo", linux: "part", needs: "meetings", note: "platformCallsNote", follows: "recording" },
-  { topic: "meetings", name: "platformTranscriptRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", pending: "speech" },
+  { topic: "meetings", name: "platformTranscriptRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", note: "platformTranscriptNote", pending: "speech" },
   { topic: "meetings", name: "platformVoicesRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "speech" },
+  { topic: "meetings", name: "platformOverlapRow", macos: "yes", windows: "todo", linux: "todo", pending: "overlap" },
   { topic: "meetings", name: "platformNamesRow", macos: "yes", windows: "todo", linux: "part", needs: "meetings", note: "platformNamesNote", pending: "callWindow" },
   { topic: "meetings", name: "platformSlidesRow", macos: "yes", windows: "todo", linux: "part", needs: "meetings", note: "platformSlidesNote", follows: "callWindow" },
   { topic: "meetings", name: "platformFloatingRow", macos: "yes", windows: "todo", linux: "yes", needs: "meetings", follows: "recording" },

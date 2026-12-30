@@ -19,6 +19,7 @@
     "test:stress": "node scripts/test-stress.mjs",
     "test:calls": "cargo test --manifest-path src-tauri/Cargo.toml calls::real_tests -- --ignored --test-threads=1",
     "test:speech": "node scripts/speech.mjs",
+    "test:voices": "node scripts/voices.mjs",
     "speech:synth": "node scripts/speech.mjs synth",
     "speech:clean": "node scripts/speech.mjs clean",
     "test:models": "cargo test --manifest-path src-tauri/Cargo.toml real_tests -- --ignored --test-threads=1",

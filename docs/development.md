@@ -16,9 +16,9 @@ This guide covers running, building, and releasing Lazy Worker. See [System desi
 
 ## Run locally
 
-Install Node.js 22.18 or a newer LTS release, Rust stable and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. On macOS, install Xcode with its command-line tools. The Swift package for speaker recognition requires Swift 6.2. Install the native build tools with `brew install cmake meson ninja`. CMake builds whisper.cpp. Meson and Ninja build the WebRTC echo canceller.
+Install Node.js 22.18 or a newer LTS release, Rust stable and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. On macOS, install Xcode with its command-line tools. The Swift package for speaker recognition requires Swift 6.2. Install the native build tools with `brew install cmake meson ninja`. Meson and Ninja build the WebRTC echo canceller.
 
-Allow time and network access for the first build. The echo canceller fetches Abseil and links it statically. On Apple silicon, [build.rs](../src-tauri/build.rs) also fetches pinned dependencies for the Meetings helpers, including sherpa-onnx, cohere-asr.c and FluidAudio (on Ubuntu, `speakrs` tells the voices apart instead). The app targets macOS 12. The build script sets `MACOSX_DEPLOYMENT_TARGET=14.2` for the Rust model helpers because Cargo reads the repository's `.cargo/config.toml` when launched from `src-tauri`.
+Allow time and network access for the first build. The echo canceller fetches Abseil and links it statically. On Apple silicon, [build.rs](../src-tauri/build.rs) also fetches pinned dependencies for the Meetings helpers, including the TinyASR library sources, sherpa-onnx and FluidAudio. Ubuntu uses TinyASR and sherpa-onnx with `speakrs` for speaker recognition. The app targets macOS 12. The build script sets `MACOSX_DEPLOYMENT_TARGET=14.2` for the Rust model helpers because Cargo reads the repository's `.cargo/config.toml` when launched from `src-tauri`.
 
 ```sh
 npm ci
@@ -63,7 +63,7 @@ The isolated Preview uses an independent app identifier, data folder, Keychain s
 npm run build:dev -- --preview
 ```
 
-Open `Lazy Worker Preview.app` directly from the target's `release/bundle/macos` directory. This command never installs, publishes or replaces an app. The preview disables updates, incoming device control and changes to the system's Remote Login, Screen Sharing and closed-lid sleep settings. To go back, quit Preview and open the installed app. Switching the speech engine in the settings of Meetings is independent of the app build.
+Open `Lazy Worker Preview.app` directly from the target's `release/bundle/macos` directory. This command never installs, publishes or replaces an app. The preview disables updates, incoming device control and changes to the system's Remote Login, Screen Sharing and closed-lid sleep settings. To go back, quit Preview and open the installed app.
 
 ### Markdown-only verification
 
@@ -85,15 +85,18 @@ A successful release or rehearsal also removes the helper builds in its dedicate
 
 ### Local model tests
 
-`npm run test:models` runs the ignored `real_tests` suites one test at a time. The default model cache is `~/.cache/lazy-worker-poc/models`. Some tests skip when files are missing. The speaker attribution comparison requires the Whisper, voice and Cohere files and the AMI fixtures.
+Run `npm run test:voices` on macOS for the [meeting speaker lab](design/meetings/voice-tests.md). The default replay covers short turns, overlapping voices, name suggestions and screen sharing without models. Listen to the same five speakers at three levels of overlap in Spanish and English with `npm run test:voices -- scenarios --audio-only`. Run `npm run test:voices -- scenarios --overlap` to exercise the full Mac review with TinyASR, Conv-TasNet and Nemotron 3, including suggestions and saved slides. Omit `--overlap` for the control without the two overlap models. Use `typical-es` or `typical-en` for individual runs, `compare` for quick speaker counts, `core` for public audio and `scan` to find more failing excerpts in the public AMI recording.
 
-For the paired speech tests, set `LW_MEETING_TEST_COHERE` to the models directory containing `speech/cohere-nano` on the same filesystem as the test folder. Set `LW_MEETING_TEST_SPEAKERS` to the `speakers` folder to use FluidAudio. The corpus tests read public recordings from `~/.cache/lazy-worker-poc/data` or `P1_DATA`. The attribution test compares the same correctly recognized words and reports missing labels separately. The known voices test needs `poc/meetings/p1-models/data.py voices` once: it checks, with real people through the codec of a call, that a voice takes the right name or none.
+`npm run test:models` runs the ignored `real_tests` suites one test at a time. It checks TinyASR on speech, changes of language and noise, measures speed and word errors, and compares speaker attribution before and after the final pass on public AMI recordings. Check the output for missing fixtures because some tests skip when files are absent.
+
+Use `LW_SPEECH_MODELS` for a model directory in the app’s layout and `LW_MEETING_TEST_SPEAKERS` for a specific `speakers` folder. The tests also look for installed models and cached voice files in `~/.cache/lazy-worker-poc/models`. Missing TinyASR files download to `~/.cache/lazy-worker-poc/voice-tests/tinyasr` and are checked against the app’s catalog. The corpus tests read public recordings from `~/.cache/lazy-worker-poc/data` or `P1_DATA`. The attribution test compares the same correctly recognized words and reports missing labels separately. The known voices test needs `poc/meetings/p1-models/data.py voices` once: it checks, with real people through the codec of a call, that a voice takes the right name or none.
 
 ```sh
-cargo test --manifest-path src-tauri/Cargo.toml cohere_real_tests -- --ignored --test-threads=1 --nocapture
+npm run test:models
+npm run test:speech -- --configs A,O,R
 ```
 
-The video replay uses an H.264 fixture, local model helpers and a temporary encrypted vault. It requires ffmpeg, the cached vision, speech and compact summary models, and `LW_MEETING_TEST_PORTRAIT` set to a public portrait such as the Matplotlib Grace Hopper sample. Run it once with `LW_MEETING_TEST_COHERE` unset for Whisper and once with it set for Nano. Set `LW_MEETING_TEST_HOUR=1` to repeat the two audio tracks for 60 minutes of meeting time. The simulated capture does not need microphone or screen access. Check the output for missing fixtures.
+The video replay uses an H.264 fixture, local model helpers and a temporary encrypted vault. It requires ffmpeg, the YuNet face detector, voice and speech models, and `LW_MEETING_TEST_PORTRAIT` set to a public portrait such as the Matplotlib Grace Hopper sample. The replay uses a sample summary unless `LW_REAL_URL` and `LW_REAL_MODEL` point to a service, in which case it sends the transcript to that service. Set `LW_MEETING_TEST_HOUR=1` to repeat the two audio tracks for 60 minutes of meeting time. The simulated capture does not need microphone or screen access. Check the output for missing fixtures.
 
 ```sh
 cargo test --manifest-path src-tauri/Cargo.toml a_shared_video_saves_only_the_slide -- --ignored --test-threads=1 --nocapture
@@ -101,7 +104,7 @@ cargo test --manifest-path src-tauri/Cargo.toml a_shared_video_saves_only_the_sl
 
 ### Assets and attribution
 
-The optional Home and meeting covers use [Zhang liven’s mountain photograph](https://unsplash.com/photos/misty-blue-mountains-rise-above-calm-water-BiLh-YznD0I). The sandboxed transcription helper links the pinned [cohere-asr.c](https://github.com/antirez/cohere-asr.c) runtime. Its MIT notice ships with the app.
+The optional Home and meeting covers use [Zhang liven’s mountain photograph](https://unsplash.com/photos/misty-blue-mountains-rise-above-calm-water-BiLh-YznD0I). The sandboxed transcription helper uses the [TinyASR Rust library](https://github.com/dkaraush/tinyasr) and [Telegram TinyASR](https://huggingface.co/TelegramMessenger/TinyASR). The [Apache 2.0 notice](../src-tauri/src/meetings/LICENSE-tinyasr.txt) covers both.
 
 ## Build for macOS
 

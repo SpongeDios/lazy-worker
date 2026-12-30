@@ -1,7 +1,6 @@
 //! "Palabras de tus reuniones": the words the person adds (names, products, terms) that a meeting says and a model
 //! hears wrong. One list, kept encrypted in the vault (`Vault::put_glossary`), used in two places only:
-//! - Whisper's initial prompt (`prompt`): the words help the model spell what it hears (whisper.cpp, `initial_prompt`,
-//!   which keeps at most half of the text context, 224 tokens, so the prompt is short).
+//! - TinyASR's context phrases (`prompt`): words to help the model spell what it hears.
 //! - The live formatting (`format_words`): the engine gets them as context and may fix a misheard term only when the
 //!   context makes it clear, and never invents one.
 //!
@@ -10,8 +9,7 @@
 /// The most words the list holds, and the longest word. A word is a short text: a name, a product, a term of two or three words.
 pub const MAX_WORDS: usize = 60;
 pub const MAX_WORD_CHARS: usize = 40;
-/// The longest prompt for Whisper, in bytes. Under `meetings_wire::MAX_PROMPT`, and about 100 tokens of the 224 that the
-/// model keeps.
+/// Keep the context list within `meetings_wire::MAX_PROMPT`.
 pub const MAX_PROMPT_BYTES: usize = 300;
 
 /// A word as it is kept: one line of text with the spaces of its ends and middle tidied. Empty when it has no text.
@@ -44,7 +42,7 @@ pub fn clean(words: &[String]) -> Result<Vec<String>, &'static str> {
     Ok(kept)
 }
 
-/// The initial prompt of Whisper: the words, joined as a list, as many as fit in `MAX_PROMPT_BYTES`. Empty when the list is
+/// The context phrases of TinyASR: the words, joined as a list, as many as fit in `MAX_PROMPT_BYTES`. Empty when the list is
 /// empty, and then the model is given no prompt at all.
 pub fn prompt(words: &[String]) -> String {
     let mut out = String::new();

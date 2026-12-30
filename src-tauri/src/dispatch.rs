@@ -552,7 +552,6 @@ async fn run(
             | Request::OrganizeMeetings { .. }
             | Request::ReorganizeMeetings { .. }
             | Request::GetMeetingOrganization
-            | Request::SetMeetingSpeechModel { .. }
             | Request::SetMeetingWindow { .. }
             | Request::OpenFloatingMenu { .. }
             | Request::UpdateFloatingMenu { .. }

@@ -6,62 +6,25 @@
 //! loaded, so open one for a whole meeting.
 
 use super::Code;
-use serde::{Deserialize, Serialize};
 use std::fs::File;
 
 pub use meetings_wire::{Heard, Language, Phrase, Tuning, Voice};
 
-/// The local model that recognizes speech in a meeting. Each system offers some of them (`SPEECH_MODELS`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TranscriptionEngine {
-    /// The most exact, for a graphics card.
-    Whisper,
-    /// Keeps up with a meeting on the processor alone.
-    Parakeet,
-    /// Light, and only through Metal.
-    CohereNano,
-}
+/// Saved on new segments. Historical transcripts retain their own identifiers.
+pub const TRANSCRIPTION_MODEL: &str = "tinyasr-en-es-it-pt";
 
-impl Default for TranscriptionEngine {
-    /// What a new device uses: the first that the system offers.
-    fn default() -> Self {
-        super::SPEECH_MODELS[0]
-    }
-}
-
-impl TranscriptionEngine {
-    /// What a line records of the model that wrote it (`Segment::model`). The webview names it for the person.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Whisper => "whisper-large-v3-turbo",
-            Self::Parakeet => "parakeet-tdt-0.6b-v3",
-            Self::CohereNano => "cohere-nano",
-        }
-    }
-}
-
-pub enum SpeechFiles {
-    Whisper(File),
-    Parakeet {
-        encoder: File,
-        decoder: File,
-        joiner: File,
-        tokens: File,
-    },
-    CohereNano {
-        weights: File,
-        tokenizer: File,
-        alignment: File,
-        /// Whisper identifies the allowed languages and reads any the Cohere model does not cover.
-        whisper: Option<File>,
-    },
+pub struct SpeechFiles {
+    pub pack: File,
+    pub vad: File,
+    pub lid: File,
 }
 
 /// The model files, already opened and checked by the caller. The adapter hands them on and never opens a file by name.
 pub struct ModelFiles {
     /// The speech model.
     pub speech: SpeechFiles,
+    /// Conv-TasNet is independent of the language model and only needed for the final pass.
+    pub separator: Option<File>,
     /// The model that finds where each voice speaks.
     pub voice_segmentation: File,
     /// The model that measures how a voice sounds.
@@ -89,4 +52,12 @@ pub trait Listening: Send {
     /// Measures the voice of the person who spoke to the microphone alone: how it sounds, as the average over the speech
     /// of `samples`, and how much speech there was (`Voice::speech_ms`). The caller drops the audio at once.
     fn enroll(&mut self, samples: &[f32]) -> Result<Voice, Code>;
+    /// Two tracks on the original clock. Their order may change between calls.
+    fn separate(&mut self, _: &[f32]) -> Result<[Vec<f32>; 2], Code> {
+        Err(super::UNSUPPORTED)
+    }
+    /// The unit vector of this entire clip (300 ms to 30 s), with no silence removed.
+    fn embedding(&mut self, _: &[f32]) -> Result<Vec<f32>, Code> {
+        Err(super::UNSUPPORTED)
+    }
 }

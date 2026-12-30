@@ -141,6 +141,8 @@ b583dad1a32f2b4fad0d0a69c9171c7622aaffbf docs/images/meetings.gif
 a7491157b6010e430875c2dfa88f506916f0705c docs/images/whiteboard.gif
 f5f279dcf8b19b6253ec7fbaf3613d3c9ece4bd2 scripts/disk-image/background.png
 9a66c29083d3ba19519fb3d9ccfd76e81d5b47d8 scripts/disk-image/background@2x.png
+fe888af887a699f75e280c721fc80ccdbf951538 scripts/voice-meeting/chaos-en.flac
+8290d185cb65fd0d42f811c125f81a37d79703fe scripts/voice-meeting/chaos-es.flac
 12099516ac315c7071b4553ad0a173b456a87380 src-tauri/icons/icon.png
 53079e94d51490daf4c66337ff58bfb14fb7bc33 src-tauri/icons/linux/128.png
 98c06b85ea7d01295225e670aee451e50664459f src-tauri/icons/linux/256.png

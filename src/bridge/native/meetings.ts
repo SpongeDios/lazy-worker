@@ -5,7 +5,7 @@ import type {
   MeetingCopy,
   MeetingOrganization, MeetingOrganizeOp, MeetingEstimate, MeetingProposal, MeetingReorganizeStep,
   MeetingChange, MeetingDocument, MeetingEngine, MeetingFilter, MeetingFolder, MeetingLibrary, MeetingModel, MeetingBalance,
-  SpeechEngine, MeetingModelKind, MeetingPlan, MeetingPlanFlow, MeetingRole, MeetingsPlans, MeetingsSettings, MeetingsState,
+  MeetingModelKind, MeetingPlan, MeetingPlanFlow, MeetingRole, MeetingsPlans, MeetingsSettings, MeetingsState,
   MeetingVoice, MeetingVoices, SearchAnswer, VoiceInput, VoiceReading, MeetingTrial,
 } from "../desktop-types";
 import { previewPicture } from "../meeting-library-sample";
@@ -69,11 +69,6 @@ export const meetingsBridge = {
   /** Takes back the last reorganization. */
   async undoReorganization(): Promise<void> {
     await reorganize({ step: "undo" });
-  },
-  /** Changes the speech model of the recording that runs (it does not change the saved setting). Audio goes on while the model loads. */
-  async setMeetingSpeechModel(engine: SpeechEngine): Promise<void> {
-    if (native) return call("setMeetingSpeechModel", { engine });
-    return preview.meetings.setMeetingSpeechModel(engine);
   },
   async previewMeetingWindow(language: Language): Promise<void> {
     if (native) return call("previewMeetingWindow");

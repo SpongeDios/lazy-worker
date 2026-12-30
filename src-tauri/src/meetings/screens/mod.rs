@@ -179,6 +179,8 @@ pub struct Screens {
     choose: AtomicBool,
     analyze_every: Mutex<Duration>,
     again_after: Mutex<Duration>,
+    #[cfg(test)]
+    replay_ms: Mutex<Option<u64>>,
 }
 
 /// A frame that waits for the model or for the face gate.
@@ -335,6 +337,8 @@ impl Screens {
             choose: AtomicBool::new(false),
             analyze_every: Mutex::new(ANALYZE_EVERY),
             again_after: Mutex::new(AGAIN_AFTER),
+            #[cfg(test)]
+            replay_ms: Mutex::default(),
         });
         let worker = this.clone();
         thread::Builder::new().name("meeting-screens".into()).spawn(move || worker.run()).ok();
@@ -629,7 +633,12 @@ impl Screens {
 
     /// The meeting clock now, for the thing that just arrived.
     fn clock(&self, meeting: &str) -> Option<u64> {
-        self.recorder.watching().filter(|watch| watch.id == meeting).map(|watch| watch.at_ms)
+        let watch = self.recorder.watching().filter(|watch| watch.id == meeting)?;
+        #[cfg(test)]
+        if let Some(ms) = *self.replay_ms.lock().unwrap() {
+            return Some(ms);
+        }
+        Some(watch.at_ms)
     }
 
     fn handle(&self, current: &mut Following, message: Message) {

@@ -1,96 +1,58 @@
-//! Tests of both local transcribers on the same public recordings and identical cuts per pair.
+//! Recognition, timing and language checks on public recordings.
 
 use super::{
     chunker::{Chunk, Chunker},
-    real_tests::{clip, models, wer},
+    real_tests::{clip, fixture, models, wer},
     tests::Folder,
 };
 
-#[path = "cohere_tests/attribution.rs"]
 mod attribution;
+
 use crate::{
-    meetings::{
-        models::{ModelStore, COHERE_ALIGNMENT, COHERE_TOKENIZER, COHERE_WEIGHTS},
-        settings::TranscriptionEngine,
-    },
+    meetings::models::ModelStore,
     platform::{fake, Language, SAMPLE_RATE},
 };
-use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::Instant,
-};
-
-pub(super) fn add_models(folder: &Path) -> Option<()> {
-    let Some(cache) = std::env::var_os("LW_MEETING_TEST_COHERE").map(PathBuf::from) else {
-        eprintln!(
-            "skipped: point LW_MEETING_TEST_COHERE at a folder with the three Cohere model files"
-        );
-        return None;
-    };
-    for item in [&COHERE_WEIGHTS, &COHERE_TOKENIZER, &COHERE_ALIGNMENT] {
-        let from = cache.join(item.file);
-        assert!(from.is_file(), "missing model {}", from.display());
-        let to = folder.join(item.file);
-        fs::create_dir_all(to.parent().unwrap()).unwrap();
-        fs::hard_link(from, to)
-            .expect("the Cohere model cache and the test folder must share a filesystem");
-    }
-    Some(())
-}
+use std::{path::PathBuf, time::Instant};
 
 #[test]
 #[ignore = "runs the real models, alone: npm run test:models"]
-fn cohere_nano_and_whisper_read_the_same_english_spanish_and_mixed_speech() {
-    let folder = Folder(crate::test_support::fresh_path("lw-models-cohere"));
+fn tinyasr_reads_english_spanish_and_mixed_speech() {
+    let folder = Folder(crate::test_support::fresh_path("lw-models-tinyasr"));
     let Some(store) = models(&folder.0) else {
         return;
     };
-    if add_models(&folder.0).is_none() {
-        return;
-    }
-    for engine in [
-        TranscriptionEngine::Whisper,
-        TranscriptionEngine::CohereNano,
+    for (code, language) in [
+        ("en", Language::En),
+        ("es", Language::Es),
+        ("mix", Language::Auto),
     ] {
-        for (code, language) in [
-            ("en", Language::En),
-            ("es", Language::Es),
-            ("mix", Language::Auto),
-        ] {
-            let (samples, reference) = clip(&format!("smoke-{code}"));
-            let (error, speed) = read(
-                &store,
-                engine,
-                language,
-                &samples,
-                &reference,
-                &chunks(&samples),
-            );
-            eprintln!(
-                "{engine:?}, {code}: WER {:.1}%, RTF {speed:.3}",
-                error * 100.0
-            );
-            assert!(
-                error < 0.2,
-                "{engine:?}, {code}: WER {:.1}%, RTF {speed:.3}",
-                error * 100.0
-            );
-        }
+        let (samples, reference) = clip(&format!("smoke-{code}"));
+        let (error, speed) = read(
+            &store,
+            language,
+            &samples,
+            &reference,
+            &chunks(&samples),
+        );
+        eprintln!(
+            "TinyASR, {code}: WER {:.1}%, RTF {speed:.3}",
+            error * 100.0
+        );
+        assert!(
+            error < 0.2,
+            "TinyASR, {code}: WER {:.1}%, RTF {speed:.3}",
+            error * 100.0
+        );
     }
 }
 
 #[test]
 #[ignore = "compares real model WER and speed on pinned AMI and VoxPopuli speech"]
-fn compare_local_transcribers_on_public_meeting_speech() {
-    let folder = Folder(crate::test_support::fresh_path("lw-models-cohere-corpus"));
+fn compare_chunking_on_public_meeting_speech() {
+    let folder = Folder(crate::test_support::fresh_path("lw-models-tinyasr-corpus"));
     let Some(store) = models(&folder.0) else {
         return;
     };
-    if add_models(&folder.0).is_none() {
-        return;
-    }
     let cache = std::env::var_os("P1_DATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -108,54 +70,24 @@ fn compare_local_transcribers_on_public_meeting_speech() {
             ("current", chunks(&samples)),
             ("pauses", pause_chunks(&samples)),
         ] {
-            for engine in [
-                TranscriptionEngine::Whisper,
-                TranscriptionEngine::CohereNano,
-            ] {
-                let (error, speed) = read(&store, engine, language, &samples, &reference, &blocks);
-                eprintln!(
-                    "{name}, {engine:?}, {cut}: WER {:.1}%, RTF {speed:.3}",
-                    error * 100.0
-                );
-            }
+            let (error, speed) = read(&store, language, &samples, &reference, &blocks);
+            eprintln!(
+                "{name}, TinyASR, {cut}: WER {:.1}%, RTF {speed:.3}",
+                error * 100.0
+            );
         }
     }
 }
 
-fn fixture(cache: &Path, name: &str) -> Vec<u8> {
-    let lock: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../poc/meetings/p1-models/data.lock")).unwrap();
-    let pin = lock["built"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["file"] == name)
-        .expect("fixture in data.lock");
-    let data = fs::read(cache.join(name)).unwrap_or_else(|error| {
-        panic!(
-            "read pinned speech fixture {name} in {}: {error}",
-            cache.display()
-        )
-    });
-    assert_eq!(Some(data.len() as u64), pin["size"].as_u64(), "{name} size");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&data)),
-        pin["sha256"].as_str().unwrap(),
-        "{name} SHA-256"
-    );
-    data
-}
-
 fn read(
     store: &ModelStore,
-    engine: TranscriptionEngine,
     language: Language,
     samples: &[f32],
     reference: &str,
     blocks: &[Chunk],
 ) -> (f64, f64) {
     let files = store
-        .open_for(engine, language)
+        .open()
         .expect("the models pass their pinned hashes");
     let mut session = crate::platform::system()
         .transcriber
@@ -182,12 +114,7 @@ fn read(
                 phrase.start_ms <= phrase.end_ms,
                 "a phrase ends before it starts"
             );
-            if engine == TranscriptionEngine::CohereNano {
-                assert!(
-                    phrase.end_ms <= clip_ms,
-                    "a Cohere phrase is outside its audio"
-                );
-            }
+            assert!(phrase.end_ms <= clip_ms, "a phrase is outside its audio");
             let said = phrase
                 .language
                 .expect("the model reports the languages the guard chose");

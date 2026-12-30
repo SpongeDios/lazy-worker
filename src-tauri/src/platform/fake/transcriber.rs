@@ -1,5 +1,5 @@
 use crate::platform::{
-    transcriber::{Heard, Language, Listening, ModelFiles, SpeechFiles, Transcriber as Intent, Tuning, Voice},
+    transcriber::{Heard, Language, Listening, ModelFiles, Transcriber as Intent, Tuning, Voice},
     Code,
 };
 use std::{sync::{Arc, Mutex}, time::Duration};
@@ -17,7 +17,7 @@ pub struct Transcriber {
     pub prompts: Arc<Mutex<Vec<String>>>,
     /// The length in samples of every audio that was asked to enroll a voice.
     pub enrolled: Arc<Mutex<Vec<usize>>>,
-    /// The speech model of every session that was opened (`whisper`, `parakeet` or `cohere`), in order.
+    /// The speech model of every session that was opened, in order.
     pub opened: Arc<Mutex<Vec<&'static str>>>,
     /// The speech model and the length in samples of every chunk, in order: which session heard what.
     pub heard_by: Arc<Mutex<Vec<(&'static str, usize)>>>,
@@ -42,13 +42,9 @@ impl Transcriber {
 }
 
 impl Intent for Transcriber {
-    fn open(&self, files: ModelFiles) -> Result<Box<dyn Listening>, Code> {
+    fn open(&self, _: ModelFiles) -> Result<Box<dyn Listening>, Code> {
         std::thread::sleep(*self.open_delay.lock().unwrap());
-        let model = match files.speech {
-            SpeechFiles::Whisper(_) => "whisper",
-            SpeechFiles::Parakeet { .. } => "parakeet",
-            SpeechFiles::CohereNano { .. } => "cohere",
-        };
+        let model = "tinyasr";
         self.opened.lock().unwrap().push(model);
         Ok(Box::new(Session {
             answer: self.answer.clone(),

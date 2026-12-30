@@ -17,7 +17,6 @@ import { floatWriting } from "./float-writing";
 import { createPeople } from "./speaker-chips";
 import { voiceNaming } from "./voice-join";
 import { indicatorOf, summaryButtonOf, type Indicator, type SummaryButton } from "./float-state";
-import { engineOf, pendingChoice, type SpeechChoice, type SpeechEngine } from "./speech-model";
 import { failureKey, formatWords } from "./summary-words";
 import { stepOfStage, type Step } from "./summary-steps";
 import {
@@ -81,9 +80,6 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
   let otherTimer: number | undefined;
   let actionError = false;
   let liveFormat = false;
-  let engines: SpeechEngine[] = [];
-  /** The speech model that the person chose and the recording has not said yet. */
-  let choosing: SpeechChoice | null = null;
   let reshaping = false;
   /** What the transcript column shows: the text, or the notes that the person writes. */
   let pane: "text" | "notes" = "text";
@@ -321,8 +317,7 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
 
   // It floats over the panel and never changes its size or place (`float-menu.ts`).
   const menuState = (): MenuState => ({
-    size: layout.size, opacity: layout.opacity, text: textSize, engines,
-    speech: choosing?.engine ?? engineOf(model.recording?.speechModel) ?? null, liveFormat, actions: !demo,
+    size: layout.size, opacity: layout.opacity, text: textSize, liveFormat, actions: !demo,
   });
   const failed = () => {
     actionError = true;
@@ -341,9 +336,6 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
       case "text":
         readingSize(action.text);
         break;
-      case "speech":
-        chooseSpeech(action.engine);
-        break;
       case "liveFormat":
         setLiveFormat(action.on);
         break;
@@ -358,16 +350,6 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
         return;
     }
     render();
-  }
-  function chooseSpeech(engine: SpeechEngine): void {
-    const recording = model.recording;
-    if (!recording || engine === (choosing?.engine ?? engineOf(recording.speechModel))) return;
-    const choice: SpeechChoice = { engine, meeting: recording.id, at: Date.now() };
-    choosing = choice;
-    bridge.setSpeechModel(engine).then(() => poll()).catch(() => {
-      if (choosing === choice) choosing = null;
-      failed();
-    });
   }
   function setLiveFormat(wants: boolean): void {
     liveFormat = wants;
@@ -393,7 +375,6 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
   root.replaceChildren(frame);
   const menuHost = mountFloatMenu(moreButton, {
     t, bridge: bridge.menu, layer: root, state: menuState, act, fail: failed, drawIcons,
-    onOpen: () => void refreshEngines(),
   });
   drawIcons();
   readingSize("medium");
@@ -433,11 +414,6 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
     if (kind === "working") return model.stage ? stageWords(model.stage, t) : t("liveStageSending");
     if (kind === "fixing") return t("liveFormatting");
     return t("liveQueued");
-  }
-
-  async function refreshEngines(): Promise<void> {
-    engines = await bridge.speechModels().catch(() => engines);
-    menuHost.refresh();
   }
 
   const nameOf = (recording: LiveRecording): string => meetingTitle({ title: recording.title ?? "", titleAuto: !recording.title, app: recording.app ?? null }, t);
@@ -727,7 +703,6 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
       ended = true;
     }
     held = now.held;
-    choosing = pendingChoice(choosing, recording, Date.now());
     model.setRecording(recording ?? (ended && model.recording ? { ...model.recording, paused: false } : null));
     render();
   }
@@ -797,7 +772,6 @@ export function mountFloating(root: HTMLElement, bridge: Bridge, language: Langu
         render();
       },
     });
-    void refreshEngines();
     render();
     follow.reset();
     setInterval(() => {

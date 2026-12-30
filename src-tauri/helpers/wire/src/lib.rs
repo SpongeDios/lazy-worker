@@ -7,7 +7,7 @@
 //! A frame is `[kind: u8][length: u32 little endian][payload]`, at most `MAX_FRAME` bytes. The length is checked
 //! before anything is allocated, so a broken peer cannot make either side take memory.
 //! - Kind `REQUEST`, to the helper: `[json length: u32][json of Request][f32 little endian samples]`.
-//! - Kind `ANSWER`, from the helper: the JSON of `Answer`.
+//! - Kind `ANSWER`, from the helper: the JSON of `Answer`, or a zero byte and two equal tracks of little-endian f32.
 //!
 //! A frame of another kind, or one that does not parse, ends the session: the stream cannot be trusted past it.
 
@@ -19,10 +19,12 @@ pub mod llm;
 pub mod speakers;
 
 pub const SAMPLE_RATE: u32 = 16_000;
-/// The longest chunk of audio a request may hold. Whisper reads 30 s windows; longer audio breaks it.
+/// The longest chunk of audio a request may hold.
 pub const MAX_CHUNK_SECONDS: usize = 30;
 pub const MAX_SAMPLES: usize = MAX_CHUNK_SECONDS * SAMPLE_RATE as usize;
-/// 30 s of `f32` is 1.9 MB. The answer of a long chunk is far smaller.
+/// The end pass uses at least 300 ms to measure a voice or separate a pair.
+const MIN_PAIR_SAMPLES: usize = SAMPLE_RATE as usize * 3 / 10;
+/// 30 s of `f32` is 1.9 MB. Both separated tracks fit in one answer.
 pub const MAX_FRAME: usize = 4 << 20;
 /// The most phrases and voices one answer may hold.
 pub const MAX_PHRASES: usize = 512;
@@ -31,8 +33,7 @@ pub const MAX_WORDS: usize = 1024;
 pub const MAX_VOICES: usize = 16;
 /// The most face scores one answer may hold.
 pub const MAX_FACES: usize = 256;
-/// The longest prompt that a request may carry (the words of the person that help Whisper, `Request::Transcribe`). Whisper
-/// keeps at most half of its text context for the prompt (224 tokens), so a long one is cut by the model anyway.
+/// Maximum bytes of glossary entries sent to TinyASR.
 pub const MAX_PROMPT: usize = 400;
 /// The size of a speaker embedding. The helper checks the model against it.
 pub const MAX_EMBEDDING: usize = 1024;
@@ -44,16 +45,12 @@ pub const PIXELS: u8 = 3;
 /// The most pixels a picture of a request may hold. Three bytes each, so it fits one frame.
 pub const MAX_IMAGE_PIXELS: usize = 1_300_000;
 
-/// The first descriptor with a model file. The files, in this order, are the Whisper model, the voice segmentation
-/// model, the voice embedding model and the voice activity model: descriptors 3, 4, 5 and 6.
+/// TinyASR pack, segmentation, speaker embedding, voice activity, TinyASR VAD and TinyLID.
 pub const FIRST_MODEL_FD: i32 = 3;
-pub const MODEL_FILES: usize = 4;
-/// Cohere mode uses descriptors 3–6 for its weights and the voices, then 7–8 for the tokenizers.
-/// With Whisper language detection, descriptor 9 holds Whisper.
-pub const COHERE_MODE: &str = "cohere-nano";
-pub const COHERE_WHISPER_MODE: &str = "cohere-nano-with-whisper";
-/// Parakeet mode uses descriptors 3–6 for its encoder and the voices, then 7–9 for its decoder, joiner and tokens.
-pub const PARAKEET_MODE: &str = "parakeet";
+pub const MODEL_FILES: usize = 6;
+pub const TINY_MODE: &str = "tinyasr";
+/// The final pass appends Conv-TasNet after the six speech and voice models.
+pub const SEPARATOR_MODE: &str = "tinyasr-with-separator";
 
 /// The languages that a meeting may be in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +66,14 @@ pub enum Language {
 }
 
 impl Language {
+    /// Every requested language must exist in the TinyASR pack, including both sides of a pair.
+    pub fn tiny_supported(self) -> bool {
+        match self {
+            Self::Auto | Self::Es | Self::En => true,
+            Self::Pair(a, b) => [a, b].iter().all(|code| matches!(code, b"es" | b"en" | b"it" | b"pt")),
+        }
+    }
+
     /// The codes of the allowed languages.
     pub fn allowed(self) -> Vec<String> {
         let codes = match self {
@@ -93,45 +98,30 @@ pub enum Request {
     /// Writes down one chunk of 16 kHz mono audio (the samples follow the JSON). With `voices`, the helper also
     /// separates the speakers of the chunk.
     Transcribe { language: Language, voices: bool, #[serde(default)] prompt: String, #[serde(default)] tuning: Tuning },
-    /// A quick, provisional reading of the audio of a phrase that is still being said (a sliding window, the idea of
-    /// whisper.cpp's `stream` example). The answer is `Heard` with the words and no voices. It never changes the language
-    /// of the meeting, and the app never stores it.
+    /// A greedy reading of the open chunk. It never changes the language of the meeting.
     Provisional { language: Language, #[serde(default)] prompt: String },
     /// Measures the voice of the person from audio of their microphone alone (the audio follows the JSON): the answer is
     /// `Heard` with no phrases and one voice, whose embedding is the average over its speech and whose `speech_ms` is how
     /// much speech it holds. The app asks for a retry when that is too little.
     Enroll,
+    /// Two tracks of the same length as the mixture. Neither has a speaker assigned yet.
+    Separate,
+    /// A single WeSpeaker measurement of the entire clip, without a speech gate.
+    Embedding,
     /// The helper ends.
     Quit,
 }
 
-/// How Whisper decodes a chunk that is written down (`Request::Transcribe`; a provisional reading is always greedy with one
-/// decoder). Every value keeps the temperature fallback of the reference (`whisper/transcribe.py`, whisper.cpp
-/// `whisper-cli`): 0.0 then +0.2 up to 1.0 while the compression (whisper.cpp: entropy) passes 2.4 or the average log
-/// probability is under -1.0.
+/// TinyASR beam width for completed chunks. Zero or one selects greedy decoding.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tuning {
-    /// Beam search of this width. 0 or 1 is greedy decoding, with the five samples of the reference (`best_of` 5) when the
-    /// fallback raises the temperature.
     pub beam: u8,
 }
 
 impl Tuning {
-    /// What the final text of a meeting uses: beam search of 5, the default of OpenAI's CLI, whisper.cpp's `whisper-cli`,
-    /// faster-whisper and WhisperX (Whisper paper, section 4.5: it loops less than greedy decoding).
-    pub const FINAL: Self = Self { beam: 5 };
-}
-
-/// The no-speech rule of the reference: a segment is silence only when the model says so (`no_speech_prob` over 0.6)
-/// AND it is not confident of its words (average log probability under -1.0). OpenAI `transcribe.py` and whisper.cpp
-/// (`is_no_speech`) apply both together; the Whisper paper (section 4.5) says the no-speech probability alone is not
-/// enough, and on its own it drops short, quiet replies ("sí", a name) that the model read with confidence.
-pub const NO_SPEECH_THRESHOLD: f32 = 0.6;
-pub const LOGPROB_THRESHOLD: f32 = -1.0;
-
-pub fn no_speech(no_speech_prob: f32, avg_logprob: f32) -> bool {
-    no_speech_prob > NO_SPEECH_THRESHOLD && avg_logprob < LOGPROB_THRESHOLD
+    /// TinyASR's default full-context beam.
+    pub const FINAL: Self = Self { beam: 4 };
 }
 
 /// One thing that was said, with times counted from the start of the chunk.
@@ -263,6 +253,10 @@ pub enum Answer {
     /// The models are loaded. `sandboxed` says that the helper tried to open a network socket and the system refused.
     Ready { sandboxed: bool },
     Heard(Heard),
+    /// Only the binary encoding can carry a full pair inside the frame limit.
+    #[serde(skip)]
+    Separated([Vec<f32>; 2]),
+    Embedding { vector: Vec<f32> },
     /// Each face found in a picture (`PIXELS` frame). Nothing of the picture leaves the helper.
     Faces { faces: Vec<Face> },
     /// A request failed. `code` is a message key of the webview.
@@ -305,6 +299,7 @@ pub fn encode_request(request: &Request, samples: &[f32]) -> io::Result<Vec<u8>>
     if samples.len() > MAX_SAMPLES {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "chunk too long"));
     }
+    check_pair_request(request, samples)?;
     let json = serde_json::to_vec(request).map_err(|_| bad("request"))?;
     let mut bytes = Vec::with_capacity(4 + json.len() + samples.len() * 4);
     bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
@@ -324,12 +319,16 @@ fn split_request<T: serde::de::DeserializeOwned>(payload: &[u8]) -> io::Result<(
     if !audio.len().is_multiple_of(4) || audio.len() / 4 > MAX_SAMPLES {
         return Err(bad("audio"));
     }
-    let samples = audio.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-    Ok((request, samples))
+    Ok((request, read_samples(audio)))
+}
+
+fn read_samples(audio: &[u8]) -> Vec<f32> {
+    audio.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
 }
 
 pub fn decode_request(payload: &[u8]) -> io::Result<(Request, Vec<f32>)> {
     let (request, samples) = split_request(payload)?;
+    check_pair_request(&request, &samples)?;
     let prompt = match &request {
         Request::Transcribe { prompt, .. } | Request::Provisional { prompt, .. } => prompt.len(),
         _ => 0,
@@ -340,13 +339,37 @@ pub fn decode_request(payload: &[u8]) -> io::Result<(Request, Vec<f32>)> {
     Ok((request, samples))
 }
 
+fn check_pair_request(request: &Request, samples: &[f32]) -> io::Result<()> {
+    if matches!(request, Request::Separate | Request::Embedding) && (samples.len() < MIN_PAIR_SAMPLES || samples.iter().any(|x| !x.is_finite())) {
+        return Err(bad("pair audio"));
+    }
+    Ok(())
+}
+
 pub fn write_answer(writer: &mut impl Write, answer: &Answer) -> io::Result<()> {
+    check_answer(answer)?;
+    if let Answer::Separated(tracks) = answer {
+        let mut bytes = Vec::with_capacity(1 + tracks[0].len() * 8);
+        bytes.push(0);
+        for sample in tracks.iter().flatten() {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        return write_frame(writer, ANSWER, &bytes);
+    }
     write_frame(writer, ANSWER, &serde_json::to_vec(answer).map_err(|_| bad("answer"))?)
 }
 
 /// Parses an answer frame and checks its limits.
 pub fn read_answer(payload: &[u8]) -> io::Result<Answer> {
-    let answer: Answer = serde_json::from_slice(payload).map_err(|_| bad("answer"))?;
+    let answer = if let Some(audio) = payload.strip_prefix(&[0]) {
+        if !audio.len().is_multiple_of(8) || !(MIN_PAIR_SAMPLES..=MAX_SAMPLES).contains(&(audio.len() / 8)) {
+            return Err(bad("pair length"));
+        }
+        let (a, b) = audio.split_at(audio.len() / 2);
+        Answer::Separated([a, b].map(read_samples))
+    } else {
+        serde_json::from_slice(payload).map_err(|_| bad("answer"))?
+    };
     check_answer(&answer)?;
     Ok(answer)
 }
@@ -382,6 +405,16 @@ fn pixels_fit(width: u32, height: u32, bytes: usize) -> bool {
 
 /// Checks the limits of an answer that came from the helper, so the app never keeps more than it expects.
 pub fn check_answer(answer: &Answer) -> io::Result<()> {
+    if let Answer::Separated([a, b]) = answer {
+        if !(MIN_PAIR_SAMPLES..=MAX_SAMPLES).contains(&a.len()) || a.len() != b.len() || a.iter().chain(b).any(|x| !x.is_finite()) {
+            return Err(bad("pair"));
+        }
+    }
+    if let Answer::Embedding { vector } = answer {
+        if vector.len() != 256 || !(0.999..=1.001).contains(&vector.iter().map(|x| x * x).sum::<f32>()) {
+            return Err(bad("embedding"));
+        }
+    }
     if let Answer::Faces { faces } = answer {
         if faces.len() > MAX_FACES || faces.iter().any(|face| !face.score.is_finite() || face.place.iter().any(|side| !side.is_finite())) {
             return Err(bad("answer"));
@@ -402,6 +435,16 @@ pub fn check_answer(answer: &Answer) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiny_requires_the_entire_language_set() {
+        assert!(Language::Auto.tiny_supported());
+        for code in [*b"es", *b"en", *b"it", *b"pt"] {
+            assert!(Language::Pair(code, *b"it").tiny_supported());
+            assert!(!Language::Pair(code, *b"fr").tiny_supported());
+            assert!(!Language::Pair([0xff; 2], code).tiny_supported());
+        }
+    }
 
     fn said(text: &str, words: &[(&str, u64, u64)]) -> Phrase {
         let words: Vec<Word> = words.iter().map(|(text, start_ms, end_ms)| Word { text: (*text).into(), start_ms: *start_ms, end_ms: *end_ms }).collect();
@@ -504,5 +547,35 @@ mod tests {
         assert!(check_answer(&heard(vec![voice(192)])).is_ok());
         assert!(check_answer(&heard(vec![voice(MAX_EMBEDDING + 1)])).is_err());
         assert!(check_answer(&heard((0..=MAX_VOICES as u32).map(|_| voice(1)).collect())).is_err());
+    }
+
+    #[test]
+    fn a_full_pair_fits_one_frame_and_a_cut_or_invalid_track_is_refused() {
+        let mut frame = Vec::new();
+        let answer = Answer::Separated([vec![0.1; MAX_SAMPLES], vec![-0.2; MAX_SAMPLES]]);
+        write_answer(&mut frame, &answer).unwrap();
+        let (kind, mut payload) = read_frame(&mut frame.as_slice()).unwrap().unwrap();
+        assert_eq!(kind, ANSWER);
+        assert_eq!(read_answer(&payload).unwrap(), answer);
+        assert!(read_answer(&payload[..payload.len() - 4]).is_err());
+        payload[1..5].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(read_answer(&payload).is_err());
+        assert!(write_answer(&mut Vec::new(), &Answer::Separated([vec![0.0; MIN_PAIR_SAMPLES], vec![]])).is_err());
+    }
+
+    #[test]
+    fn pair_requests_need_a_whole_clip_and_the_embedding_is_a_unit_vector() {
+        for request in [Request::Separate, Request::Embedding] {
+            let mut bytes = encode_request(&request, &vec![0.1; MIN_PAIR_SAMPLES]).unwrap();
+            assert_eq!(decode_request(&bytes).unwrap().0, request);
+            bytes.extend_from_slice(&f32::INFINITY.to_le_bytes());
+            assert!(decode_request(&bytes).is_err());
+            assert!(encode_request(&request, &vec![0.1; MIN_PAIR_SAMPLES - 1]).is_err());
+        }
+        let embedding = |vector| Answer::Embedding { vector };
+        assert!(check_answer(&embedding(vec![1.0 / 16.0; 256])).is_ok());
+        assert!(check_answer(&embedding(vec![1.0])).is_err());
+        assert!(check_answer(&embedding(vec![0.0; 256])).is_err());
+        assert!(check_answer(&embedding(vec![f32::NAN; 256])).is_err());
     }
 }

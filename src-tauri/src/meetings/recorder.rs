@@ -200,7 +200,7 @@ pub struct Prompt {
 
 /// Gives the sink of a recording. Stage S3 sets the one that its transcriber reads. It gets the id of the meeting.
 pub type Consumer = Arc<dyn Fn(&str, Arc<Losses>) -> Result<Sink, Code> + Send + Sync>;
-type Preflight = Arc<dyn Fn(&Settings) -> Result<(), Code> + Send + Sync>;
+type Preflight = Arc<dyn Fn() -> Result<(), Code> + Send + Sync>;
 
 /// One owner even if a detector, a manual start and voice enrollment race.
 #[derive(Default, Clone)]
@@ -310,7 +310,6 @@ impl Active {
             suggested_title: None,
             title: None,
             title_suggested: false,
-            speech_model: None,
         }
     }
 }
@@ -380,7 +379,7 @@ impl Recorder {
             // Until the transcriber exists, the frames of a recording go nowhere.
             consumer: Mutex::new(Arc::new(|_, _| Ok(sync_channel(capture::QUEUE).0))),
             microphone: Microphone::default(),
-            preflight: Mutex::new(Arc::new(|_| Ok(()))),
+            preflight: Mutex::new(Arc::new(|| Ok(()))),
             host: Mutex::new(Arc::new(Quiet)),
             settings: Mutex::new(Arc::new(settings_default)),
             shared: Mutex::default(),
@@ -622,7 +621,7 @@ impl Recorder {
         let microphone = self.microphone.acquire()?;
         let settings = self.settings();
         let check = self.preflight.lock().unwrap().clone();
-        check(&settings)?;
+        check()?;
         let allowed = match self.audio.microphone_access() {
             crate::platform::MicrophoneAccess::NotAsked => self.audio.request_microphone(),
             crate::platform::MicrophoneAccess::Allowed => true,

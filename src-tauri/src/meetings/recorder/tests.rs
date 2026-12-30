@@ -511,11 +511,11 @@ fn microphone_only_stays_local_on_resume_and_never_watches_windows() {
 #[test]
 fn missing_models_denied_permission_or_voice_enrollment_do_not_leave_phantom_meetings() {
     let f = fixture(fake::MeetingAudio::default(), Settings::default());
-    f.recorder.set_preflight(Arc::new(|_| Err("meetingsModelsMissing")));
+    f.recorder.set_preflight(Arc::new(|| Err("meetingsModelsMissing")));
     assert_eq!(f.recorder.start_manual("microphone").unwrap_err(), "meetingsModelsMissing");
     let id = f.recorder.create_notes().unwrap();
     assert!(f.vault.read(&id).unwrap().segments.is_empty());
-    f.recorder.set_preflight(Arc::new(|_| Ok(())));
+    f.recorder.set_preflight(Arc::new(|| Ok(())));
     let guard = f.recorder.microphone.acquire().unwrap();
     assert_eq!(f.recorder.start_manual("everything").unwrap_err(), BUSY);
     drop(guard);

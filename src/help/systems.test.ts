@@ -70,3 +70,10 @@ test("each system has the articles that are only its own", () => {
   for (const name of ["macos", "windows", "linux"] as const) for (const kept of ["platforms", "permissions", "terminal", "control-windows"]) assert.ok(ids(name).includes(kept), `${name} ${kept}`);
   assert.ok(!ids("linux").includes("permissions-macos"));
 });
+
+test("only Mac Help describes the automatic review of overlapping voices", () => {
+  for (const name of ["macos", "windows", "linux"] as const) {
+    const speakers = articlesFor(previewSystem(name)).find(article => article.id === "speakers");
+    assert.equal(speakers?.steps.some(step => step.title === "helpSpeakersStep4") ?? false, name === "macos");
+  }
+});

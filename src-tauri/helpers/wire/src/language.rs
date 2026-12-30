@@ -1,9 +1,8 @@
 //! Which language a chunk is written in. A meeting has a set of allowed languages. For each chunk the model's language
 //! detection gives one probability per language; the guard takes the best one inside the set, never one outside it, and
-//! keeps the language it has until another one wins clearly. Whisper forced into the wrong language translates, and
-//! left free it wanders (a phrase in Russian), so the language is always one of the set, chosen here.
+//! keeps the language it has until another one wins clearly.
 
-/// A language code of Whisper (`es`, `en`), two ASCII letters.
+/// A language code (`es`, `en`), two ASCII letters.
 pub type Code = [u8; 2];
 
 /// The best language must hold at least this share of the probability inside the set to count as a clear win.

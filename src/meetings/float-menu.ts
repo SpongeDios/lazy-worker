@@ -11,19 +11,17 @@ import { setHidden } from "../ui/motion";
 import { fillSegments, segmentsGroup, switchControl, type SegmentChoice } from "../ui/ui";
 import type { Message } from "../i18n/messages";
 import type { FloatingSize } from "./meeting-live";
-import { SPEECH_MODELS, speechModelName, type SpeechEngine } from "./speech-model";
 
 export type TextSize = "small" | "medium" | "large";
 
-/** What the menu shows. `engines` are the speech models on this device; `actions` shows Open and Hide (not in a demo). */
-export type MenuState = { size: FloatingSize; opacity: number; text: TextSize; engines: SpeechEngine[]; speech: SpeechEngine | null; liveFormat: boolean; actions: boolean };
+/** What the menu shows. `actions` shows Open and Hide (not in a demo). */
+export type MenuState = { size: FloatingSize; opacity: number; text: TextSize; liveFormat: boolean; actions: boolean };
 
 /** A choice in the menu, which the panel carries out. */
 export type MenuAction =
   | { kind: "size"; size: FloatingSize }
   | { kind: "opacity"; opacity: number }
   | { kind: "text"; text: TextSize }
-  | { kind: "speech"; engine: SpeechEngine }
   | { kind: "liveFormat"; on: boolean }
   | { kind: "open" }
   | { kind: "hide" };
@@ -55,7 +53,7 @@ export type FloatMenu = { root: HTMLElement; draw(state: MenuState): void };
 
 /** Builds the rows of the menu. `act` gets each choice; the menu shows it at once and `draw` confirms it. */
 export function floatMenu(t: (key: Message) => string, act: (action: MenuAction) => void): FloatMenu {
-  let state: MenuState = { size: "compact", opacity: 100, text: "medium", engines: [], speech: null, liveFormat: false, actions: false };
+  let state: MenuState = { size: "compact", opacity: 100, text: "medium", liveFormat: false, actions: false };
   const choose = (action: MenuAction, next: Partial<MenuState>) => {
     draw({ ...state, ...next });
     act(action);
@@ -89,13 +87,6 @@ export function floatMenu(t: (key: Message) => string, act: (action: MenuAction)
     if (text && text !== state.text) choose({ kind: "text", text }, { text });
   });
 
-  const speechGroup = segmentsGroup({ name: "speech", label: t("liveSpeechModel"), class: "float-menu-segments" });
-  speechGroup.addEventListener("click", event => {
-    const engine = (event.target as Element).closest<HTMLElement>("[data-speech]")?.dataset.speech as SpeechEngine | undefined;
-    if (engine && engine !== state.speech) choose({ kind: "speech", engine }, { speech: engine });
-  });
-  const speechRow = h("div", { class: "float-menu-row", "data-row": "speech" }, head("audio-lines", "liveSpeechModel"), speechGroup);
-
   // Live correction: the words and the note share one column, so the note always starts where the words do, and the
   // cost stands out from the rest of the note.
   const hint = h("p", { class: "float-menu-hint", id: "float-menu-correction-hint" },
@@ -116,7 +107,6 @@ export function floatMenu(t: (key: Message) => string, act: (action: MenuAction)
     h("div", { class: "float-menu-row" }, head("app-window", "floatSize"), sizeGroup),
     h("div", { class: "float-menu-row" }, head("sun-medium", "floatTransparency", amount), slider),
     h("div", { class: "float-menu-row float-menu-inline" }, head("a-large-small", "floatTextSize"), textGroup),
-    speechRow,
     correctionRow,
     foot);
 
@@ -131,15 +121,6 @@ export function floatMenu(t: (key: Message) => string, act: (action: MenuAction)
     amount.value = `${state.opacity} %`;
     slider.setAttribute("aria-valuetext", amount.value);
     press(textGroup, "text", state.text);
-    // Only models that are on this device, and only when there is something to choose between.
-    const shown = state.engines.length > 1;
-    setHidden(speechRow, !shown);
-    const key = state.engines.join();
-    if (shown && speechGroup.dataset.engines !== key) {
-      speechGroup.dataset.engines = key;
-      fillSegments(speechGroup, { name: "speech" }, state.engines.map((engine): SegmentChoice => ({ value: engine, label: speechModelName(SPEECH_MODELS[engine]) })));
-    }
-    press(speechGroup, "speech", state.speech);
     correction.input.checked = state.liveFormat;
     setHidden(foot, !state.actions);
   }
@@ -166,7 +147,6 @@ export function mountFloatMenu(trigger: HTMLElement, options: {
   layer: HTMLElement;
   state(): MenuState;
   act(action: MenuAction): void;
-  onOpen(): void;
   fail(): void;
   drawIcons(): void;
 }): MenuHost {
@@ -209,7 +189,6 @@ export function mountFloatMenu(trigger: HTMLElement, options: {
       return;
     }
     settle(true);
-    options.onOpen();
     const box = trigger.getBoundingClientRect();
     const state = options.state();
     sent = JSON.stringify(state);
@@ -248,7 +227,6 @@ function pageMenu(trigger: HTMLElement, options: Parameters<typeof mountFloatMen
   };
   const popover = mountPopover(trigger, menu.root, {
     onOpen() {
-      options.onOpen();
       menu.draw(options.state());
       queueMicrotask(place);
     },

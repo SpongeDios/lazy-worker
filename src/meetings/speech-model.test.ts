@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CHOICE_WAIT_MS, engineOf, modelChanges, pendingChoice, speechModelName, type SpeechChoice } from "./speech-model";
+import { modelChanges, speechModelName } from "./speech-model";
 
 test("a model is named for the person, and an unknown one by its id", () => {
+  assert.equal(speechModelName("tinyasr-en-es-it-pt"), "TinyASR");
   assert.equal(speechModelName("whisper-large-v3-turbo"), "Large v3 Turbo");
+  assert.equal(speechModelName("parakeet-tdt-0.6b-v3"), "Parakeet v3");
   assert.equal(speechModelName("cohere-nano"), "Cohere Nano");
   assert.equal(speechModelName("future-model"), "future-model");
-  assert.equal(engineOf("cohere-nano"), "cohereNano");
-  assert.equal(engineOf(null), undefined);
 });
 
 test("only the line where the model changes is marked, and a line with no model never is", () => {
@@ -19,13 +19,7 @@ test("only the line where the model changes is marked, and a line with no model 
   assert.deepEqual([...modelChanges([{ id: 1 }, { id: 2 }])], []);
 });
 
-test("a chosen model waits for the recording to name it, and never longer than the wait or the recording", () => {
-  const choice: SpeechChoice = { engine: "cohereNano", meeting: "m1", at: 1000 };
-  const running = { id: "m1", speechModel: "whisper-large-v3-turbo" };
-  assert.equal(pendingChoice(choice, running, 2000), choice);
-  assert.equal(pendingChoice(choice, { id: "m1", speechModel: "cohere-nano" }, 2000), null);
-  assert.equal(pendingChoice(choice, running, 1000 + CHOICE_WAIT_MS), null);
-  assert.equal(pendingChoice(choice, null, 2000), null);
-  assert.equal(pendingChoice(choice, { ...running, id: "m2" }, 2000), null);
-  assert.equal(pendingChoice(null, running, 2000), null);
+test("a transcript continued with TinyASR keeps the original model boundary", () => {
+  const lines = [{ id: 1, model: "cohere-nano" }, { id: 2, model: "tinyasr-en-es-it-pt" }, { id: 3, model: "tinyasr-en-es-it-pt" }];
+  assert.deepEqual([...modelChanges(lines)], [2]);
 });

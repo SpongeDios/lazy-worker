@@ -96,7 +96,6 @@ pub(super) async fn run(
         | Request::SetMeetingAutoOrganize { .. }
         | Request::OrganizeMeetings { .. }
         | Request::GetMeetingOrganization
-        | Request::SetMeetingSpeechModel { .. }
         | Request::CancelMeetingPlanSignIn
         | Request::SignOutMeetingPlan { .. }
         | Request::UpdateMeetingSummary { .. }

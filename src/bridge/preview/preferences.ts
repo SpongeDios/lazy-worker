@@ -3,6 +3,7 @@ import {
   type CaffeinateSettings, type ClientRoute, type LauncherShortcut, type MirrorAutoClose, type NotificationSettings, type Preferences, type ProxyApp, type ProxySettings, type RunFor,
   type Theme, type UpdateChannel, builtInClient, builtInClients, defaultLauncherShortcut, defaultWhiteboardShortcut, defaults, noClientModels,
 } from "../desktop-types";
+import { migrateLanguages } from "../meeting-asr";
 import { type Viewer } from "../remote";
 import { type ToolId } from "../tools";
 import { previewQuery, previewVersion } from "./base";
@@ -27,6 +28,8 @@ export function loadPreviewPreferences(): Preferences {
     : provider && !route ? { kind: "provider", server: provider } : { kind: "plan" };
   // The address list and the typed server address of before are gone.
   const { allowed: _allowed, server: _server, ...savedProxy } = (saved.proxy ?? {}) as Partial<ProxySettings> & { allowed?: unknown; server?: unknown };
+  const { transcriptionEngine: _oldEngine, ...meetings } = { ...defaults.meetings, ...saved.meetings } as Preferences["meetings"] & { transcriptionEngine?: unknown };
+  migrateLanguages(meetings);
   // A preview saved before Run for moves its duration and schedule as the native migration does.
   const { duration, ...current } = saved;
   const oldSeconds = { minutes15: 900, minutes30: 1800, hour: 3600, untilStopped: 900 };
@@ -43,7 +46,7 @@ export function loadPreviewPreferences(): Preferences {
     notifications: { ...defaults.notifications, ...saved.notifications },
     launcherShortcut: { ...defaultLauncherShortcut, ...saved.launcherShortcut },
     whiteboardShortcut: { ...defaultWhiteboardShortcut, ...saved.whiteboardShortcut },
-    meetings: { ...defaults.meetings, ...saved.meetings },
+    meetings,
     proxy: {
       ...defaults.proxy,
       ...savedProxy,

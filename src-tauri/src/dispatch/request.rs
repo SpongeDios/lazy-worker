@@ -493,9 +493,6 @@ pub enum Request {
     GetMeetingOrganization,
     /// The steps of "Reorganizar": estimate, propose, approve, take back.
     ReorganizeMeetings { step: meetings::organize::reorganize::Step },
-    /// Changes the speech model of the recording that runs, when both are on this device. Audio goes on being captured while
-    /// the other model loads. It does not change the saved setting. The settings and the floating panel use it.
-    SetMeetingSpeechModel { engine: meetings::settings::TranscriptionEngine },
     /// Checks that the engine of a job answers before a meeting needs it.
     TestMeetingEngine { role: meetings::settings::Role },
     /// The models that a plan (`plan`) or a provider server (`server`) lists for the account, with the efforts each takes.

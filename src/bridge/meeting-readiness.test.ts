@@ -9,12 +9,11 @@ const model = (status: MeetingsModelState["status"], bytes = 1000, done = status
   bytes,
   done,
   error: null,
-  variant: null,
+  name: "Sample", disk: done,
 });
 
 const allModels = (overrides: Partial<MeetingsState["models"]> = {}): MeetingsState["models"] => ({
   transcription: model("ready", 500),
-  cohereNano: model("missing", 800),
   voices: model("ready", 200),
   screens: model("missing", 3000),
   embedding: model("ready", 300),
@@ -23,7 +22,6 @@ const allModels = (overrides: Partial<MeetingsState["models"]> = {}): MeetingsSt
 
 const settings = (overrides: Partial<MeetingsSettings> = {}): MeetingsSettings => ({
   autoRecord: "ask",
-  transcriptionEngine: "whisper",
   spokenLanguage: "auto",
   summaryLanguage: "es",
   liveSummarySeconds: 180,
@@ -37,7 +35,7 @@ const settings = (overrides: Partial<MeetingsSettings> = {}): MeetingsSettings =
   ...overrides,
 });
 
-test("needs follows the speech engine and the sharedScreens toggle, and never a summary model", () => {
+test("needs includes only TinyASR for speech and follows the sharedScreens toggle, and never a summary model", () => {
   assert.deepEqual(needs(settings(), undefined), []);
 
   const base = needs(settings(), allModels());
@@ -47,13 +45,8 @@ test("needs follows the speech engine and the sharedScreens toggle, and never a 
     ["embedding", false],
   ]);
 
-  // Cohere Nano in auto mode requires both cohereNano and Whisper (transcription) as essential.
-  const cohereAuto = needs(
-    settings({ transcriptionEngine: "cohereNano", spokenLanguage: "auto", sharedScreens: true }),
-    allModels(),
-  );
-  assert.deepEqual(cohereAuto.map(n => [n.kind, n.essential]), [
-    ["cohereNano", true],
+  const pair = needs(settings({ spokenLanguage: "pair", sharedScreens: true }), allModels());
+  assert.deepEqual(pair.map(n => [n.kind, n.essential]), [
     ["transcription", true],
     ["voices", true],
     ["screens", false],
@@ -70,6 +63,7 @@ test("canRecord depends only on essential speech and voice models", () => {
 
   const missingVoices = needs(settings(), allModels({ voices: model("downloading", 200, 100) }));
   assert.equal(canRecord(missingVoices), false);
+  assert.equal(canRecord(needs(settings(), allModels({ transcription: model("paused") }))), false);
 });
 
 test("progressOf computes remaining bytes, moving/paused states, and completion share", () => {

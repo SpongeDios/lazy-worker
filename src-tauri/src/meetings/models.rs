@@ -1,9 +1,7 @@
 //! The models that transcription needs, downloaded on demand by the app (never by the helper) from the official
 //! repositories, pinned by address and SHA-256, into the app's config folder. They are public files, not meeting data.
 //!
-//! - Speech: Whisper large-v3-turbo (ggml), from `ggerganov/whisper.cpp` at a pinned commit (`poc/meetings/p1-models`).
-//!   Cohere Transcribe 2.0 Nano is an optional local model from Cohere Labs. Parakeet TDT 0.6B v3 keeps up with a meeting on
-//!   the processor alone, so Linux starts with it.
+//! - Speech: Telegram TinyASR, its voice activity detector and language detector.
 //! - Search: EmbeddingGemma 300M (Q8_0), from `ggml-org/embeddinggemma-300M-GGUF` at a pinned commit. It comes when the
 //!   person turns on search by meaning.
 //! - Voices: the pyannote segmentation model and the WeSpeaker ResNet34 embedding model, from the official
@@ -19,10 +17,10 @@
 //! A download writes `<file>.part`, checks size and hash, then renames, so a half file never counts. A download that is
 //! cut (a stall, a lost connection) leaves its `.part`, and the next try asks the host for the rest with `Range`; the
 //! hash of the whole file decides at the end. Before a recording the app checks each file once more through the
-//! descriptor that it hands to the helper (`open_for`), and a file that does not match is deleted.
+//! descriptor that it hands to the helper (`open`), and a file that does not match is deleted.
 
-use super::{model::{ModelKind, ModelState, ModelStatus, Models}, settings::TranscriptionEngine};
-use crate::platform::{meeting_screen::ScreenModels, Code, Language, ModelFiles, SpeakerEngine, SpeakerModels, SpeechFiles};
+use super::model::{ModelKind, ModelState, ModelStatus, Models};
+use crate::platform::{meeting_screen::ScreenModels, Code, ModelFiles, SpeakerEngine, SpeakerModels, SpeechFiles};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -95,64 +93,38 @@ pub struct Archive {
     pub member: &'static str,
 }
 
+const RETIRED_SPEECH: &[&str] = &[
+    "speech/ggml-large-v3-turbo.bin",
+    "speech/cohere-nano/model.safetensors",
+    "speech/cohere-nano/tokenizer.json",
+    "speech/cohere-nano/alignment_tokenizer/tokenizer.json",
+    "speech/parakeet/encoder.int8.onnx",
+    "speech/parakeet/decoder.int8.onnx",
+    "speech/parakeet/joiner.int8.onnx",
+    "speech/parakeet/tokens.txt",
+];
+
 pub const SPEECH: Item = Item {
-    file: "speech/ggml-large-v3-turbo.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
-    sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
-    size: 1_624_555_275,
+    file: "speech/tinyasr/en-es-it-pt.tzf.gz",
+    url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/en-es-it-pt.tzf.gz",
+    sha256: "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+    size: 32_201_841,
     archive: None,
 };
 
-// Cohere Labs' Apache-2.0 Nano checkpoint, pinned to the revision used by cohere-asr.c.
-pub const COHERE_WEIGHTS: Item = Item {
-    file: "speech/cohere-nano/model.safetensors",
-    url: "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/model.safetensors",
-    sha256: "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14",
-    size: 912_147_414,
-    archive: None,
-};
-pub const COHERE_TOKENIZER: Item = Item {
-    file: "speech/cohere-nano/tokenizer.json",
-    url: "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/tokenizer.json",
-    sha256: "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
-    size: 1_816_684,
-    archive: None,
-};
-pub const COHERE_ALIGNMENT: Item = Item {
-    file: "speech/cohere-nano/alignment_tokenizer/tokenizer.json",
-    url: "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/alignment_tokenizer/tokenizer.json",
-    sha256: "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587",
-    size: 1_639_617,
+pub const TINY_VAD: Item = Item {
+    file: "speech/tinyasr/silero_vad.onnx.gz",
+    url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/silero_vad.onnx.gz",
+    sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+    size: 1_936_861,
     archive: None,
 };
 
-// NVIDIA's Parakeet TDT 0.6B v3 (CC-BY-4.0) as the maintainer of sherpa-onnx converted it, at a pinned commit.
-pub const PARAKEET_ENCODER: Item = Item {
-    file: "speech/parakeet/encoder.int8.onnx",
-    url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/encoder.int8.onnx",
-    sha256: "269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8",
-    size: 653_312_901,
-    archive: None,
-};
-pub const PARAKEET_DECODER: Item = Item {
-    file: "speech/parakeet/decoder.int8.onnx",
-    url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/decoder.int8.onnx",
-    sha256: "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
-    size: 11_845_274,
-    archive: None,
-};
-pub const PARAKEET_JOINER: Item = Item {
-    file: "speech/parakeet/joiner.int8.onnx",
-    url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/joiner.int8.onnx",
-    sha256: "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
-    size: 6_355_277,
-    archive: None,
-};
-pub const PARAKEET_TOKENS: Item = Item {
-    file: "speech/parakeet/tokens.txt",
-    url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/tokens.txt",
-    sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
-    size: 93_939,
+pub const TINY_LID: Item = Item {
+    file: "speech/tinyasr/tinylid.bin.gz",
+    url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/tinylid.bin.gz",
+    sha256: "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876",
+    size: 3_877_996,
     archive: None,
 };
 
@@ -237,6 +209,25 @@ const FLUIDAUDIO: [Item; 21] = [
     Item { file: "speakers/PldaRho.mlmodelc/analytics/coremldata.bin", url: "https://huggingface.co/FluidInference/speaker-diarization-coreml/resolve/df2625ac79a7ac6b65ad868fee6d80f320da4232/PldaRho.mlmodelc/analytics/coremldata.bin", sha256: "8940ea6044dbcbefa22da8cc41e0b485e1fb5ed89aecaf37c6e0c483a97ddcd7", size: 243, archive: None },
     Item { file: "speakers/plda-parameters.json", url: "https://huggingface.co/FluidInference/speaker-diarization-coreml/resolve/df2625ac79a7ac6b65ad868fee6d80f320da4232/plda-parameters.json", sha256: "38ee28d4269c076cef254ee760bbd811f0738a92e0f01f9699ad372828c5de8f", size: 89416, archive: None },
 ];
+/// Joris Cosentino et al., Conv-TasNet Libri2Mix 16 kHz, converted to ONNX by welcomyou (CC BY-SA 4.0).
+const SEPARATOR: Item = Item {
+    file: "voices/convtasnet.onnx",
+    url: "https://huggingface.co/welcomyou/convtasnet-libri2mix-16k-onnx/resolve/da50e0fa7789356790994bc898290134fef5d42d/convtasnet_16k.onnx",
+    sha256: "22185d8e13bf5251c0eeab09e52099ac76c063cd9a5e5df1f5c242f535f6f151",
+    size: 20_154_131,
+    archive: None,
+};
+
+/// Nemotron 3 c128 checks simultaneous speakers during the final pass on Mac.
+pub(super) const NEMOTRON: [Item; 6] = [
+    Item { file: "speakers/Nemotron3Diarizer_c128_split_w8a8.mlmodelc/analytics/coremldata.bin", url: "https://huggingface.co/FluidInference/nemotron-3-diarization-coreml/resolve/25a90f97f254428d4b30374b76af9c74fdee8327/split/Nemotron3Diarizer_c128_split_w8a8.mlmodelc/analytics/coremldata.bin", sha256: "9522ac23edf90deb9bc4d3ef97ca435a90df499d346c4806351784b5a8decb60", size: 243, archive: None },
+    Item { file: "speakers/Nemotron3Diarizer_c128_split_w8a8.mlmodelc/coremldata.bin", url: "https://huggingface.co/FluidInference/nemotron-3-diarization-coreml/resolve/25a90f97f254428d4b30374b76af9c74fdee8327/split/Nemotron3Diarizer_c128_split_w8a8.mlmodelc/coremldata.bin", sha256: "777c6c6240baef5973b99b6984e9bb3a1f6a4812de28d3c65317be8911491421", size: 605, archive: None },
+    Item { file: "speakers/Nemotron3Diarizer_c128_split_w8a8.mlmodelc/model.mil", url: "https://huggingface.co/FluidInference/nemotron-3-diarization-coreml/resolve/25a90f97f254428d4b30374b76af9c74fdee8327/split/Nemotron3Diarizer_c128_split_w8a8.mlmodelc/model.mil", sha256: "fdc429dae043fd0e10c9c91408a6002df6b90c71ef5c30877c56f7796abb6c53", size: 759_134, archive: None },
+    Item { file: "speakers/Nemotron3Diarizer_c128_split_w8a8.mlmodelc/weights/weight.bin", url: "https://huggingface.co/FluidInference/nemotron-3-diarization-coreml/resolve/25a90f97f254428d4b30374b76af9c74fdee8327/split/Nemotron3Diarizer_c128_split_w8a8.mlmodelc/weights/weight.bin", sha256: "9a4c5de6ba011560713206b76c357d99ee596d1f1a58c66368b82834f9e12f95", size: 99_249_792, archive: None },
+    Item { file: "speakers/learnable_sil_emb.bin", url: "https://huggingface.co/FluidInference/nemotron-3-diarization-coreml/resolve/25a90f97f254428d4b30374b76af9c74fdee8327/learnable_sil_emb.bin", sha256: "d4417b3c0eabdf7c47032fac2b5b5a7ee83d819a6ddda8fd8eaf74e2b5cc4ac7", size: 2_048, archive: None },
+    Item { file: "speakers/pre_encode_proj_t.bin", url: "https://huggingface.co/FluidInference/nemotron-3-diarization-coreml/resolve/25a90f97f254428d4b30374b76af9c74fdee8327/pre_encode_proj_t.bin", sha256: "eb15b89e7af9813331a7d8db02e83e30bf97463d272c748e72086bafd4e81c60", size: 2_097_152, archive: None },
+];
+
 /// The same models for speakrs, which reads who speaks when on Linux, in the order of
 /// `meetings_wire::speakers::SPEAKRS_FILES`. Read 2026-12-23.
 const SPEAKRS: [Item; 9] = [
@@ -258,51 +249,37 @@ pub const SPEAKERS: &[Item] = match crate::platform::SPEAKER_ENGINE {
 /// The names of the models behind each row, one source for every place that shows them.
 pub fn name(kind: ModelKind) -> &'static str {
     match kind {
-        ModelKind::Transcription => "Whisper large-v3 turbo",
-        ModelKind::CohereNano => "Cohere Transcribe 2.0 Nano",
-        ModelKind::Parakeet => "Parakeet TDT 0.6B v3",
-        ModelKind::Voices => "pyannote community-1 · WeSpeaker ResNet34 · Silero VAD",
+        ModelKind::Transcription => "TinyASR",
+        ModelKind::Voices if crate::platform::OVERLAP_REVIEW => "pyannote community-1 · WeSpeaker ResNet34 · Silero VAD · Conv-TasNet · Nemotron 3",
+        ModelKind::Voices => "pyannote · WeSpeaker ResNet34 · Silero VAD",
         ModelKind::Embedding => "EmbeddingGemma 300M (Gemma 3)",
         ModelKind::Screens => "YuNet",
     }
 }
 
-fn items(kind: ModelKind) -> &'static [&'static Item] {
+pub(super) fn items(kind: ModelKind) -> &'static [&'static Item] {
     match kind {
         ModelKind::Transcription => &TRANSCRIPTION,
-        ModelKind::CohereNano => &COHERE,
-        ModelKind::Parakeet => &PARAKEET,
         ModelKind::Voices => &VOICE_FILES,
         ModelKind::Embedding => &EMBEDDING_FILES,
         ModelKind::Screens => &SCREEN_FILES,
     }
 }
 
-/// The transcription engines share the same voice models.
-pub const TRANSCRIPTION: [&Item; 1] = [&SPEECH];
-const COHERE: [&Item; 3] = [&COHERE_WEIGHTS, &COHERE_TOKENIZER, &COHERE_ALIGNMENT];
-const PARAKEET: [&Item; 4] = [&PARAKEET_ENCODER, &PARAKEET_DECODER, &PARAKEET_JOINER, &PARAKEET_TOKENS];
-/// Every file of the Voices row: the voices of the transcriber, then the speakers of the meeting.
-static VOICE_FILES: LazyLock<Vec<&'static Item>> = LazyLock::new(|| [&VOICE_SEGMENTATION, &VOICE_EMBEDDING, &VOICE_ACTIVITY].into_iter().chain(SPEAKERS).collect());
+pub const TRANSCRIPTION: [&Item; 3] = [&SPEECH, &TINY_VAD, &TINY_LID];
+pub(super) static TRACK_FILES: LazyLock<Vec<&'static Item>> = LazyLock::new(|| {
+    if crate::platform::OVERLAP_REVIEW { std::iter::once(&SEPARATOR).chain(&NEMOTRON).collect() } else { Vec::new() }
+});
 
-/// The models that `engine` reads a meeting in `language` with.
-pub fn needed(engine: TranscriptionEngine, language: Language) -> &'static [ModelKind] {
-    let allowed = language.allowed();
-    match engine {
-        TranscriptionEngine::Whisper => &[ModelKind::Transcription],
-        TranscriptionEngine::Parakeet => &[ModelKind::Parakeet],
-        // Cohere accepts one fixed language or unrestricted auto. Whisper keeps our allowed-language guard.
-        TranscriptionEngine::CohereNano if allowed.len() != 1 || matches!(allowed[0].as_str(), "ca" | "ru") => &[ModelKind::CohereNano, ModelKind::Transcription],
-        TranscriptionEngine::CohereNano => &[ModelKind::CohereNano],
-    }
-}
+static VOICE_FILES: LazyLock<Vec<&'static Item>> = LazyLock::new(|| {
+    [&VOICE_SEGMENTATION, &VOICE_EMBEDDING, &VOICE_ACTIVITY].into_iter().chain(SPEAKERS).chain(TRACK_FILES.iter().copied()).collect()
+});
 
 /// What a download moves over the network: the archive when there is one.
 fn transfer_size(item: &Item) -> u64 {
     item.archive.as_ref().map_or(item.size, |archive| archive.size)
 }
 
-#[cfg(test)]
 fn total(kind: ModelKind) -> u64 {
     items(kind).iter().map(|item| transfer_size(item)).sum()
 }
@@ -333,7 +310,9 @@ pub struct ModelStore {
 
 impl ModelStore {
     pub fn new(dir: PathBuf) -> Arc<Self> {
-        Arc::new(Self { dir, shared: Mutex::default(), finished: Mutex::default(), exit: Mutex::default() })
+        Arc::new(Self {
+            dir, shared: Mutex::default(), finished: Mutex::default(), exit: Mutex::default(),
+        })
     }
 
     pub fn set_exit(&self, exit: crate::meetings::engine::Exit) {
@@ -346,20 +325,24 @@ impl ModelStore {
         for path in RETIRED.iter().map(|path| self.dir.join(path)) {
             let _ = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
         }
+        self.retire_speech();
     }
 
-    /// The files of `kind` on this device.
-    fn items(&self, kind: ModelKind) -> &'static [&'static Item] {
-        items(kind)
-    }
-
-    /// Every file that `kind` may hold, which a deletion removes.
-    fn every_item(&self, kind: ModelKind) -> &'static [&'static Item] {
-        items(kind)
-    }
-
-    fn total(&self, kind: ModelKind) -> u64 {
-        self.items(kind).iter().map(|item| transfer_size(item)).sum()
+    /// Retry interrupted upgrades on launch. Never remove other files in the speech folder.
+    fn retire_speech(&self) {
+        let old = || RETIRED_SPEECH.iter().flat_map(|file| {
+            let path = self.dir.join(file);
+            [path.with_extension("part"), path]
+        });
+        if !old().any(|file| file.exists()) || !TRANSCRIPTION.iter().all(|item| self.open_checked(item).is_ok()) {
+            return;
+        }
+        for file in old() {
+            let _ = fs::remove_file(file);
+        }
+        for folder in ["speech/cohere-nano/alignment_tokenizer", "speech/cohere-nano", "speech/parakeet"] {
+            let _ = fs::remove_dir(self.dir.join(folder));
+        }
     }
 
     fn path(&self, item: &Item) -> PathBuf {
@@ -375,9 +358,8 @@ impl ModelStore {
         fs::metadata(self.path(item)).is_ok_and(|meta| meta.is_file() && meta.len() == item.size)
     }
 
-    /// Whether a recording can start: the speech models that the settings ask for and the voices are on this device.
-    pub fn can_record(&self, engine: TranscriptionEngine, language: Language) -> bool {
-        self.has(ModelKind::Voices) && needed(engine, language).iter().all(|&kind| self.has(kind))
+    pub fn can_record(&self) -> bool {
+        self.has(ModelKind::Voices) && self.has(ModelKind::Transcription)
     }
 
     /// Whether the model of search is on this device.
@@ -386,18 +368,22 @@ impl ModelStore {
     }
 
     fn has(&self, kind: ModelKind) -> bool {
-        self.items(kind).iter().all(|item| self.present(item))
+        items(kind).iter().all(|item| self.present(item))
     }
 
     fn model_state(&self, shared: &Shared, kind: ModelKind) -> ModelState {
-        let bytes = self.total(kind);
+        let bytes = total(kind);
+        // An upgrade reuses complete voice files. Count their original transfer sizes, including archives.
+        let installed = || items(kind).iter().filter(|item| self.present(item)).map(|item| transfer_size(item)).sum::<u64>();
         let (status, done) = match shared.running.get(&kind) {
             Some((done, _)) => (ModelStatus::Downloading, done.load(Ordering::Relaxed).min(bytes)),
-            _ if self.has(kind) => (ModelStatus::Ready, bytes),
-            _ if shared.paused.contains(&kind) => (ModelStatus::Paused, self.parts(kind).min(bytes)),
-            _ => (ModelStatus::Missing, 0),
+            _ => match installed() {
+                have if have == bytes => (ModelStatus::Ready, bytes),
+                have if shared.paused.contains(&kind) => (ModelStatus::Paused, (have + self.parts(kind)).min(bytes)),
+                have => (ModelStatus::Missing, have),
+            },
         };
-        let disk = self.items(kind).iter().map(|item| fs::metadata(self.path(item)).map_or(0, |meta| meta.len())).sum::<u64>() + self.parts(kind);
+        let disk = items(kind).iter().map(|item| fs::metadata(self.path(item)).map_or(0, |meta| meta.len())).sum::<u64>() + self.parts(kind);
         ModelState { name: name(kind), status, bytes, done, disk, error: if status == ModelStatus::Missing { shared.failed.get(&kind).copied() } else { None } }
     }
 
@@ -409,8 +395,6 @@ impl ModelStore {
         let shared = self.shared.lock().unwrap();
         Models {
             transcription: self.model_state(&shared, ModelKind::Transcription),
-            cohere_nano: self.model_state(&shared, ModelKind::CohereNano),
-            parakeet: self.model_state(&shared, ModelKind::Parakeet),
             voices: self.model_state(&shared, ModelKind::Voices),
             embedding: self.model_state(&shared, ModelKind::Embedding),
             screens: self.model_state(&shared, ModelKind::Screens),
@@ -419,7 +403,7 @@ impl ModelStore {
 
     /// The bytes that unfinished downloads of `kind` hold on disk.
     fn parts(&self, kind: ModelKind) -> u64 {
-        self.items(kind).iter().map(|item| fs::metadata(self.path(item).with_extension("part")).map_or(0, |meta| meta.len())).sum()
+        items(kind).iter().map(|item| fs::metadata(self.path(item).with_extension("part")).map_or(0, |meta| meta.len())).sum()
     }
 
     /// Asks the running download of `kind` to stop and keep what it has, so Resume goes on from there.
@@ -442,7 +426,7 @@ impl ModelStore {
     }
 
     fn remove_parts(&self, kind: ModelKind) {
-        for item in self.every_item(kind) {
+        for item in items(kind) {
             let _ = fs::remove_file(self.path(item).with_extension("part"));
         }
     }
@@ -455,7 +439,7 @@ impl ModelStore {
         }
         shared.paused.remove(&kind);
         self.remove_parts(kind);
-        for item in self.every_item(kind) {
+        for item in items(kind) {
             let path = self.path(item);
             match fs::remove_file(&path) {
                 Ok(()) => {
@@ -471,8 +455,9 @@ impl ModelStore {
     /// Starts the download of the models of `kind` in the background. The state shows its progress. A download
     /// that fails leaves its code in the state until the next one starts.
     pub fn download(self: &Arc<Self>, kind: ModelKind) -> Result<(), Code> {
-        let missing: Vec<&'static Item> = self.items(kind).iter().copied().filter(|item| !self.present(item)).collect();
-        let (done, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU8::new(GO)));
+        let missing: Vec<&'static Item> = items(kind).iter().copied().filter(|item| !self.present(item)).collect();
+        let installed = total(kind) - missing.iter().map(|item| transfer_size(item)).sum::<u64>();
+        let (done, stop) = (Arc::new(AtomicU64::new(installed)), Arc::new(AtomicU8::new(GO)));
         {
             let mut shared = self.shared.lock().unwrap();
             if shared.running.contains_key(&kind) {
@@ -501,8 +486,11 @@ impl ModelStore {
                     break result;
                 }
                 // What is here counts as done; `fetch` adds each unfinished part again.
-                done.store(missing.iter().filter(|item| this.present(item)).map(|item| item.size).sum(), Ordering::Relaxed);
+                done.store(installed + missing.iter().filter(|item| this.present(item)).map(|item| transfer_size(item)).sum::<u64>(), Ordering::Relaxed);
             };
+            if kind == ModelKind::Transcription && result.is_ok() && stop.load(Ordering::Relaxed) == GO {
+                this.retire_speech();
+            }
             let (ended, remaining) = {
                 let mut shared = this.shared.lock().unwrap();
                 shared.running.remove(&kind);
@@ -578,44 +566,59 @@ impl ModelStore {
         fs::rename(&part, &target).map_err(|_| DOWNLOAD_FAILED)
     }
 
-    /// Opens the Whisper files for the real-model tests.
-    #[cfg(test)]
+    /// Checks each file through the descriptor it sends to the helper.
     pub fn open(&self) -> Result<ModelFiles, Code> {
-        self.open_for(TranscriptionEngine::default(), Language::Auto)
-    }
-
-    /// Checks each file through the descriptor it sends to the helper. An invalid file is removed.
-    pub fn open_for(&self, engine: TranscriptionEngine, language: Language) -> Result<ModelFiles, Code> {
-        let speech = match engine {
-            TranscriptionEngine::Whisper => SpeechFiles::Whisper(self.open_checked(&SPEECH)?),
-            TranscriptionEngine::Parakeet => SpeechFiles::Parakeet {
-                encoder: self.open_checked(&PARAKEET_ENCODER)?,
-                decoder: self.open_checked(&PARAKEET_DECODER)?,
-                joiner: self.open_checked(&PARAKEET_JOINER)?,
-                tokens: self.open_checked(&PARAKEET_TOKENS)?,
-            },
-            TranscriptionEngine::CohereNano => {
-                let detect = needed(engine, language).contains(&ModelKind::Transcription);
-                SpeechFiles::CohereNano {
-                    weights: self.open_checked(&COHERE_WEIGHTS)?,
-                    tokenizer: self.open_checked(&COHERE_TOKENIZER)?,
-                    alignment: self.open_checked(&COHERE_ALIGNMENT)?,
-                    whisper: detect.then(|| self.open_checked(&SPEECH)).transpose()?,
-                }
-            }
-        };
         Ok(ModelFiles {
-            speech,
+            speech: SpeechFiles {
+                pack: self.open_checked(&SPEECH)?,
+                vad: self.open_checked(&TINY_VAD)?,
+                lid: self.open_checked(&TINY_LID)?,
+            },
+            separator: None,
             voice_segmentation: self.open_checked(&VOICE_SEGMENTATION)?,
             voice_embedding: self.open_checked(&VOICE_EMBEDDING)?,
             voice_activity: self.open_checked(&VOICE_ACTIVITY)?,
         })
     }
 
+    pub(super) fn overlap_ready(&self) -> bool {
+        crate::platform::OVERLAP_REVIEW && TRACK_FILES.iter().all(|item| self.present(item))
+    }
+
+    pub(super) fn open_overlap(&self) -> Result<ModelFiles, Code> {
+        if !self.overlap_ready() {
+            return Err(MISSING);
+        }
+        for item in &NEMOTRON {
+            self.open_checked(item)?;
+        }
+        let mut files = self.open()?;
+        files.separator = Some(self.open_checked(&SEPARATOR)?);
+        Ok(files)
+    }
+
     /// Opens the files of who speaks when for their helper, each checked against its hash through the same descriptor. A
     /// wrong file is deleted. `MISSING` when a file is not there: the meeting then keeps the voices of the transcriber.
     pub fn open_speakers(&self) -> Result<SpeakerModels, Code> {
-        Ok(SpeakerModels { files: SPEAKERS.iter().map(|item| self.open_checked(item)).collect::<Result<_, _>>()? })
+        let mut files = SPEAKERS.iter().map(|item| self.open_checked(item)).collect::<Result<Vec<_>, _>>()?;
+        // An interrupted voice upgrade must never disable the installed diarizer.
+        if crate::platform::OVERLAP_REVIEW && NEMOTRON.iter().all(|item| self.present(item)) {
+            if let Ok(extra) = NEMOTRON.iter().map(|item| self.open_checked(item)).collect::<Result<Vec<_>, _>>() {
+                files.extend(extra);
+            }
+        }
+        Ok(SpeakerModels { files })
+    }
+
+    /// Use the same pins and checks for lab downloads.
+    #[cfg(test)]
+    pub(super) fn prepare_lab(&self, items: &[&Item]) -> Result<(), Code> {
+        for item in items {
+            if self.open_checked(item).is_err() {
+                self.fetch(item, &AtomicU64::new(0), &AtomicU8::new(GO))?;
+            }
+        }
+        Ok(())
     }
 
     /// Opens the model of search for the helper, after checking it against its hash through the same descriptor. A
@@ -633,10 +636,15 @@ impl ModelStore {
     /// A test double of the model of search: a sparse file of the pinned size that counts as checked.
     #[cfg(test)]
     pub fn pretend_embedding(&self) {
-        let path = self.path(&EMBEDDING);
+        self.pretend_file(&EMBEDDING);
+    }
+
+    #[cfg(test)]
+    fn pretend_file(&self, item: &Item) {
+        let path = self.path(item);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let file = File::create(&path).unwrap();
-        file.set_len(EMBEDDING.size).unwrap();
+        file.set_len(item.size).unwrap();
         let meta = file.metadata().unwrap();
         self.shared.lock().unwrap().verified.insert(path, (meta.len(), meta.modified().unwrap()));
     }
@@ -846,8 +854,10 @@ mod tests {
     #[test]
     fn the_catalog_is_what_the_lock_files_pin() {
         let p1 = lock("poc/meetings/p1-models/models.lock");
-        let whisper = p1["files"].as_array().unwrap().iter().find(|f| f["candidate"] == "whisper-large-v3-turbo").unwrap();
-        assert_eq!((whisper["url"].as_str(), whisper["sha256"].as_str(), whisper["size"].as_u64()), (Some(SPEECH.url), Some(SPEECH.sha256), Some(SPEECH.size)));
+        for item in TRANSCRIPTION {
+            let pin = p1["files"].as_array().unwrap().iter().find(|f| f["file"] == item.file.strip_prefix("speech/").unwrap()).unwrap();
+            assert_eq!((pin["url"].as_str(), pin["sha256"].as_str(), pin["size"].as_u64()), (Some(item.url), Some(item.sha256), Some(item.size)));
+        }
         let p8 = lock("poc/meetings/p8-speaker-names/models.lock");
         let files = p8["files"].as_array().unwrap();
         let by_file = |name: &str| files.iter().find(|f| f["file"].as_str().is_some_and(|file| file.ends_with(name))).unwrap();
@@ -863,14 +873,15 @@ mod tests {
         assert_eq!(VOICE_EMBEDDING.sha256, "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b");
         let activity = by_file("silero_vad.onnx");
         assert_eq!((activity["url"].as_str(), activity["sha256"].as_str(), activity["size"].as_u64()), (Some(VOICE_ACTIVITY.url), Some(VOICE_ACTIVITY.sha256), Some(VOICE_ACTIVITY.size)));
-        for item in TRANSCRIPTION.iter().chain(&COHERE).chain(&PARAKEET).chain(VOICE_FILES.iter()) {
+        for item in TRANSCRIPTION.iter().chain(VOICE_FILES.iter()) {
             assert!(item.url.starts_with("https://"));
         }
-        assert_eq!(total(ModelKind::Transcription), 1_624_555_275);
-        assert_eq!(total(ModelKind::Voices), 6_958_444 + 26_530_589 + 643_854 + SPEAKERS.iter().map(|item| item.size).sum::<u64>());
-        use meetings_wire::speakers::{MODEL_FILES, SPEAKRS_FILES};
+        assert_eq!(total(ModelKind::Transcription), 38_016_698);
+        assert_eq!(total(ModelKind::Voices), 6_958_444 + 26_530_589 + 643_854 + SPEAKERS.iter().map(|item| item.size).sum::<u64>() + TRACK_FILES.iter().map(|item| item.size).sum::<u64>());
+        use meetings_wire::speakers::{MODEL_FILES, NEMOTRON_FILES, SPEAKRS_FILES};
         assert_eq!((FLUIDAUDIO.len(), SPEAKRS.len()), (MODEL_FILES.len(), SPEAKRS_FILES.len()));
-        for (item, file) in FLUIDAUDIO.iter().zip(MODEL_FILES).chain(SPEAKRS.iter().zip(SPEAKRS_FILES)) {
+        assert_eq!(NEMOTRON.len(), NEMOTRON_FILES.len());
+        for (item, file) in FLUIDAUDIO.iter().zip(MODEL_FILES).chain(SPEAKRS.iter().zip(SPEAKRS_FILES)).chain(NEMOTRON.iter().zip(NEMOTRON_FILES)) {
             assert_eq!(item.file.strip_prefix("speakers/"), Some(file), "the helper takes the files in this order");
             assert!(item.url.ends_with(file));
         }
@@ -881,6 +892,64 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_final_pass_uses_the_same_speech_files_and_only_voices_owns_the_separator() {
+        let dir = folder("final-pass");
+        let store = ModelStore::new(dir.clone());
+        let part = store.path(&SPEECH).with_extension("part");
+        fs::create_dir_all(part.parent().unwrap()).unwrap();
+        fs::write(&part, b"partial").unwrap();
+        store.cancel(ModelKind::Voices);
+        assert!(part.exists());
+        for item in VOICE_FILES.iter().chain(&TRANSCRIPTION) {
+            store.pretend_file(item);
+        }
+        assert!(store.open().unwrap().separator.is_none());
+        if crate::platform::OVERLAP_REVIEW {
+            assert!(store.open_overlap().unwrap().separator.is_some());
+            store.shared.lock().unwrap().verified.remove(&store.path(&SEPARATOR));
+            assert!(store.open_overlap().is_err());
+            assert!(!store.overlap_ready());
+            assert!(!store.has(ModelKind::Voices));
+        } else {
+            assert!(store.open_overlap().is_err());
+        }
+        store.delete(ModelKind::Voices).unwrap();
+        assert!(store.has(ModelKind::Transcription));
+        assert!(TRACK_FILES.iter().all(|item| !store.path(item).exists()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_verified_overlap_set_reaches_the_helper_during_an_upgrade() {
+        if !crate::platform::OVERLAP_REVIEW {
+            assert!(TRACK_FILES.is_empty());
+            return;
+        }
+        let dir = folder("overlap");
+        let store = ModelStore::new(dir.clone());
+        for item in VOICE_FILES.iter().filter(|item| !NEMOTRON.iter().any(|part| part.file == item.file)) {
+            store.pretend_file(item);
+        }
+        let count = || store.open_speakers().unwrap().files.len();
+        assert!(!store.has(ModelKind::Voices));
+        for item in &NEMOTRON {
+            assert_eq!(count(), SPEAKERS.len());
+            store.pretend_file(item);
+        }
+        store.prepare_lab(&NEMOTRON.iter().collect::<Vec<_>>()).unwrap();
+        assert_eq!(count(), SPEAKERS.len() + NEMOTRON.len());
+        // Forget the cached verification of one sparse file. Its size is right but its hash is wrong.
+        let bad = store.path(&NEMOTRON[0]);
+        store.shared.lock().unwrap().verified.remove(&bad);
+        assert_eq!(count(), SPEAKERS.len());
+        assert!(!bad.exists());
+        assert!(!store.has(ModelKind::Voices));
+        store.delete(ModelKind::Voices).unwrap();
+        assert!(NEMOTRON.iter().all(|item| !store.path(item).exists()));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1022,7 +1091,16 @@ mod tests {
         fs::write(dir.join("screens/mmproj-Qwen3VL-4B-Instruct-Q8_0.part"), b"old").unwrap();
         fs::write(dir.join(SCREEN_FACES.file), b"in use").unwrap();
         let store = ModelStore::new(dir.clone());
+        let old = dir.join(RETIRED_SPEECH[0]);
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, b"old").unwrap();
+        fs::write(old.with_extension("part"), b"partial").unwrap();
         store.remove_retired();
+        assert!(old.exists());
+        for item in TRANSCRIPTION { store.pretend_file(item); }
+        store.remove_retired();
+        assert!(!old.exists() && !old.with_extension("part").exists());
+        assert!(store.has(ModelKind::Transcription));
         assert!(!dir.join("engine").exists());
         assert!(!dir.join("screens/Qwen3VL-4B-Instruct-Q4_K_M.gguf").exists());
         assert!(!dir.join("screens/mmproj-Qwen3VL-4B-Instruct-Q8_0.part").exists());

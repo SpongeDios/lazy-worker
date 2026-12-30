@@ -65,8 +65,6 @@ use std::sync::Arc;
 const IDENTIFIER: &str = env!("LAZY_WORKER_IDENTIFIER");
 
 pub const NAME: &str = "linux";
-/// Many devices have no graphics card that can run Whisper, and Parakeet keeps up with a meeting without one.
-pub const SPEECH_MODELS: &[super::TranscriptionEngine] = &[super::TranscriptionEngine::Parakeet, super::TranscriptionEngine::Whisper];
 pub const SPEAKER_ENGINE: super::SpeakerEngine = super::SpeakerEngine::Speakrs;
 pub const UNLOCK_LINE: Option<&str> = None;
 /// Whether installing an update ends this app at once, before `install` answers.

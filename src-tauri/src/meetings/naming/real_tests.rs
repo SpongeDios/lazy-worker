@@ -5,7 +5,7 @@
 //! `cargo test --manifest-path src-tauri/Cargo.toml naming::real_tests -- --ignored --nocapture`
 
 use super::known;
-use crate::{meetings::settings::Settings, platform::fake};
+use crate::platform::fake;
 use std::{collections::BTreeMap, path::PathBuf};
 
 /// The people already known, and the voices of a meeting: half of them known, half strangers.
@@ -39,8 +39,7 @@ fn real_people_take_their_own_name_or_none() {
     };
     let folder = crate::test_support::fresh_path("lw-known-real");
     let Some(store) = crate::meetings::transcribe::real_tests::cached(&folder) else { return };
-    let settings = Settings::default();
-    let mut session = crate::platform::system().transcriber.open(store.open_for(settings.transcription_engine, settings.language()).unwrap()).unwrap();
+    let mut session = crate::platform::system().transcriber.open(store.open().unwrap()).unwrap();
     let mut people: BTreeMap<String, Vec<Vec<f32>>> = BTreeMap::new();
     let mut paths: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for path in files.map(|file| file.unwrap().path()) {

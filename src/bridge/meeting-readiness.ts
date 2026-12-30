@@ -1,5 +1,4 @@
 import type { MeetingModelKind, MeetingsModelState, MeetingsSettings, MeetingsState } from "./desktop-types";
-import { speechModels } from "./meeting-asr";
 import type { Message } from "../i18n/messages";
 
 /**
@@ -9,13 +8,12 @@ import type { Message } from "../i18n/messages";
 export type Need = { kind: MeetingModelKind; job: Message; model: MeetingsModelState; essential: boolean };
 
 /**
- * The models of what is chosen, each with its job: the speech models and the voices always (a recording waits for them),
- * the screens while shared screens are on, and the search model always. The voices and the search model offer no choice, so the app downloads them by itself at launch.
+ * TinyASR and Voices are required to record. Shared screens and search can finish downloading later.
  */
 export function needs(settings: MeetingsSettings, models: MeetingsState["models"] | undefined): Need[] {
   if (!models) return [];
   const list: [MeetingModelKind, Message, boolean][] = [
-    ...speechModels(settings).map(kind => [kind, "needSpeech", true] as [MeetingModelKind, Message, boolean]),
+    ["transcription", "needSpeech", true],
     ["voices", "needVoices", true],
     ...(settings.sharedScreens ? [["screens", "needScreens", false] as [MeetingModelKind, Message, boolean]] : []),
     ["embedding", "needSearch", false],
@@ -33,5 +31,5 @@ export function progressOf(list: Need[]) {
   return { open, all, left, share: all ? 1 - left / all : 1, moving, paused, started: moving || paused };
 }
 
-/** Whether a recording can start: the speech models and the voices are here. */
+/** Whether a recording can start: TinyASR and Voices are here. */
 export const canRecord = (list: Need[]) => list.filter(need => need.essential).every(need => need.model.status === "ready");

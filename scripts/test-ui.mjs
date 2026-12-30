@@ -1110,9 +1110,11 @@ async function run() {
         await lockByItself(p, text);
         await unlock(p);
         assert(await recover(p).count() === 0, "notes that could be saved after the unlock ask for nothing");
-        // By its name: the sample meetings of today have a fixed hour, so early in the day they come before this one.
-        await p.locator("[data-meeting-row]", { hasText: "Meeting" }).first().click();
+        // The only untitled meeting is the one we just created. Sample meetings later today can sort above it.
+        await p.locator("[data-meeting-row]").getByText("Meeting", { exact: true }).click();
+        await p.getByRole("tab", { name: "My notes", exact: true }).click();
         await p.waitForFunction(words => document.body.textContent.includes(words) || [...document.querySelectorAll("textarea")].some(area => area.value.includes(words)), text, { timeout: 5000 });
+        assert(await p.locator("textarea.doc-notes:visible").inputValue({ timeout: 5000 }) === text, "the unlocked meeting shows the saved note");
       });
       // "Lock meetings" in Settings asks the vault, not what the hidden library showed last: it locks after an unlock from another row.
       await open("?meetings=locked", async p => {
@@ -1619,6 +1621,9 @@ async function run() {
       const steps = await p.locator(".home-start-step").count();
       assert(steps >= 3, `Home leads with first steps (got ${steps})`);
       await p.locator(".home-start-step").first().hover();
+      assert(await p.locator(".home-start-skip").first().evaluate(skip =>
+        skip.previousElementSibling.getBoundingClientRect().right <= skip.getBoundingClientRect().left),
+      "Skip has its own space beside the step");
       await p.locator(".home-start-skip").first().click();
       assert(await p.locator(".home-start-step").count() === steps - 1, "skipping a step removes only that step");
       const warning = activity.locator("[data-permission-details]");

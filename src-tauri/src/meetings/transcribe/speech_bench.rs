@@ -9,32 +9,24 @@
 //!   keeps), each cut on its own as a meeting does; the reference is the whole call in time order.
 //!
 //! Settings, all by environment so no default changes:
-//! - `LW_SPEECH_CONFIGS`: configurations to run, comma separated, default all. A configuration is `A` (the final text of a
-//!   live chunk as the app writes it now: chunks of 10–28 s, beam search of 5 with the temperature fallback) or letters
-//!   joined by `+`: `O` the chunks and decoding of 1.0.0-beta.43 (cut at a pause of 600 ms, soft 12 s, hard 25 s; greedy),
-//!   `B` longer chunks (pause 1100 ms, soft 20 s), `C` the previous text (last 200 characters of the same channel) as the
-//!   initial prompt, `D` beam search of 5, `H` greedy decoding (`best_of` 5) with the fallback, `K` beam search of 3 (the
-//!   two steps down of `Pacing`), `E` the language decided per stretch (the majority of a stretch of speech without a long
-//!   pause, offline) instead of per chunk, `F` the names as the initial prompt, `G` Cohere Nano instead of Whisper, `R` the
-//!   end-of-meeting pass (WhisperX's cut and merge into windows of up to 30 s, `chunker::Merger`). `best` combines the
-//!   letters that lowered the WER alone. Example: `A,O,F,R+F`.
+//! - `LW_SPEECH_CONFIGS`: configurations to run, comma separated. `A` uses the app's live chunking and TinyASR beam.
+//!   Combine letters with `+`. `O` uses the older utterance cuts and greedy decoding, `B` longer chunks, `C` the previous
+//!   200 characters on the same channel as context, `D` beam 5, `H` greedy, `K` beam 3, `E` one language per stretch of
+//!   speech, `F` names as context, `R` the end-of-meeting pass with windows of up to 30 s. `best` combines the letters
+//!   that lowered the WER alone. Example: `A,O,F,R+F`.
 //! - `LW_SPEECH_NAMES`: the names of the call, comma separated: the prompt of `F` and the names of the focus list.
-//! - `LW_SPEECH_MODELS`: a folder with the app's models layout (default: the preview app's, then the cache of the proofs
-//!   of concept). The files are linked, never opened for writing, so the benchmark cannot damage them.
+//! - `LW_SPEECH_MODELS`: a folder with the app's models layout. The benchmark links to it, then checks installed
+//!   copies and the lab cache. Missing TinyASR files are downloaded and verified in that cache.
 //! - `LW_SPEECH_OUT`: a file where the table is also written (tab separated).
 
 use super::{
     chunker::{Chunk, Chunker, Merger, Rules},
+    real_tests::cached,
     tests::Folder,
 };
-use crate::{
-    meetings::models::{ModelStore, COHERE_ALIGNMENT, COHERE_TOKENIZER, COHERE_WEIGHTS, PARAKEET_DECODER, PARAKEET_ENCODER, PARAKEET_JOINER, PARAKEET_TOKENS, SPEECH, VOICE_ACTIVITY, VOICE_EMBEDDING, VOICE_SEGMENTATION},
-    meetings::settings::TranscriptionEngine,
-    platform::{Language, Listening, Tuning, SAMPLE_RATE},
-};
+use crate::platform::{Language, Listening, Tuning, SAMPLE_RATE};
 use std::{
     collections::{HashMap, HashSet},
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -57,7 +49,6 @@ struct Config {
     context: bool,
     names: bool,
     stretch_language: bool,
-    engine: TranscriptionEngine,
     /// The end-of-meeting pass: utterances merged into windows of up to 30 s.
     merged: bool,
 }
@@ -72,7 +63,6 @@ impl Config {
             context: false,
             names: false,
             stretch_language: false,
-            engine: TranscriptionEngine::default(),
             merged: false,
         };
         for letter in name.split('+') {
@@ -90,9 +80,6 @@ impl Config {
                 "R" => config.merged = true,
                 "E" => config.stretch_language = true,
                 "F" => config.names = true,
-                "G" => config.engine = TranscriptionEngine::CohereNano,
-                "P" => config.engine = TranscriptionEngine::Parakeet,
-                "W" => config.engine = TranscriptionEngine::Whisper,
                 _ => return None,
             }
         }
@@ -134,48 +121,6 @@ fn samples(folder: &Path) -> Vec<Sample> {
         found.push(Sample { channels, reference });
     }
     found
-}
-
-/// A folder of links to the model files, so the real files are only ever read.
-fn models(folder: &Path) -> Option<std::sync::Arc<ModelStore>> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let candidates: Vec<PathBuf> = std::env::var_os("LW_SPEECH_MODELS")
-        .map(PathBuf::from)
-        .into_iter()
-        .chain([home.join("Library/Application Support/com.rendis.lazyworker.preview/models"), home.join("Library/Application Support/com.rendis.lazyworker/models")])
-        .collect();
-    let mut linked = HashSet::new();
-    for root in candidates {
-        for item in [&SPEECH, &COHERE_WEIGHTS, &COHERE_TOKENIZER, &COHERE_ALIGNMENT, &PARAKEET_ENCODER, &PARAKEET_DECODER, &PARAKEET_JOINER, &PARAKEET_TOKENS, &VOICE_SEGMENTATION, &VOICE_EMBEDDING, &VOICE_ACTIVITY] {
-            let from = root.join(item.file);
-            // An app of another version may have another file under this name.
-            if linked.contains(item.file) || !from.metadata().is_ok_and(|meta| meta.len() == item.size) {
-                continue;
-            }
-            let to = folder.join(item.file);
-            std::fs::create_dir_all(to.parent()?).ok()?;
-            symlink(from, to).ok()?;
-            linked.insert(item.file);
-        }
-    }
-    // The poc cache has Whisper and the voice models of an older layout.
-    for (item, cached) in super::real_tests::CACHE {
-        let from = home.join(".cache/lazy-worker-poc/models").join(cached);
-        if linked.contains(item.file) || !from.metadata().is_ok_and(|meta| meta.len() == item.size) {
-            continue;
-        }
-        let to = folder.join(item.file);
-        std::fs::create_dir_all(to.parent()?).ok()?;
-        symlink(from, to).ok()?;
-        linked.insert(item.file);
-    }
-    let speech = if TranscriptionEngine::default() == TranscriptionEngine::Parakeet { &PARAKEET_ENCODER } else { &SPEECH };
-    let required = [speech.file, VOICE_SEGMENTATION.file, VOICE_EMBEDDING.file, VOICE_ACTIVITY.file];
-    if !required.iter().all(|file| linked.contains(file)) {
-        eprintln!("skipped: the speech and voice models are not in LW_SPEECH_MODELS or in the preview app's folder");
-        return None;
-    }
-    Some(ModelStore::new(folder.to_owned()))
 }
 
 // ---- Words and errors ----
@@ -429,8 +374,7 @@ struct Outcome {
     score: Score,
 }
 
-fn run_config(sessions: &mut HashMap<TranscriptionEngine, Box<dyn Listening>>, config: &Config, all: &[Sample], language: Language, names: &[String], focus: &HashSet<String>) -> Outcome {
-    let session = sessions.get_mut(&config.engine).expect("the session of the engine is open");
+fn run_config(session: &mut dyn Listening, config: &Config, all: &[Sample], language: Language, names: &[String], focus: &HashSet<String>) -> Outcome {
     session.tune(config.tuning);
     let prompt = names.join(", ");
     let mut score = Score::default();
@@ -441,9 +385,9 @@ fn run_config(sessions: &mut HashMap<TranscriptionEngine, Box<dyn Listening>>, c
             let forced = config.stretch_language.then(|| {
                 // The first pass is the app's own setting on this channel: its languages are what the stretches vote on.
                 let mut first = Score::default();
-                stretches(&run_channel(session.as_mut(), &Config { stretch_language: false, ..config.clone() }, audio, language, &prompt, None, &mut first))
+                stretches(&run_channel(session, &Config { stretch_language: false, ..config.clone() }, audio, language, &prompt, None, &mut first))
             });
-            let pieces = run_channel(session.as_mut(), config, audio, language, &prompt, forced.as_deref(), &mut score);
+            let pieces = run_channel(session, config, audio, language, &prompt, forced.as_deref(), &mut score);
             heard.extend(pieces.into_iter().map(|piece| (piece.start_ms, piece.text)));
         }
         heard.sort_by_key(|(start, _)| *start);
@@ -508,7 +452,7 @@ fn the_speech_benchmark() {
     let all = samples(&input);
     assert!(!all.is_empty(), "no name.wav with a name.txt in {}", input.display());
     let folder = Folder(crate::test_support::temp_root().join(format!("lw-speech-bench-{}", std::process::id())));
-    let Some(store) = models(&folder.0) else { return };
+    let store = cached(&folder.0).expect("the local speech and voice models");
     let names: Vec<String> = std::env::var("LW_SPEECH_NAMES").unwrap_or_default().split(',').map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()).collect();
     let focus: HashSet<String> = names.iter().flat_map(|name| words(name)).collect();
     let language = match std::env::var("LW_SPEECH_LANG").as_deref() {
@@ -516,7 +460,7 @@ fn the_speech_benchmark() {
         Ok("en") => Language::En,
         _ => Language::Auto,
     };
-    let wanted = std::env::var("LW_SPEECH_CONFIGS").unwrap_or_else(|_| "A,B,C,D,E,F,G,best".into());
+    let wanted = std::env::var("LW_SPEECH_CONFIGS").unwrap_or_else(|_| "A,B,C,D,E,F,best".into());
     let mut configs: Vec<Config> = Vec::new();
     let mut want_best = false;
     for name in wanted.split(',').map(str::trim).filter(|name| !name.is_empty()) {
@@ -529,50 +473,30 @@ fn the_speech_benchmark() {
     if configs.iter().any(|config| config.name != "A") && !configs.iter().any(|config| config.name == "A") {
         configs.insert(0, Config::parse("A").unwrap());
     }
-    // The sessions: one per engine that a configuration needs, opened once.
-    let mut sessions: HashMap<TranscriptionEngine, Box<dyn Listening>> = HashMap::new();
-    let mut outcomes: Vec<Outcome> = Vec::new();
-    let engines: HashSet<TranscriptionEngine> = configs.iter().map(|config| config.engine).chain(std::iter::once(TranscriptionEngine::default())).collect();
-    let mut skipped: HashSet<TranscriptionEngine> = HashSet::new();
-    for engine in engines {
-        match store.open_for(engine, language).and_then(|files| crate::platform::system().transcriber.open(files)) {
-            Ok(session) => {
-                sessions.insert(engine, session);
-            }
-            Err(code) => {
-                eprintln!("skipped {engine:?}: {code}");
-                skipped.insert(engine);
-            }
-        }
-    }
-    // The first reading of a session compiles the Metal kernels: it is not part of any configuration's time.
-    for (engine, session) in sessions.iter_mut() {
-        eprintln!("warming up {engine:?} ...");
-        let mut ignored = Score::default();
-        let warm = Config { engine: *engine, ..Config::parse("A").unwrap() };
-        let _ = run_channel(session.as_mut(), &warm, &all[0].channels[0].1[..all[0].channels[0].1.len().min(20 * SAMPLE_RATE as usize)], language, "", None, &mut ignored);
-    }
+    let mut session = crate::platform::system().transcriber.open(store.open().expect("verified models")).expect("open TinyASR");
+    // Keep the first recognition out of every configuration's timing.
+    let warm = Config::parse("A").unwrap();
+    let clip = &all[0].channels[0].1;
+    let _ = run_channel(session.as_mut(), &warm, &clip[..clip.len().min(20 * SAMPLE_RATE as usize)], language, "", None, &mut Score::default());
+    let mut outcomes = Vec::new();
     let started = Instant::now();
     for config in &configs {
-        if skipped.contains(&config.engine) {
-            continue;
-        }
         eprintln!("running {} ...", config.name);
-        outcomes.push(run_config(&mut sessions, config, &all, language, &names, &focus));
+        outcomes.push(run_config(session.as_mut(), config, &all, language, &names, &focus));
     }
     if want_best {
         // The letters that lowered the WER of A by themselves, together.
         let base = outcomes.iter().find(|outcome| outcome.name == "A").map(|outcome| outcome.score.wer());
         let better: Vec<&str> = outcomes
             .iter()
-            .filter(|outcome| outcome.name.len() == 1 && outcome.name != "A" && outcome.name != "G")
+            .filter(|outcome| outcome.name.len() == 1 && outcome.name != "A")
             .filter(|outcome| base.is_some_and(|base| outcome.score.wer() < base))
             .map(|outcome| outcome.name.as_str())
             .collect();
         if better.len() > 1 {
             let combo = Config::parse(&better.join("+")).unwrap();
             eprintln!("running best = {} ...", combo.name);
-            let mut outcome = run_config(&mut sessions, &combo, &all, language, &names, &focus);
+            let mut outcome = run_config(session.as_mut(), &combo, &all, language, &names, &focus);
             outcome.name = format!("best ({})", combo.name);
             outcomes.push(outcome);
         } else {
@@ -610,7 +534,7 @@ fn the_whole_path_writes_live_chunks_then_the_end_pass_and_keeps_no_audio() {
     };
     let all = samples(&input);
     let folder = Folder(crate::test_support::temp_root().join(format!("lw-speech-path-{}", std::process::id())));
-    let Some(store) = models(&folder.0) else { return };
+    let store = cached(&folder.0).expect("the local speech and voice models");
     let names: Vec<String> = std::env::var("LW_SPEECH_NAMES").unwrap_or_else(|_| "Hugo Luis,Jimmy,Petra".into()).split(',').map(|name| name.trim().to_owned()).collect();
     let focus: HashSet<String> = names.iter().flat_map(|name| words(name)).collect();
     let (mut live_score, mut final_score) = (Score::default(), Score::default());
@@ -620,8 +544,7 @@ fn the_whole_path_writes_live_chunks_then_the_end_pass_and_keeps_no_audio() {
         let vault = Arc::new(Vault::new(folder.0.join(format!("meetings-{n}")), system.secrets, system.verification, system.session_activity));
         vault.unlock(false).unwrap();
         vault.put_glossary(&names).unwrap();
-        let files = store.clone();
-        let transcription = Transcription::new(crate::platform::system().transcriber, vault.clone(), Arc::new(move |settings| files.open_for(settings.transcription_engine, settings.language())));
+        let transcription = Transcription::with_models(crate::platform::system().transcriber, vault.clone(), store.clone());
         transcription.set_settings(Arc::new(Settings::default));
         let kept = AudioStore::open(folder.0.join("meeting-audio"));
         transcription.set_audio(kept.clone());

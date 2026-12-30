@@ -7,14 +7,13 @@
 }
 .proxy-providers-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 12px; }
 .proxy-apps { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 14px; margin-top: 10px; }
-/* On a wide window the cards sit side by side, each as wide as on the smallest window, so no row stretches across the page.
-   Tracks of 600 px keep a row's name, connection and actions on one line; a third column opens only when it fits. */
+/* Share the available width between the providers that are actually present. */
 @container workspace (min-width: 1230px) {
-  .proxy-apps { grid-template-columns: repeat(auto-fill, minmax(600px, 1fr)); }
+  .proxy-apps { grid-template-columns: repeat(auto-fit, minmax(600px, 1fr)); }
 }
 /* One card for each provider: its mark and name over a row for each way of opening it, always in view. The rows share their
    columns across cards (name and state, connection, actions), so the page reads as one table grouped by provider. */
-.proxy-provider-card { border: 1px solid var(--hairline); border-radius: 14px; background: var(--track); }
+.proxy-provider-card { container: proxy-provider / inline-size; border: 1px solid var(--hairline); border-radius: 14px; background: var(--track); }
 .proxy-provider-head { display: flex; align-items: center; min-height: 54px; padding: 0 16px; }
 .proxy-provider-name { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .proxy-provider-name > .brand-icon, .proxy-provider-name > .lucide { flex: none; width: 24px; height: 24px; }
@@ -25,9 +24,8 @@
 .proxy-app-card {
   position: relative;
   display: grid;
-  /* A row keeps this shape in every state, so the connection and the actions stay on one line, also beside a warning.
-     The name takes what is left; the connection has a column of its own, so every chip starts at the same edge (the actions column keeps the width of the widest button). */
-  grid-template-columns: minmax(130px, 1fr) minmax(0, 230px) minmax(148px, auto);
+  /* Keep the names and actions aligned while long connections grow with the card. */
+  grid-template-columns: minmax(200px, 1fr) minmax(0, min(46%, 480px)) minmax(148px, auto);
   grid-template-areas: "name chip actions" "status chip actions";
   gap: 2px 16px;
   align-items: center;
@@ -36,10 +34,13 @@
   border-top: 1px solid var(--hairline);
   transition: background-color var(--motion-fast) ease;
 }
+@container proxy-provider (width < 700px) {
+  .proxy-app-card { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name actions" "status actions" "chip chip"; }
+  .route-chip-wrap { margin: 6px 0 0 28px; }
+}
 /* Desktop app cards add a labelled toggle chip sub-bar (Quick start & Force via Lazy Worker) when installed. */
-.proxy-app-card[data-desktop]:has(> .proxy-desktop-controls:not([hidden])) { grid-template-areas: "name chip actions" "status chip actions" "controls controls controls"; }
 .proxy-desktop-controls {
-  grid-area: controls;
+  grid-column: 1 / -1;
   position: relative;
   z-index: 2;
   display: flex;
@@ -105,8 +106,8 @@
   align-items: center;
   gap: 8px;
   max-width: 100%;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 4px 8px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-s);
   background: transparent;
@@ -121,7 +122,7 @@
 .route-chip-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--secondary); transition: background-color var(--selection-duration) var(--selection-easing); }
 .route-chip-dot[data-state="ok"] { background: var(--online); }
 .route-chip-dot[data-state="warning"] { background: var(--pending-color); }
-.route-chip-text { min-width: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
+.route-chip-text { min-width: 0; text-align: start; overflow-wrap: anywhere; }
 .route-chip > .lucide { flex: none; width: 14px; height: 14px; color: var(--secondary); transition: transform var(--selection-duration) var(--selection-easing); }
 /* A warning may wrap to two lines. The full message stays in its tip. */
 .proxy-card-status-tip { grid-area: status; position: relative; display: flex; align-items: center; gap: 5px; min-width: 0; pointer-events: none; }
@@ -167,9 +168,8 @@
 .proxy-dashboard .setting-note[data-warning] { color: var(--pending-color); }
 #proxy-log-toggle { background: transparent; border-color: transparent; color: var(--secondary); }
 #proxy-log-toggle:enabled:hover, #proxy-log-toggle[aria-expanded="true"] { background: var(--glass); color: var(--text); }
-#proxy-provider-switches .setting-row { grid-template-columns: 20px minmax(0, 1fr) minmax(0, auto) 36px; }
-#proxy-provider-switches .setting-note { max-width: 19ch; text-align: end; }
-#proxy-provider-switches > p.setting-note { max-width: none; text-align: start; }
+#proxy-provider-switches .setting-row { grid-template-columns: 20px minmax(0, 1fr) fit-content(55%) 36px; }
+#proxy-provider-switches .setting-row > .setting-note { text-align: end; }
 #proxy-provider-switches strong { font-weight: 500; }
 #proxy-provider-switches .brand-icon { height: 18px; width: 18px; }
 #proxy-share-overview button.setting-row {

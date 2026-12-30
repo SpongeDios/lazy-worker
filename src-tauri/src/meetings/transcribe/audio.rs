@@ -36,7 +36,7 @@ const BLOCK_SAMPLES: usize = SAMPLE_RATE as usize;
 const MAX_SEALED: usize = 1 + 8 + 4 + 2 * 2 * BLOCK_SAMPLES + crypto::SEAL_OVERHEAD;
 const SAMPLES_PER_MS: u64 = SAMPLE_RATE as u64 / 1000;
 /// A frame that starts up to this late still follows the one before it in a block (the chunker's rule).
-const FOLLOW_MS: u64 = 20;
+pub(super) const FOLLOW_MS: u64 = 20;
 /// The code of a pass that found no audio it could read.
 pub const NO_AUDIO: Code = "meetingsTranscribeFailed";
 /// The disk filled while the audio was kept: the transcript keeps its live text, and the person is told why.

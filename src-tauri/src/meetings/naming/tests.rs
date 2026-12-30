@@ -78,6 +78,30 @@ fn the_names_that_the_window_showed_become_a_proposal_for_the_voice_that_talked_
 }
 
 #[test]
+fn a_second_speaker_unheard_in_the_text_blocks_the_window_vote_at_that_time() {
+    use crate::platform::Turn;
+    let f = fixture();
+    let id = meeting(&f);
+    let host = Turn { start_ms: 0, end_ms: 23_000, speaker: 0 };
+    let guest = Turn { start_ms: 11_000, end_ms: 11_500, speaker: 1 };
+    let labels = HashMap::from([(0, Some("v1".into())), (1, Some("v2".into()))]);
+    let update = |turns: &[Turn]| f.naming.acoustics(&id, BTreeSet::new(), &[], Some((turns, &labels)));
+    update(&[guest, host]);
+    for at in [1_000, 11_000, 21_000] {
+        f.naming.sighted(&id, at, "Lina", "teams");
+    }
+    assert!(f.vault.voices(&id).unwrap().proposals.is_empty());
+    // A handoff inside the tile's timing margin is still ambiguous.
+    update(&[host, Turn { start_ms: 10_500, end_ms: 10_900, ..guest }]);
+    assert!(f.vault.voices(&id).unwrap().proposals.is_empty());
+    // The end is exclusive. No transcript line changed.
+    update(&[host, Turn { start_ms: 10_000, end_ms: 11_000 - vote::SLACK_MS, ..guest }]);
+    assert_eq!(f.vault.voices(&id).unwrap().proposals["v1"].votes, 3);
+    update(&[host, guest]);
+    assert!(f.vault.voices(&id).unwrap().proposals.is_empty());
+}
+
+#[test]
 fn a_yes_names_the_voice_the_meeting_and_the_people_and_a_no_stops_that_name() {
     let f = fixture();
     let id = meeting(&f);
@@ -285,6 +309,26 @@ fn a_short_voice_teaches_nothing_and_a_known_voice_keeps_its_newest_meetings() {
         let known = f.vault.voiceprints(None).unwrap();
         assert_eq!(known.iter().map(|print| print.samples.len()).collect::<Vec<_>>(), if n == 0 { vec![] } else { vec![n.min(MAX_SAMPLES)] });
     }
+}
+
+#[test]
+fn a_disputed_sample_is_withdrawn_without_forgetting_previous_meetings() {
+    let f = fixture();
+    let first = meeting(&f);
+    let second = meeting(&f);
+    for id in [&first, &second] {
+        f.vault.put_voiceprint(Some(id), &Voiceprint { id: "v1".into(), embedding: direction(0, 0.0), speech_ms: 9000, ..Voiceprint::default() }).unwrap();
+        f.naming.name(id, "v1", "Rosa").unwrap();
+    }
+    assert_eq!(f.vault.voiceprints(None).unwrap()[0].samples.len(), 2);
+    f.vault.put_voiceprint(Some(&second), &Voiceprint { id: "v1".into(), ..Voiceprint::default() }).unwrap();
+    f.naming.finish(&second);
+    let saved = f.vault.voiceprints(None).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].samples.len(), 1);
+    assert_eq!(saved[0].samples[0].meeting, first);
+    Naming::new(f.vault.clone()).name(&second, "v1", "Otra").unwrap();
+    assert_eq!(f.vault.voiceprints(None).unwrap(), saved);
 }
 
 #[test]
@@ -496,4 +540,35 @@ fn a_renamed_known_voice_does_not_merge_into_a_different_visible_name() {
     assert_eq!(view.names["v2"], "Laura López");
     f.naming.finish(&meeting);
     assert_eq!(f.naming.known().unwrap()[0].name, "Laura López");
+}
+
+#[test]
+fn recovering_part_of_a_mixed_voice_needs_distinct_uncontested_solo_lines() {
+    let f = fixture();
+    let id = meeting(&f);
+    // These ids and boundaries belong to the audio, not the displayed lines.
+    let intervals = [0, 10_000, 20_000].map(|start_ms| Turn {
+        id: start_ms + 100, start_ms, end_ms: start_ms + 2200, voice: "v1".into(),
+    });
+    let labels = HashMap::from([(0, Some("v1".into())), (1, Some("v2".into()))]);
+    let mixed = BTreeSet::from(["v1".into()]);
+    let speaking = crate::platform::Turn { start_ms: 0, end_ms: 24_000, speaker: 0 };
+    let crossing = crate::platform::Turn { start_ms: 20_500, end_ms: 20_900, speaker: 1 };
+    f.naming.acoustics(&id, mixed.clone(), &[], Some((&[speaking], &labels)));
+    for at in [1000, 1500, 11_000] {
+        f.naming.sighted(&id, at, "Dana", "meet");
+    }
+    assert!(f.naming.witnesses(&id, &intervals).candidates.is_empty());
+    // The third sighting is within 600 ms of a measured voice, but on a
+    // short reply for which we have no independent voiceprint.
+    f.naming.sighted(&id, 19_750, "Dana", "meet");
+    assert!(f.naming.witnesses(&id, &intervals).candidates.is_empty());
+    f.naming.sighted(&id, 21_000, "Dana", "meet");
+    assert_eq!(f.naming.witnesses(&id, &intervals).candidates["v1"].1.len(), 3);
+    assert!(f.vault.voices(&id).unwrap().proposals.is_empty());
+    f.naming.acoustics(&id, mixed.clone(), &[], Some((&[speaking, crossing], &labels)));
+    assert!(f.naming.witnesses(&id, &intervals).candidates.is_empty());
+    f.naming.acoustics(&id, mixed, &[], Some((&[speaking], &labels)));
+    f.naming.sighted(&id, 11_500, "Robin", "meet");
+    assert!(f.naming.witnesses(&id, &intervals).candidates.is_empty());
 }

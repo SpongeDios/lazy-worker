@@ -8,7 +8,7 @@ use crate::platform::{
     Code,
 };
 use meetings_wire::{
-    speakers::{encode_speakers_request, read_speakers_answer, SpeakersAnswer, SpeakersRequest, MODEL_FILES, SPEAKRS_FILES},
+    speakers::{encode_speakers_request, read_speakers_answer, SpeakersAnswer, SpeakersRequest, MODEL_FILES, NEMOTRON_FILES, SPEAKRS_FILES},
     write_frame, MAX_SAMPLES, REQUEST,
 };
 use std::{fs::File, sync::Arc, time::Duration};
@@ -33,19 +33,19 @@ struct Helper;
 
 impl Speakers for Helper {
     fn open(&self, models: SpeakerModels) -> Result<Box<dyn Diarizing>, Code> {
-        let wanted = match crate::platform::SPEAKER_ENGINE {
-            SpeakerEngine::FluidAudio => MODEL_FILES.len(),
-            SpeakerEngine::Speakrs => SPEAKRS_FILES.len(),
+        let count = models.files.len();
+        let mode = match crate::platform::SPEAKER_ENGINE {
+            SpeakerEngine::FluidAudio if count == MODEL_FILES.len() + NEMOTRON_FILES.len() => Some("--nemotron"),
+            SpeakerEngine::FluidAudio if count == MODEL_FILES.len() => None,
+            SpeakerEngine::Speakrs if count == SPEAKRS_FILES.len() => None,
+            _ => return Err(LOAD_FAILED),
         };
-        if models.files.len() != wanted {
-            return Err(LOAD_FAILED);
-        }
         let protocol = Protocol {
             parse: |payload| read_speakers_answer(payload).ok(),
             ready: |answer| if let SpeakersAnswer::Ready { sandboxed } = answer { Some(*sandboxed) } else { None },
             quit: frame(&SpeakersRequest::Quit, &[]).unwrap_or_default(),
         };
-        Ok(Box::new(Session { link: Link::open(&PROGRAM, None, &models.files.iter().collect::<Vec<&File>>(), LOAD_WAIT, protocol)? }))
+        Ok(Box::new(Session { link: Link::open(&PROGRAM, mode, &models.files.iter().collect::<Vec<&File>>(), LOAD_WAIT, protocol)? }))
     }
 }
 
@@ -61,6 +61,13 @@ struct Session {
 }
 
 impl Session {
+    fn turns(&mut self, live: bool) -> Result<Vec<Turn>, Code> {
+        match self.ask(&SpeakersRequest::Refresh { live }, &[], REFRESH_WAIT)? {
+            SpeakersAnswer::Turns { turns } => Ok(turns.into_iter().map(|[start_ms, end_ms, speaker]| Turn { start_ms, end_ms, speaker: speaker as u32 }).collect()),
+            _ => Err(FAILED),
+        }
+    }
+
     fn ask(&mut self, request: &SpeakersRequest, samples: &[f32], wait: Duration) -> Result<SpeakersAnswer, Code> {
         let frame = frame(request, samples).ok_or(FAILED)?;
         match self.link.ask(frame, wait) {
@@ -83,11 +90,12 @@ impl Diarizing for Session {
         Ok(())
     }
 
+    fn refresh(&mut self) -> Result<Vec<Turn>, Code> {
+        self.turns(true)
+    }
+
     fn diarize(&mut self) -> Result<Vec<Turn>, Code> {
-        match self.ask(&SpeakersRequest::Refresh, &[], REFRESH_WAIT)? {
-            SpeakersAnswer::Turns { turns } => Ok(turns.into_iter().map(|[start_ms, end_ms, speaker]| Turn { start_ms, end_ms, speaker: speaker as u32 }).collect()),
-            _ => Err(FAILED),
-        }
+        self.turns(false)
     }
 
     fn who(&mut self, spans: &[(u64, u64)]) -> Result<Vec<Option<Match>>, Code> {

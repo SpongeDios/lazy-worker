@@ -28,8 +28,9 @@ Every feature of Lazy Worker, and where you can use it today. The Mac goes first
 | Notice that a call started | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
 | Record a call by itself, with a count that you can cancel | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
 | Go from one call to another, each in its own meeting<br><sub>On Ubuntu, the room is read only in the Meet window that you chose. Other calls are told apart by the pause between them, and Meetings asks when it is not sure.</sub> | ✅ | ⏳<br><sub>With the recording</sub> | 🟡 |
-| Turn the voice into text on the device | ✅ | ⏳<br><sub>High effort</sub> | ✅ |
+| Turn the voice into text on the device<br><sub>TinyASR transcribes Spanish, English, Italian and Portuguese on this device.</sub> | ✅ | ⏳<br><sub>High effort</sub> | ✅ |
 | Tell the voices apart and remember them | ✅ | ⏳<br><sub>With voice to text</sub> | ✅ |
+| Automatic separation of overlapping voices | ✅ | ⏳<br><sub>Medium effort</sub> | ⏳<br><sub>Medium effort</sub> |
 | Suggest names from the call window<br><sub>Ubuntu asks which window to look at each time you record.</sub> | ✅ | ⏳<br><sub>Medium effort</sub> | 🟡 |
 | Keep the shared slides<br><sub>Ubuntu asks which window to look at each time you record.</sub> | ✅ | ⏳<br><sub>With the names</sub> | 🟡 |
 | Floating window during the meeting | ✅ | ⏳<br><sub>With the recording</sub> | ✅ |
@@ -136,7 +137,7 @@ One device controls and the other is controlled, and what they do together depen
 
 ## What is pending on Windows
 
-The Mac and Ubuntu have nothing pending: what Ubuntu does in part is a limit of its desktop. All of this can be done on Windows. The effort is an estimate, from what similar parts took on Ubuntu, and one part often brings several features.
+All these features are pending on Windows. Ubuntu also lacks automatic separation of overlapping voices. Effort estimates are based on similar work on Ubuntu.
 
 **Low** is one piece that Windows already offers. **Medium** is several pieces. **High** is a whole part to build and to try on real devices. A feature that says *with* another part comes when that one is done.
 
@@ -147,6 +148,7 @@ The Mac and Ubuntu have nothing pending: what Ubuntu does in part is a limit of 
 | Glass window | Low | Windows 11 already gives this material to apps. |
 | Files of another device | Low | Set which names and folders of Windows are never shared. The Mailbox already sends files over the same connection. |
 | Record a call and notice that it started | Medium | Take the sound of one app and your microphone with the audio of Windows. The encrypted library comes with it. |
+| Automatic separation of overlapping voices | Medium | Run the separation models locally and check who said what when several people speak at once. |
 | Names and slides from the call window | Medium | Capture that window and read its text with what Windows offers. |
 | Offer its own apps to other devices | Medium | List the installed apps, and open and quit them when another device asks. |
 | Two Windows devices together | Medium | One of the two must accept the connection, with the SSH server that Windows offers. Tools, terminal, Mailbox, actions, internet and AI servers come with it. |
